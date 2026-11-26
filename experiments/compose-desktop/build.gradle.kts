@@ -13,6 +13,7 @@ dependencies {
     implementation("org.jetbrains.compose.material3:material3:1.9.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")
     implementation("net.java.dev.jna:jna:5.19.1")
+    implementation("com.drewnoakes:metadata-extractor:2.19.0")
 }
 
 val nativeProject = layout.projectDirectory.dir("native")

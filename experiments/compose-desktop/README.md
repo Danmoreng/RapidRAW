@@ -1,6 +1,6 @@
-# RapidRAW Compose Desktop preview
+# RapidRAW Compose Desktop
 
-This experiment checks the Linux viewport boundary for a Compose interface. A Compose slider controls exposure on a synthetic test pattern. The pattern is rendered with WGSL directly into a Vulkan presentation surface.
+The first editor workspace has a folder library, native photo viewport, filmstrip and exposure control. The dark Islands theme and panel layout draw on [DiffusionDesk at cda0ebc](https://github.com/Danmoreng/diffusion-desk/tree/cda0ebcfaf61ca77c48f8aabae84208496524d81).
 
 ## Run
 
@@ -10,14 +10,12 @@ Use Linux x86-64 with an X11 session, a Vulkan-capable driver, the X11 client de
 gradle run
 ```
 
-Gradle builds the Rust library and launches the preview. Move the exposure slider, resize the window and close it normally.
+Gradle builds the Rust library and opens the editor. Use **Open folder…** or **Ctrl+O** to browse a local directory. JPEG and PNG files open directly. A CR3 with a same-name JPEG in the folder shows that JPEG and labels it **JPEG companion**. CR3 development is pending. Exposure changes and the grid affect the preview only.
 
-`RAPIDRAW_COMPOSE_TRACE=1 gradle run` logs the pixel dimensions and exposure for each presented frame. The startup log includes the selected Vulkan adapter and surface format.
+For diagnostics, `gradle run --args=--test-pattern` opens the synthetic GPU target. Set `RAPIDRAW_COMPOSE_TRACE=1` to log texture uploads and presented frames.
 
 ## Surface and lifecycle
 
-The JVM owns the top-level window and the AWT canvas. Compose draws its controls in an adjacent panel. JNA supplies the canvas's X11 window ID to Rust. A dedicated render thread owns the wgpu surface, device, queue and presentation. A conflated channel supplies the latest viewport size and exposure. Closing the window drops the Rust surface before AWT disposes of the canvas.
+The JVM owns the top-level window and the AWT canvas hosted in a Compose Swing panel. JNA supplies its X11 window ID to Rust. A dedicated render thread owns the wgpu surface, device, queue and presentation. Closing the editor drops the Rust surface before AWT disposes of the canvas.
 
-Rust writes linear-light RGB to an sRGB swapchain attachment. Kotlin sends dimensions and one exposure value. The preview presents without mapping GPU pixel buffers or creating JVM bitmaps.
-
-The test shader is synthetic. Reusing the RapidRAW processor, monitor-profile handling, Wayland, and Compose overlays across the native viewport require separate verification.
+The JVM scans folders and decodes bounded JPEG/PNG previews and thumbnails off the event thread. A selected preview is uploaded once as sRGB pixels. Interaction sends the latest viewport dimensions, exposure and overlay state. The shader applies exposure and draws the grid on the GPU. Monitor profiles and Wayland remain unverified.

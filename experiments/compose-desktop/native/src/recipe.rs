@@ -13,6 +13,8 @@ pub(crate) struct Edit {
     pub angle: f32,
     pub crop: [f32; 4],
     pub agx: bool,
+    pub blacks: f32,
+    pub saturation: f32,
 }
 
 impl Default for Edit {
@@ -27,12 +29,14 @@ impl Default for Edit {
             angle: 0.0,
             crop: [0.0, 0.0, 1.0, 1.0],
             agx: false,
+            blacks: 0.0,
+            saturation: 0.0,
         }
     }
 }
 
 impl Edit {
-    pub const LENGTH: usize = 12;
+    pub const LENGTH: usize = 14;
 
     pub fn values(self) -> [f32; Self::LENGTH] {
         let [left, top, right, bottom] = self.crop;
@@ -49,6 +53,8 @@ impl Edit {
             right,
             bottom,
             u8::from(self.agx) as f32,
+            self.blacks,
+            self.saturation,
         ]
     }
 
@@ -66,12 +72,17 @@ impl Edit {
             right,
             bottom,
             tone_mapper,
+            blacks,
+            saturation,
         ] = values;
         ensure!(
             values.iter().all(|v| v.is_finite()),
             "Edit values must be finite."
         );
-        ensure!(tone_mapper == 0.0 || tone_mapper == 1.0, "Unknown RAW tone mapper.");
+        ensure!(
+            tone_mapper == 0.0 || tone_mapper == 1.0,
+            "Unknown RAW tone mapper."
+        );
         ensure!(
             (0.0..=1.0).contains(&left)
                 && (0.0..=1.0).contains(&top)
@@ -91,6 +102,8 @@ impl Edit {
             angle: angle.clamp(-30.0, 30.0),
             crop: [left, top, right, bottom],
             agx: tone_mapper == 1.0,
+            blacks: blacks.clamp(-100.0, 100.0),
+            saturation: saturation.clamp(-100.0, 100.0),
         })
     }
 }

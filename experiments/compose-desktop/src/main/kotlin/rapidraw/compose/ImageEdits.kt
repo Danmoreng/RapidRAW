@@ -19,17 +19,20 @@ internal data class Edit(
     val angle: Float = 0f,
     val crop: Crop = Crop(),
     val agx: Boolean = false,
+    val blacks: Float = 0f,
+    val saturation: Float = 0f,
 ) {
     fun native(): FloatArray = floatArrayOf(
         exposure, temperature, tint, contrast, highlights, shadows, angle,
-        crop.left, crop.top, crop.right, crop.bottom, if (agx) 1f else 0f,
+        crop.left, crop.top, crop.right, crop.bottom, if (agx) 1f else 0f, blacks, saturation,
     )
 
     companion object {
-        const val NATIVE_LENGTH = 12
+        const val NATIVE_LENGTH = 14
 
         fun fromNative(v: FloatArray): Edit = Edit(
             v[0], v[1], v[2], v[3], v[4], v[5], v[6], Crop(v[7], v[8], v[9], v[10]), agx = v[11] == 1f,
+            blacks = v[12], saturation = v[13],
         )
     }
 }

@@ -7,6 +7,7 @@ struct Parameters {
     balance: vec4f, // Bradford log gains, base exposure
     flags: vec4f, // source mode, grid, display transform, AgX
     draft_crop: vec4f,
+    finish: vec4f, // blacks, saturation
 }
 
 @group(0) @binding(0) var<uniform> settings: Parameters;
@@ -79,8 +80,13 @@ fn edited_color(uv: vec2f, matte: vec3f) -> vec3f {
             display_linear = srgb_to_linear(basic_raw_curve(adjusted));
         }
     }
+    // Shape the SDR black toe and saturation after the tone mapper.
+    let display_luma = dot(display_linear, LUMA_COEFF);
+    let toe = 1.0 - smoothstep(0.0, 0.16, display_luma);
+    let adjusted_display = (display_linear + (display_linear - vec3f(display_luma)) * settings.finish.y)
+        * exp2(1.5 * settings.finish.x * toe);
     let srgb = fit_gamut(
-        WORKING_TO_SRGB * display_linear,
+        WORKING_TO_SRGB * adjusted_display,
         select(0.0, OUTPUT_GAMUT.w, raw),
         select(vec3f(0.0), OUTPUT_GAMUT.xyz, raw),
     );

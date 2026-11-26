@@ -87,7 +87,7 @@ impl Renderer {
             pipeline: pipeline(device, format, fragment),
             parameters: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("Photo development parameters"),
-                size: 112,
+                size: 128,
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }),
@@ -211,6 +211,10 @@ impl Renderer {
             draft_top,
             draft_right,
             draft_bottom,
+            edit.blacks / 100.0,
+            edit.saturation / 100.0,
+            0.0,
+            0.0,
         ];
         queue.write_buffer(&self.parameters, 0, bytemuck::cast_slice(&values));
     }

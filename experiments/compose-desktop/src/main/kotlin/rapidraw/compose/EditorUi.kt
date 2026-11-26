@@ -338,6 +338,12 @@ private fun AdjustmentPanel(state: EditorState, modifier: Modifier, chooseExport
                     EditSlider("Shadows", edit.shadows, -100f..100f, offset(edit.shadows), state::finishEdit) {
                         state.changeEdit(edit.copy(shadows = it))
                     }
+                    EditSlider("Blacks", edit.blacks, -100f..100f, offset(edit.blacks), state::finishEdit) {
+                        state.changeEdit(edit.copy(blacks = it))
+                    }
+                    EditSlider("Saturation", edit.saturation, -100f..100f, offset(edit.saturation), state::finishEdit) {
+                        state.changeEdit(edit.copy(saturation = it))
+                    }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     EditSlider("Straighten", edit.angle, -20f..20f, String.format(Locale.ROOT, "%+.1f°", edit.angle),
                         state::finishEdit) { state.changeEdit(edit.copy(angle = it)) }

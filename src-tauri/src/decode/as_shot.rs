@@ -1,6 +1,5 @@
-use crate::decode::baseline_exposure::RawExposure;
+pub use crate::decode::as_shot_metadata::AsShot;
 use crate::decode::formats::is_raw_file;
-use crate::decode::white_balance::WhiteBalance;
 
 use crate::library::file_ops::read_file_mapped;
 use crate::library::sidecars::parse_virtual_path;
@@ -10,23 +9,6 @@ use std::sync::{Mutex, OnceLock};
 use std::time::SystemTime;
 
 type Fingerprint = Option<(u64, Option<SystemTime>)>;
-
-#[derive(Clone, Copy, Debug)]
-pub struct AsShot {
-    pub white_balance: WhiteBalance,
-    pub exposure: RawExposure,
-    pub source_peak: f32,
-}
-
-impl AsShot {
-    pub fn reference() -> Self {
-        Self {
-            white_balance: WhiteBalance::reference(),
-            exposure: RawExposure::default(),
-            source_peak: 1.0,
-        }
-    }
-}
 
 fn as_shot_cache() -> &'static Mutex<HashMap<String, (Fingerprint, AsShot)>> {
     static CACHE: OnceLock<Mutex<HashMap<String, (Fingerprint, AsShot)>>> = OnceLock::new();

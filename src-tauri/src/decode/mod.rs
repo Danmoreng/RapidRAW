@@ -14,3 +14,8 @@ pub mod image_preload;
 pub mod multi_exposure;
 pub mod raw_processing;
 pub mod white_balance;
+
+pub mod as_shot_metadata;
+pub mod gpu_scope;
+pub mod image_conversion;
+pub mod orientation;

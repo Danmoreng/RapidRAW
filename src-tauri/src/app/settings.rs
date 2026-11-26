@@ -559,6 +559,17 @@ pub fn default_linear_raw_mode() -> String {
     "auto".to_string()
 }
 
+impl crate::decode::baseline_exposure::BaselineOptions {
+    pub fn from_settings(settings: &AppSettings) -> Self {
+        Self {
+            baseline_exposure: settings
+                .enable_baseline_exposure
+                .then_some(settings.baseline_exposure),
+            compensate_highlight_preservation: settings.compensate_highlight_preservation,
+        }
+    }
+}
+
 pub fn default_enable_baseline_exposure() -> bool {
     true
 }

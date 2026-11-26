@@ -3,7 +3,7 @@ use rayon::prelude::*;
 
 use super::{Camera, FILL_SUPPORT_DIVISOR, Finish, PLATEAU_SHARE, SAMPLE_BAND_PX};
 use crate::render::color_space::{fit_gamut, working_luma};
-use crate::render::geometry::oriented_rgb32f;
+use crate::decode::orientation::oriented_rgb32f;
 
 const CLIP_THRESHOLD: f32 = 0.985;
 const SOFT_THRESHOLD: f32 = 0.90;

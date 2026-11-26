@@ -1,10 +1,10 @@
-use crate::decode::as_shot::AsShot;
+use crate::decode::as_shot_metadata::AsShot;
 use crate::decode::demosaic::{Mosaic, white_level};
 use crate::decode::develop::{self, Camera, Finish};
 use crate::decode::hot_pixels::repair_hot_pixels;
 use crate::decode::white_balance::WhiteBalance;
 use crate::render::color_space::{GamutCompression, fit_gamut, gamut_limits, srgb_to_working};
-use crate::render::geometry::apply_orientation;
+use crate::decode::orientation::apply_orientation;
 use anyhow::{Result, anyhow};
 use glam::Vec3;
 use image::{DynamicImage, ImageBuffer, Rgb};

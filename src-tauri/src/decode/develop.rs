@@ -12,8 +12,9 @@ use wgpu::util::DeviceExt;
 use crate::decode::gpu_fallback::{Load, on_gpu, scoped};
 use crate::render::color_space::{GamutCompression, compression_uniform, with_shader_prelude};
 use crate::render::gpu::context::DecodeGpu;
-use crate::render::image_processing::into_rgb32f_parallel;
+use crate::decode::image_conversion::into_rgb32f_parallel;
 
+#[path = "develop/cpu.rs"]
 mod cpu;
 
 const SHADER: &str = include_str!("../shaders/develop.wgsl");

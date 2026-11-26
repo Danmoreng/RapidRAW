@@ -1,4 +1,3 @@
-use crate::app::settings::AppSettings;
 use rawler::bits::Endian;
 use rawler::decoders::{Decoder, FormatHint, WellKnownIFD};
 use rawler::formats::bmff::Bmff;
@@ -54,17 +53,6 @@ impl RawExposure {
 pub struct BaselineOptions {
     pub baseline_exposure: Option<f32>,
     pub compensate_highlight_preservation: bool,
-}
-
-impl BaselineOptions {
-    pub fn from_settings(settings: &AppSettings) -> Self {
-        Self {
-            baseline_exposure: settings
-                .enable_baseline_exposure
-                .then_some(settings.baseline_exposure),
-            compensate_highlight_preservation: settings.compensate_highlight_preservation,
-        }
-    }
 }
 
 pub fn read(decoder: &dyn Decoder, file_bytes: &[u8], is_monochrome: bool) -> RawExposure {

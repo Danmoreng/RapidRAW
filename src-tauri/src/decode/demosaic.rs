@@ -15,6 +15,7 @@ use crate::decode::develop::{Finish, finish_rgb, release, storage, upload, whole
 use crate::decode::gpu_fallback::{Load, on_gpu, scoped};
 use crate::render::gpu::context::DecodeGpu;
 
+#[path = "demosaic/cpu.rs"]
 mod cpu;
 
 const SHADER: &str = include_str!("../shaders/demosaic.wgsl");

@@ -16,13 +16,15 @@ Drag either divider beside the preview to resize the library or the adjustment p
 
 The RGB histogram samples the current edit in sRGB. **Clipping** marks clipped shadows in blue and clipped highlights in red. Open **Detail** for sharpening and luminance noise reduction, then use **100%** to inspect a full-resolution RAW.
 
+The two **90°** buttons rotate the current crop. The editor applies the rotation to its preview and exports and saves it in the edit recipe.
+
 Use **Save** or **Ctrl+S** to save a photo's edits and rating to its sibling `.rrcompose.json` file. The editor can read a subset of legacy RapidRAW sidecar fields. Use the checkboxes in the library to mark a batch, then choose **JPEG…** or **TIFF…** and select an output folder. Export uses the current edits, including unsaved edits, and chooses a new name when the destination already exists.
 
 For diagnostics, `gradle run --args=--test-pattern` opens the synthetic GPU target. Set `RAPIDRAW_COMPOSE_TRACE=1` to log texture uploads and presented frames.
 
 ## Surface and lifecycle
 
-The JVM owns the top-level window and the AWT canvas hosted in a Compose Swing panel. JNA supplies its X11 window ID to Rust. A dedicated render thread owns the wgpu surface, device, queue and presentation. Closing the editor drops the Rust surface before AWT disposes of the canvas.
+The JVM owns the top-level window and places the native AWT viewport above a continuously painted Compose matte. A native panel clips a screen-sized Canvas to the current viewport rectangle, keeping the Vulkan surface stable as the panel or window changes size. JNA supplies the X11 window IDs to Rust. A dedicated render thread owns the wgpu surface, device, queue and presentation. Closing the editor drops the Rust surface before AWT disposes of the canvas.
 
 The JVM scans folders and decodes bounded JPEG/PNG previews and thumbnails off the event thread. Rust develops RAW sensor data on a background CPU worker and uploads a half-float Rec.2020 texture when the image is selected. While that texture is active, slider and view changes send parameters to Vulkan. Exports render in float32 before encoding tagged sRGB JPEG or 16-bit TIFF.
 

@@ -98,8 +98,13 @@ fn export(source: &Path, destination: &Path, edit: Edit, tiff: bool) -> Result<(
     ensure!(!destination.exists(), "The output file already exists.");
     let source = load_source(source).context("Could not load the export source.")?;
     let [left, top, right, bottom] = edit.crop;
-    let width = (source.width as f32 * (right - left)).round().max(1.0) as u32;
-    let height = (source.height as f32 * (bottom - top)).round().max(1.0) as u32;
+    let cropped_width = (source.width as f32 * (right - left)).round().max(1.0) as u32;
+    let cropped_height = (source.height as f32 * (bottom - top)).round().max(1.0) as u32;
+    let (width, height) = if edit.quarter_turns % 2 == 1 {
+        (cropped_height, cropped_width)
+    } else {
+        (cropped_width, cropped_height)
+    };
     let instance = vulkan_instance();
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::HighPerformance,
@@ -173,6 +178,7 @@ fn export(source: &Path, destination: &Path, edit: Edit, tiff: bool) -> Result<(
         &mut commands,
         &target.create_view(&Default::default()),
         &picture,
+        None,
     );
     commands.copy_texture_to_buffer(
         target.as_image_copy(),

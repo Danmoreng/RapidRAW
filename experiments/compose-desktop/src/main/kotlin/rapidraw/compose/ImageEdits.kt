@@ -7,6 +7,13 @@ import androidx.compose.runtime.setValue
 internal data class Crop(val left: Float = 0f, val top: Float = 0f, val right: Float = 1f, val bottom: Float = 1f) {
     val width: Float get() = right - left
     val height: Float get() = bottom - top
+
+    fun unrotated(turns: Int): Crop = when (turns) {
+        1 -> Crop(top, 1f - right, bottom, 1f - left)
+        2 -> Crop(1f - right, 1f - bottom, 1f - left, 1f - top)
+        3 -> Crop(1f - bottom, left, 1f - top, right)
+        else -> this
+    }
 }
 
 internal data class Edit(
@@ -23,20 +30,24 @@ internal data class Edit(
     val saturation: Float = 0f,
     val sharpening: Float = 0f,
     val lumaNoiseReduction: Float = 0f,
+    val quarterTurns: Int = 0,
 ) {
+    val turnsSideways: Boolean get() = quarterTurns % 2 == 1
+
     fun native(): FloatArray = floatArrayOf(
         exposure, temperature, tint, contrast, highlights, shadows, angle,
         crop.left, crop.top, crop.right, crop.bottom, if (agx) 1f else 0f, blacks, saturation,
-        sharpening, lumaNoiseReduction,
+        sharpening, lumaNoiseReduction, quarterTurns.toFloat(),
     )
 
     companion object {
-        const val NATIVE_LENGTH = 16
+        const val NATIVE_LENGTH = 17
 
         fun fromNative(v: FloatArray): Edit = Edit(
             v[0], v[1], v[2], v[3], v[4], v[5], v[6], Crop(v[7], v[8], v[9], v[10]), agx = v[11] == 1f,
             blacks = v[12], saturation = v[13],
             sharpening = v[14], lumaNoiseReduction = v[15],
+            quarterTurns = v[16].toInt(),
         )
     }
 }

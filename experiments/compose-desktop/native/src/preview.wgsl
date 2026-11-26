@@ -8,7 +8,7 @@ struct Parameters {
     flags: vec4f, // source mode, grid, display transform, AgX
     draft_crop: vec4f,
     finish: vec4f, // blacks, saturation, clipping warning
-    detail: vec4f, // sharpening, luma noise reduction
+    detail: vec4f, // sharpening, luma noise reduction, clockwise quarter-turns
 }
 
 @group(0) @binding(0) var<uniform> settings: Parameters;
@@ -112,11 +112,20 @@ fn adjust_detail(working: vec3f, uv: vec2f, raw: bool) -> vec3f {
     return working * (gain * gain);
 }
 
+fn unrotated_uv(uv: vec2f) -> vec2f {
+    switch u32(settings.detail.z) {
+        case 1u: { return vec2f(uv.y, 1.0 - uv.x); }
+        case 2u: { return vec2f(1.0) - uv; }
+        case 3u: { return vec2f(1.0 - uv.y, uv.x); }
+        default: { return uv; }
+    }
+}
+
 fn edited_pixel(uv: vec2f) -> vec4f {
     if settings.flags.x == 1.0 {
         return vec4f(test_pattern(uv) * exp2(settings.tone.x), 1.0);
     }
-    let crop_uv = mix(settings.crop.xy, settings.crop.zw, uv);
+    let crop_uv = mix(settings.crop.xy, settings.crop.zw, unrotated_uv(uv));
     let offset = (crop_uv - 0.5) * settings.image;
     let angle = radians(settings.view.w);
     let rotated = vec2f(cos(angle) * offset.x + sin(angle) * offset.y,
@@ -172,14 +181,15 @@ fn display_color(color: vec3f) -> vec3f {
 fn fragment_main(input: VertexOutput) -> @location(0) vec4f {
     // Match the X11 window's RapidRAW dark-theme backdrop on the sRGB swapchain.
     let matte = srgb_to_linear(vec3f(35.0 / 255.0));
-    if settings.flags.x == 0.0 {
+    if settings.flags.x == 0.0 || any(input.position.xy >= settings.viewport) {
         return vec4f(matte, 1.0);
     }
 
     var extent = settings.viewport;
     if settings.flags.x >= 2.0 {
         let available = settings.viewport * 0.95;
-        let size = settings.image * (settings.crop.zw - settings.crop.xy);
+        let cropped = settings.image * (settings.crop.zw - settings.crop.xy);
+        let size = select(cropped, cropped.yx, u32(settings.detail.z) % 2u == 1u);
         let fit = min(available.x / size.x, available.y / size.y);
         extent = size * select(fit, 1.0, settings.view.x > 0.0);
     }

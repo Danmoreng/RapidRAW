@@ -23,9 +23,10 @@ import androidx.compose.ui.unit.sp
 // See THIRD_PARTY_NOTICES.md for attribution and license.
 // Colors come from RapidRAW's dark theme in src/utils/themes.ts.
 internal const val photoMatteChannel = 35
+internal const val windowBackgroundRgb = 0x181818
 
 private val darkIslands = darkColorScheme(
-    background = Color(0xFF181818),
+    background = Color(0xFF000000 or windowBackgroundRgb.toLong()),
     surface = Color(0xFF232323),
     surfaceVariant = Color(0xFF2B2B2B),
     primary = Color.White,

@@ -17,6 +17,7 @@ pub(crate) struct Edit {
     pub saturation: f32,
     pub sharpening: f32,
     pub luma_noise_reduction: f32,
+    pub quarter_turns: u8,
 }
 
 impl Default for Edit {
@@ -35,12 +36,13 @@ impl Default for Edit {
             saturation: 0.0,
             sharpening: 0.0,
             luma_noise_reduction: 0.0,
+            quarter_turns: 0,
         }
     }
 }
 
 impl Edit {
-    pub const LENGTH: usize = 16;
+    pub const LENGTH: usize = 17;
 
     pub fn values(self) -> [f32; Self::LENGTH] {
         let [left, top, right, bottom] = self.crop;
@@ -61,6 +63,7 @@ impl Edit {
             self.saturation,
             self.sharpening,
             self.luma_noise_reduction,
+            f32::from(self.quarter_turns),
         ]
     }
 
@@ -82,6 +85,7 @@ impl Edit {
             saturation,
             sharpening,
             luma_noise_reduction,
+            quarter_turns,
         ] = values;
         ensure!(
             values.iter().all(|v| v.is_finite()),
@@ -90,6 +94,10 @@ impl Edit {
         ensure!(
             tone_mapper == 0.0 || tone_mapper == 1.0,
             "Unknown RAW tone mapper."
+        );
+        ensure!(
+            matches!(quarter_turns, 0.0 | 1.0 | 2.0 | 3.0),
+            "Invalid orientation."
         );
         ensure!(
             (0.0..=1.0).contains(&left)
@@ -114,6 +122,7 @@ impl Edit {
             saturation: saturation.clamp(-100.0, 100.0),
             sharpening: sharpening.clamp(0.0, 100.0),
             luma_noise_reduction: luma_noise_reduction.clamp(0.0, 100.0),
+            quarter_turns: quarter_turns as u8,
         })
     }
 }

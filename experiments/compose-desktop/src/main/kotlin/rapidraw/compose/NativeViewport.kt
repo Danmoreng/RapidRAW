@@ -3,6 +3,7 @@ package rapidraw.compose
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Rect
 import com.sun.jna.Native
 import com.sun.jna.NativeLong
 import java.awt.Canvas
@@ -10,6 +11,7 @@ import java.awt.Color
 import java.awt.Cursor
 import java.awt.EventQueue
 import java.awt.Graphics
+import java.awt.Panel
 import java.awt.event.ComponentAdapter
 import java.awt.event.ComponentEvent
 import java.awt.event.MouseAdapter
@@ -43,7 +45,10 @@ internal class NativeViewport(
     private val onPan: (Float, Float) -> Unit,
     private val onCrop: (Crop) -> Unit,
 ) {
-    private data class Frame(val width: Int, val height: Int, val state: ViewportState, val draft: Crop?, val queuedAt: Long)
+    private data class Frame(
+        val width: Int, val height: Int, val surfaceWidth: Int, val surfaceHeight: Int,
+        val state: ViewportState, val draft: Crop?, val queuedAt: Long,
+    )
     private data class Point(val x: Float, val y: Float)
     private data class HistogramRequest(val image: PreviewImage, val edit: Edit)
 
@@ -60,7 +65,7 @@ internal class NativeViewport(
     var histogram by mutableStateOf<PhotoHistogram?>(null)
         private set
 
-    val canvas: Canvas = object : Canvas() {
+    private val canvas: Canvas = object : Canvas() {
         override fun paint(graphics: Graphics) = publish()
         override fun update(graphics: Graphics) = publish()
     }.apply {
@@ -93,10 +98,11 @@ internal class NativeViewport(
                 val previous = lastPan ?: return
                 val image = state.image ?: return
                 val scale = graphicsConfiguration.defaultTransform
+                val extent = imageExtent(image, state.edit)
                 lastPan = Point(event.x.toFloat(), event.y.toFloat())
                 onPan(
-                    (event.x - previous.x) * scale.scaleX.toFloat() / (image.width * state.edit.crop.width),
-                    (event.y - previous.y) * scale.scaleY.toFloat() / (image.height * state.edit.crop.height),
+                    (event.x - previous.x) * scale.scaleX.toFloat() / extent.x,
+                    (event.y - previous.y) * scale.scaleY.toFloat() / extent.y,
                 )
             }
 
@@ -107,11 +113,12 @@ internal class NativeViewport(
                 draft = null
                 if (selected != null && selected.width >= 0.02f && selected.height >= 0.02f) {
                     val original = state.edit.crop
+                    val unrotated = selected.unrotated(state.edit.quarterTurns)
                     onCrop(Crop(
-                        original.left + selected.left * original.width,
-                        original.top + selected.top * original.height,
-                        original.left + selected.right * original.width,
-                        original.top + selected.bottom * original.height,
+                        original.left + unrotated.left * original.width,
+                        original.top + unrotated.top * original.height,
+                        original.left + unrotated.right * original.width,
+                        original.top + unrotated.bottom * original.height,
                     ))
                 } else {
                     publish()
@@ -122,13 +129,52 @@ internal class NativeViewport(
         addMouseMotionListener(pointer)
     }
 
+    // X11 clips the fixed-size Canvas to its native parent while the dividers move.
+    val component: Panel = object : Panel(null) {
+        override fun doLayout() {
+            val screen = graphicsConfiguration?.bounds
+            val surfaceWidth = max(width, screen?.width ?: width)
+            val surfaceHeight = max(height, screen?.height ?: height)
+            if (canvas.width != surfaceWidth || canvas.height != surfaceHeight) {
+                canvas.setBounds(0, 0, surfaceWidth, surfaceHeight)
+            }
+            publish()
+        }
+    }.apply {
+        background = Color(photoMatteChannel, photoMatteChannel, photoMatteChannel)
+        add(canvas)
+        addComponentListener(object : ComponentAdapter() {
+            override fun componentResized(event: ComponentEvent) = doLayout()
+        })
+        addPropertyChangeListener("graphicsConfiguration") { doLayout() }
+    }
+
+    private fun imageExtent(image: PreviewImage, edit: Edit): Point {
+        val width = image.width * edit.crop.width
+        val height = image.height * edit.crop.height
+        return if (edit.turnsSideways) Point(height, width) else Point(width, height)
+    }
+
+    fun place(bounds: Rect) {
+        val transform = component.graphicsConfiguration?.defaultTransform ?: return
+        val left = (bounds.left / transform.scaleX).roundToInt()
+        val top = (bounds.top / transform.scaleY).roundToInt()
+        val right = (bounds.right / transform.scaleX).roundToInt()
+        val bottom = (bounds.bottom / transform.scaleY).roundToInt()
+        val width = (right - left).coerceAtLeast(0)
+        val height = (bottom - top).coerceAtLeast(0)
+        if (component.x != left || component.y != top || component.width != width || component.height != height) {
+            component.setBounds(left, top, width, height)
+            component.doLayout()
+        }
+    }
+
     private fun imagePoint(event: MouseEvent): Point? {
         val image = state.image ?: return null
         val density = canvas.graphicsConfiguration.defaultTransform
-        val width = canvas.width * density.scaleX
-        val height = canvas.height * density.scaleY
-        val imageWidth = image.width * state.edit.crop.width
-        val imageHeight = image.height * state.edit.crop.height
+        val width = component.width * density.scaleX
+        val height = component.height * density.scaleY
+        val (imageWidth, imageHeight) = imageExtent(image, state.edit)
         val fit = min(width / imageWidth, height / imageHeight) * 0.95
         val fittedWidth = imageWidth * fit
         val fittedHeight = imageHeight * fit
@@ -166,14 +212,16 @@ internal class NativeViewport(
         if (closing || started) return
         started = true
         // The editor hosts this Canvas for the lifetime of the window.
-        val window = runCatching { NativeLong(Native.getComponentID(canvas)) }.getOrElse {
+        val (window, clipWindow) = runCatching {
+            NativeLong(Native.getComponentID(canvas)) to NativeLong(Native.getComponentID(component))
+        }.getOrElse {
             onFailure("Could not obtain the X11 preview window.")
             return
         }
         workerActive = true
         thread(name = "RapidRAW viewport") {
             try {
-                runViewport(window)
+                runViewport(window, clipWindow)
             } catch (_: CancellationException) {
                 // Closing the window cancels pending frames.
             } catch (failure: Exception) {
@@ -191,8 +239,10 @@ internal class NativeViewport(
 
     private fun publish() {
         if (closing || !canvas.isShowing || canvas.width <= 0 || canvas.height <= 0) return
+        if (component.width <= 0 || component.height <= 0) return
         val transform = canvas.graphicsConfiguration.defaultTransform
         pending.set(Frame(
+            (component.width * transform.scaleX).roundToInt(), (component.height * transform.scaleY).roundToInt(),
             (canvas.width * transform.scaleX).roundToInt(), (canvas.height * transform.scaleY).roundToInt(),
             state, draft, System.nanoTime(),
         ))
@@ -205,8 +255,8 @@ internal class NativeViewport(
         }
     }
 
-    private fun runViewport(window: NativeLong) {
-        val preview = nativeImages.preview_create(window)
+    private fun runViewport(window: NativeLong, clipWindow: NativeLong) {
+        val preview = nativeImages.preview_create(window, clipWindow)
             ?: error(nativeImages.image_error()?.takeIf { it.isNotBlank() } ?: "Could not initialize the Vulkan viewport.")
         val trace = System.getenv("RAPIDRAW_COMPOSE_TRACE") != null
         try {
@@ -265,7 +315,7 @@ internal class NativeViewport(
                         area?.left ?: 0f, area?.top ?: 0f, area?.right ?: 0f, area?.bottom ?: 0f,
                     )
                     checkNative(nativeImages.preview_draw(
-                        preview, frame.width, frame.height, view.edit.native(), position,
+                        preview, frame.width, frame.height, frame.surfaceWidth, frame.surfaceHeight, view.edit.native(), position,
                         image?.mode ?: if (view.pattern) 1 else 0,
                         (if (view.guides) 1 else 0) + (if (view.clipping) 2 else 0),
                     ), "Could not draw the Vulkan viewport.")

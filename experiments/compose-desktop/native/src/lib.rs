@@ -30,6 +30,8 @@ unsafe extern "C" {
     fn XOpenDisplay(name: *const std::ffi::c_char) -> *mut c_void;
     fn XDefaultScreen(display: *mut c_void) -> c_int;
     fn XCloseDisplay(display: *mut c_void) -> c_int;
+    fn XSetWindowBackground(display: *mut c_void, window: c_ulong, pixel: c_ulong) -> c_int;
+    fn XFlush(display: *mut c_void) -> c_int;
 }
 
 struct X11Display(NonNull<c_void>);
@@ -66,8 +68,18 @@ struct Preview {
 }
 
 impl Preview {
-    fn new(window: c_ulong) -> Result<Self> {
+    fn new(window: c_ulong, clip_window: c_ulong) -> Result<Self> {
         let display = X11Display::open()?;
+        // The X11 child made visible by a moving clip must match the cleared swapchain.
+        unsafe {
+            for child in [window, clip_window]
+                .into_iter()
+                .filter(|child| *child != 0)
+            {
+                XSetWindowBackground(display.0.as_ptr(), child, 0x232323);
+            }
+            XFlush(display.0.as_ptr());
+        }
         let screen = unsafe { XDefaultScreen(display.0.as_ptr()) };
         let instance = vulkan_instance();
         // The AWT Canvas peer is alive until preview_destroy.
@@ -166,18 +178,26 @@ impl Preview {
 
     fn draw(
         &mut self,
-        width: u32,
-        height: u32,
+        extents: [u32; 2],
+        surface_size: [u32; 2],
         edit: Edit,
         mut viewing: Viewing,
         mode: u32,
     ) -> Result<()> {
         let start = Instant::now();
-        if !self.configured || self.config.width != width || self.config.height != height {
-            self.config.width = width;
-            self.config.height = height;
+        let [width, height] = extents;
+        let [surface_width, surface_height] = surface_size;
+        if !self.configured
+            || self.config.width != surface_width
+            || self.config.height != surface_height
+        {
+            self.config.width = surface_width;
+            self.config.height = surface_height;
             self.surface.configure(&self.device, &self.config);
             self.configured = true;
+            if self.trace {
+                eprintln!("Vulkan surface configured {surface_width}x{surface_height}");
+            }
         }
         let mut frame = self.surface.get_current_texture();
         if matches!(
@@ -197,12 +217,12 @@ impl Preview {
             error => return Err(anyhow!("Could not acquire presentation texture: {error:?}")),
         };
         viewing.monitor = self.monitor.active;
-        let extents = [width, height];
         self.renderer
             .update(&self.queue, extents, &self.picture, edit, viewing, mode);
         let view = frame.texture.create_view(&Default::default());
         let mut commands = self.device.create_command_encoder(&Default::default());
-        self.renderer.render(&mut commands, &view, &self.picture);
+        self.renderer
+            .render(&mut commands, &view, &self.picture, Some(extents));
         self.queue.submit([commands.finish()]);
         frame.present();
         if self.trace {
@@ -225,9 +245,9 @@ impl Preview {
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn preview_create(window: c_ulong) -> *mut Preview {
+extern "C" fn preview_create(window: c_ulong, clip_window: c_ulong) -> *mut Preview {
     ffi_result(ptr::null_mut(), || {
-        Ok(Box::into_raw(Box::new(Preview::new(window)?)))
+        Ok(Box::into_raw(Box::new(Preview::new(window, clip_window)?)))
     })
 }
 
@@ -283,6 +303,8 @@ unsafe extern "C" fn preview_draw(
     preview: *mut Preview,
     width: c_int,
     height: c_int,
+    surface_width: c_int,
+    surface_height: c_int,
     settings: *const [f32; Edit::LENGTH],
     view: *const [f32; 7],
     mode: c_int,
@@ -293,6 +315,8 @@ unsafe extern "C" fn preview_draw(
             !preview.is_null()
                 && width > 0
                 && height > 0
+                && surface_width >= width
+                && surface_height >= height
                 && !settings.is_null()
                 && !view.is_null()
                 && (0..=5).contains(&mode),
@@ -313,7 +337,13 @@ unsafe extern "C" fn preview_draw(
             clipping: view_flags & 2 != 0,
             ..Default::default()
         };
-        unsafe { &mut *preview }.draw(width as u32, height as u32, edit, viewing, mode as u32)?;
+        unsafe { &mut *preview }.draw(
+            [width as u32, height as u32],
+            [surface_width as u32, surface_height as u32],
+            edit,
+            viewing,
+            mode as u32,
+        )?;
         Ok(0)
     })
 }

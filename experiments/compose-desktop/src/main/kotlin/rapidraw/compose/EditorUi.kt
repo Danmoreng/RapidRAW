@@ -51,7 +51,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.awt.SwingPanel
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -66,6 +65,8 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -75,10 +76,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import java.awt.BorderLayout
 import java.awt.Cursor
 import java.util.Locale
-import javax.swing.JPanel
 import kotlin.io.path.name
 import kotlin.math.roundToInt
 import kotlinx.coroutines.withContext
@@ -169,7 +168,7 @@ private fun EditorPanels(
                 requestedAdjustmentWidth = (requestedAdjustmentWidth - delta)
                     .coerceIn(minimumAdjustmentWidth, limit)
             }
-        AdjustmentPanel(state, viewport.histogram, Modifier.width(adjustmentWidth).fillMaxHeight(), chooseExportFolder)
+            AdjustmentPanel(state, viewport.histogram, Modifier.width(adjustmentWidth).fillMaxHeight(), chooseExportFolder)
         }
     }
 }
@@ -290,15 +289,10 @@ private fun PreviewPanel(state: EditorState, viewport: NativeViewport, modifier:
             }
         }
         message?.let { Detail(it, error = state.gpuError != null) }
-        Box(Modifier.weight(1f).fillMaxWidth().background(matte)) {
-            SwingPanel(
-                background = matte,
-                factory = {
-                    JPanel(BorderLayout()).apply { add(viewport.canvas, BorderLayout.CENTER) }
-                },
-                modifier = Modifier.fillMaxSize(),
-            )
-        }
+        Box(
+            Modifier.weight(1f).fillMaxWidth().background(matte)
+                .onGloballyPositioned { viewport.place(it.boundsInRoot()) },
+        )
     }
 }
 
@@ -379,6 +373,10 @@ private fun AdjustmentPanel(
                         Action(if (state.cropping) "Cancel crop" else "Crop", state::toggleCrop, selected = state.cropping)
                         Action("Reset", state::reset, enabled = edit != Edit())
                     }
+                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Action("↶ 90°", { state.rotate(-1) }, description = "Rotate 90° counterclockwise")
+                        Action("↷ 90°", { state.rotate(1) }, description = "Rotate 90° clockwise")
+                    }
                 } else {
                     Action("Reset", state::reset, enabled = edit.exposure != 0f)
                 }
@@ -393,7 +391,7 @@ private fun AdjustmentPanel(
                 PanelTitle("File")
                 FileDetail("Format", photo.format.label)
                 state.previewLabel?.let { Detail(it) }
-                state.pixels?.let { FileDetail("Preview size", "${it.sourceWidth} × ${it.sourceHeight}") }
+                state.pixels?.let { FileDetail("Source size", "${it.sourceWidth} × ${it.sourceHeight}") }
                 val rating = state.session?.current?.rating
                 if (rating != null) {
                     Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {

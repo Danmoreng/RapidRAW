@@ -240,7 +240,7 @@ impl Renderer {
             0.0,
             edit.sharpening / 50.0,
             edit.luma_noise_reduction / 100.0,
-            0.0,
+            f32::from(edit.quarter_turns),
             0.0,
         ];
         queue.write_buffer(&self.parameters, 0, bytemuck::cast_slice(&values));
@@ -251,14 +251,26 @@ impl Renderer {
         commands: &mut wgpu::CommandEncoder,
         destination: &wgpu::TextureView,
         picture: &Picture,
+        viewport: Option<[u32; 2]>,
     ) {
+        let clear = if viewport.is_some() {
+            let gray = f64::from(crate::render::color_space::srgb_decode(35.0 / 255.0));
+            wgpu::Color {
+                r: gray,
+                g: gray,
+                b: gray,
+                a: 1.0,
+            }
+        } else {
+            wgpu::Color::BLACK
+        };
         let mut pass = commands.begin_render_pass(&wgpu::RenderPassDescriptor {
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: destination,
                 resolve_target: None,
                 depth_slice: None,
                 ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    load: wgpu::LoadOp::Clear(clear),
                     store: wgpu::StoreOp::Store,
                 },
             })],
@@ -266,6 +278,9 @@ impl Renderer {
         });
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &picture.bindings, &[]);
+        if let Some([width, height]) = viewport {
+            pass.set_scissor_rect(0, 0, width, height);
+        }
         pass.draw(0..3, 0..1);
     }
 }

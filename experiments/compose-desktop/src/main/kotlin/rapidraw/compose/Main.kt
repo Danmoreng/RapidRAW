@@ -5,6 +5,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.awt.ComposePanel
+import java.awt.Color
 import java.awt.Dimension
 import java.awt.EventQueue
 import java.awt.event.ActionEvent
@@ -16,6 +17,7 @@ import javax.swing.AbstractAction
 import javax.swing.JComponent
 import javax.swing.JFileChooser
 import javax.swing.JFrame
+import javax.swing.JLayeredPane
 import javax.swing.KeyStroke
 import javax.swing.WindowConstants
 import kotlin.io.path.nameWithoutExtension
@@ -30,6 +32,8 @@ import kotlinx.coroutines.launch
 
 fun main(args: Array<String>) {
     check(System.getenv("DISPLAY")?.isNotBlank() == true) { "An X11 display is required." }
+    // The renderers own their canvases. AWT must not paint over them during a resize.
+    System.setProperty("sun.awt.noerasebackground", "true")
     val pattern = args.singleOrNull() == "--test-pattern"
     val initialFolder = args.singleOrNull()?.takeUnless { pattern }?.let(Path::of)
     require(args.size <= 1) { "Pass one photo folder or --test-pattern." }
@@ -42,7 +46,11 @@ internal enum class ExportFormat(val extension: String, val code: Int) {
 }
 
 private fun openEditor(initialFolder: Path?, pattern: Boolean) {
-    val window = JFrame("RapidRAW Compose Desktop")
+    val windowBackground = Color(windowBackgroundRgb)
+    val window = JFrame("RapidRAW Compose Desktop").apply {
+        background = windowBackground
+        rootPane.background = windowBackground
+    }
     lateinit var state: EditorState
     val viewport = NativeViewport(
         onFailure = { state.gpuError = it },
@@ -67,8 +75,21 @@ private fun openEditor(initialFolder: Path?, pattern: Boolean) {
     val exportFolder: (ExportFormat) -> Unit = { format ->
         pickFolder("Choose export folder")?.let { state.export(it, format) }
     }
-    window.contentPane = ComposePanel().apply {
+    val compose = ComposePanel().apply {
+        background = windowBackground
         setContent { EditorScreen(state, viewport, chooseFolder, exportFolder) }
+    }
+    window.contentPane = object : JLayeredPane() {
+        override fun doLayout() {
+            compose.setBounds(0, 0, width, height)
+        }
+    }.apply {
+        background = windowBackground
+        isOpaque = true
+        add(compose)
+        // The matte stays painted in Compose behind the native window during layout.
+        setLayer(viewport.component, JLayeredPane.PALETTE_LAYER)
+        add(viewport.component)
     }
     val inputMap = window.rootPane.getInputMap(JComponent.WHEN_IN_FOCUSED_WINDOW)
     fun bind(key: String, action: () -> Unit) {
@@ -436,6 +457,17 @@ internal class EditorState(
         refreshViewport()
     }
 
+    fun rotate(turns: Int) {
+        val active = session ?: return
+        val rotated = (edit.quarterTurns + turns).mod(4)
+        active.replace(active.current.copy(edit = edit.copy(quarterTurns = rotated)))
+        before = false
+        cropping = false
+        panX = 0f
+        panY = 0f
+        refreshViewport()
+    }
+
     fun applyCrop(crop: Crop) {
         val active = session ?: return
         if (crop.width >= 0.01f && crop.height >= 0.01f) {
@@ -454,8 +486,8 @@ internal class EditorState(
     fun refreshViewport() {
         val recipe = edit
         val active = when {
-            camera -> Edit()
-            before -> Edit(crop = recipe.crop, angle = recipe.angle)
+            camera -> Edit(quarterTurns = recipe.quarterTurns)
+            before -> Edit(crop = recipe.crop, angle = recipe.angle, quarterTurns = recipe.quarterTurns)
             else -> recipe
         }
         viewport.update(ViewportState(

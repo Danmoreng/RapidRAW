@@ -26,7 +26,7 @@ pub(crate) fn photo_shader(device: &wgpu::Device) -> wgpu::ShaderModule {
     let rgb_lms = rgb_to_lms();
     let gamut = compression_uniform(&OutputTransform::srgb(true).compression);
     let source = with_shader_prelude(&format!(
-        "{}{}\nconst WB_RGB_TO_LMS = {};\nconst WB_LMS_TO_RGB = {};\nconst OUTPUT_GAMUT = vec4f({:?}, {:?}, {:?}, {:?});\n{}{}",
+        "{}{}\nconst WB_RGB_TO_LMS = {};\nconst WB_LMS_TO_RGB = {};\nconst OUTPUT_GAMUT = vec4f({:?}, {:?}, {:?}, {:?});\n{}{}{}",
         crate::render::agx::agx().shader_constants(),
         crate::render::hdr::shader_constants(),
         wgsl_mat3(rgb_lms),
@@ -36,6 +36,7 @@ pub(crate) fn photo_shader(device: &wgpu::Device) -> wgpu::ShaderModule {
         gamut[2],
         gamut[3],
         include_str!("../../../../src-tauri/src/shaders/raw_display.wgsl"),
+        include_str!("../../../../src-tauri/src/shaders/detail.wgsl"),
         include_str!("preview.wgsl"),
     ));
     device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -93,7 +94,7 @@ impl Renderer {
             pipeline: pipeline(device, format, fragment),
             parameters: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("Photo development parameters"),
-                size: 128,
+                size: 144,
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }),
@@ -236,6 +237,10 @@ impl Renderer {
             edit.blacks / 100.0,
             edit.saturation / 100.0,
             u8::from(viewing.clipping) as f32,
+            0.0,
+            edit.sharpening / 50.0,
+            edit.luma_noise_reduction / 100.0,
+            0.0,
             0.0,
         ];
         queue.write_buffer(&self.parameters, 0, bytemuck::cast_slice(&values));

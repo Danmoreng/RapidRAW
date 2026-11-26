@@ -1220,10 +1220,6 @@ fn sharpen_nr_sigma(luma_nr: f32) -> f32 {
     return select(0.0, luma_nr_sigma(nr) * to_sensor, nr > 0.001);
 }
 
-fn sharpen_core(d: f32, t: f32) -> f32 {
-    return d * d * d / (d * d + t * t);
-}
-
 fn apply_sharpen(
     color: vec3<f32>,
     b1_in: vec3<f32>,
@@ -1264,18 +1260,8 @@ fn apply_sharpen(
     let t = max(threshold * 0.07, 1e-4);
     let t_fine = max(t, SH_NR_FINE * sharpen_nr_sigma(luma_nr));
     let detail = sharpen_core(l - l1, t_fine) + 0.5 * sharpen_core(wide, t);
-    let tapered = detail / (1.0 + abs(detail) * 12.0);
-    let delta = tapered * amount * 5.2 / (1.0 + 0.4 * max(amount - 1.0, 0.0));
-    let range = hi - lo;
-    let up_room = (hi - l + range * 0.15 + 0.004) * 0.7;
-    let down_room = (l - lo + range * 0.05 + 0.002) * 0.7;
-    let up = max(delta, 0.0);
-    let down = max(-delta, 0.0) * 0.7;
-    var l_new = l + up * up_room / (up_room + up) - down * down_room / (down_room + down);
-
     let shadow_floor = select(0.03, 0.10, is_raw == 1u);
-    let prot = smoothstep(0.0, shadow_floor, l) * (1.0 - smoothstep(0.92, 1.0, l));
-    l_new = max(mix(l, l_new, prot), 0.0);
+    let l_new = sharpen_luma(l, lo, hi, detail, amount, shadow_floor);
 
     let ratio = l_new / max(l, 1e-4);
     return color * (ratio * ratio);
@@ -1432,10 +1418,6 @@ fn nr_pack_guide(local_id: vec2<i32>, scale: f32) {
             nr_tile[k] = pack2x16float(vec2<f32>(nr_p(k), nr_coarse[k]));
         }
     }
-}
-
-fn luma_nr_sigma(amount: f32) -> f32 {
-    return 0.002 + 0.06 * pow(amount, 1.3);
 }
 
 fn nr_enabled() -> bool {

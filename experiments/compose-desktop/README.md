@@ -1,6 +1,6 @@
 # RapidRAW Compose Desktop
 
-The editor combines a folder library and filmstrip with a native photo viewport. The dark Islands theme and panel layout draw on [DiffusionDesk at cda0ebc](https://github.com/Danmoreng/diffusion-desk/tree/cda0ebcfaf61ca77c48f8aabae84208496524d81).
+The editor combines a folder library and filmstrip with a native photo viewport. It uses the original RapidRAW dark palette and an Islands layout based on [DiffusionDesk at cda0ebc](https://github.com/Danmoreng/diffusion-desk/tree/cda0ebcfaf61ca77c48f8aabae84208496524d81).
 
 ## Run
 
@@ -13,6 +13,8 @@ gradle run
 Gradle builds the Rust library and opens the editor. Use **Open folder…** or **Ctrl+O** to browse CR3, JPEG and PNG files. Full-resolution CR3 development uses RapidRAW and Rawler. When a matching JPEG is present, **Camera JPEG** switches to the camera reference. If RAW development fails, the matching JPEG appears with a fallback label.
 
 Drag either divider beside the preview to resize the library or the adjustment panel. A focused divider also responds to the left and right arrow keys.
+
+The RGB histogram samples the current edit in sRGB. **Clipping** marks clipped shadows in blue and clipped highlights in red. Open **Detail** for sharpening and luminance noise reduction, then use **100%** to inspect a full-resolution RAW.
 
 Use **Save** or **Ctrl+S** to save a photo's edits and rating to its sibling `.rrcompose.json` file. The editor can read a subset of legacy RapidRAW sidecar fields. Use the checkboxes in the library to mark a batch, then choose **JPEG…** or **TIFF…** and select an output folder. Export uses the current edits, including unsaved edits, and chooses a new name when the destination already exists.
 

@@ -8,6 +8,7 @@ struct Parameters {
     flags: vec4f, // source mode, grid, display transform, AgX
     draft_crop: vec4f,
     finish: vec4f, // blacks, saturation, clipping warning
+    detail: vec4f, // sharpening, luma noise reduction
 }
 
 @group(0) @binding(0) var<uniform> settings: Parameters;
@@ -55,6 +56,62 @@ fn adjust_linear(input: vec3f) -> vec3f {
     return color * exp2(contrast + highlight + shadow);
 }
 
+fn working_color(rgb: vec3f, raw: bool) -> vec3f {
+    return select(SRGB_TO_WORKING * rgb, rgb, raw);
+}
+
+fn adjust_detail(working: vec3f, uv: vec2f, raw: bool) -> vec3f {
+    let sharpening = settings.detail.x;
+    let noise = settings.detail.y;
+    if sharpening == 0.0 && noise == 0.0 {
+        return working;
+    }
+    let center = sqrt(max(dot(working, LUMA_COEFF), 0.0));
+    if center < 0.0001 {
+        return working;
+    }
+    let to_sensor = exp2(-0.5 * clamp(settings.tone.x + settings.balance.w, -10.0, 10.0));
+    let sigma = luma_nr_sigma(noise) * to_sensor;
+    var average = center * 4.0;
+    var spatial_total = 4.0;
+    var weighted = average;
+    var weight_total = spatial_total;
+    var lo = center;
+    var hi = center;
+    for (var y = -1; y <= 1; y += 1) {
+        for (var x = -1; x <= 1; x += 1) {
+            if x == 0 && y == 0 {
+                continue;
+            }
+            let offset = vec2f(f32(x), f32(y)) / settings.image;
+            let neighbor = textureSampleLevel(photo, photo_sampler, uv + offset, 0.0);
+            if neighbor.a <= 0.0 {
+                continue;
+            }
+            let level = sqrt(max(dot(working_color(neighbor.rgb, raw), LUMA_COEFF), 0.0));
+            let spatial = select(1.0, 2.0, x == 0 || y == 0) * neighbor.a;
+            average += level * spatial;
+            spatial_total += spatial;
+            lo = min(lo, level);
+            hi = max(hi, level);
+            if noise > 0.0 {
+                let difference = (level - center) / sigma;
+                let weight = spatial * exp(-0.5 * difference * difference);
+                weighted += level * weight;
+                weight_total += weight;
+            }
+        }
+    }
+    var level = mix(center, weighted / weight_total, sqrt(noise));
+    if sharpening > 0.0 {
+        let threshold = max(0.008, select(0.0, 0.5 * sigma, noise > 0.0));
+        let band = sharpen_core(center - average / spatial_total, threshold);
+        level = sharpen_luma(level, lo, hi, band, sharpening, select(0.03, 0.10, raw));
+    }
+    let gain = level / center;
+    return working * (gain * gain);
+}
+
 fn edited_pixel(uv: vec2f) -> vec4f {
     if settings.flags.x == 1.0 {
         return vec4f(test_pattern(uv) * exp2(settings.tone.x), 1.0);
@@ -73,8 +130,8 @@ fn edited_pixel(uv: vec2f) -> vec4f {
         return source;
     }
     let raw = settings.flags.x == 3.0;
-    let working = select(SRGB_TO_WORKING * source.rgb, source.rgb, raw);
-    let adjusted = adjust_linear(working);
+    let working = working_color(source.rgb, raw);
+    let adjusted = adjust_linear(adjust_detail(working, source_uv, raw));
     var display_linear = adjusted;
     if raw {
         if settings.flags.w > 0.0 {

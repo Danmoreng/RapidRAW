@@ -15,6 +15,8 @@ pub(crate) struct Edit {
     pub agx: bool,
     pub blacks: f32,
     pub saturation: f32,
+    pub sharpening: f32,
+    pub luma_noise_reduction: f32,
 }
 
 impl Default for Edit {
@@ -31,12 +33,14 @@ impl Default for Edit {
             agx: false,
             blacks: 0.0,
             saturation: 0.0,
+            sharpening: 0.0,
+            luma_noise_reduction: 0.0,
         }
     }
 }
 
 impl Edit {
-    pub const LENGTH: usize = 14;
+    pub const LENGTH: usize = 16;
 
     pub fn values(self) -> [f32; Self::LENGTH] {
         let [left, top, right, bottom] = self.crop;
@@ -55,6 +59,8 @@ impl Edit {
             u8::from(self.agx) as f32,
             self.blacks,
             self.saturation,
+            self.sharpening,
+            self.luma_noise_reduction,
         ]
     }
 
@@ -74,6 +80,8 @@ impl Edit {
             tone_mapper,
             blacks,
             saturation,
+            sharpening,
+            luma_noise_reduction,
         ] = values;
         ensure!(
             values.iter().all(|v| v.is_finite()),
@@ -104,6 +112,8 @@ impl Edit {
             agx: tone_mapper == 1.0,
             blacks: blacks.clamp(-100.0, 100.0),
             saturation: saturation.clamp(-100.0, 100.0),
+            sharpening: sharpening.clamp(0.0, 100.0),
+            luma_noise_reduction: luma_noise_reduction.clamp(0.0, 100.0),
         })
     }
 }

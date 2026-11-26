@@ -80,6 +80,7 @@ import java.awt.Cursor
 import java.util.Locale
 import javax.swing.JPanel
 import kotlin.io.path.name
+import kotlin.math.roundToInt
 import kotlinx.coroutines.withContext
 
 private val matte = Color(photoMatteChannel, photoMatteChannel, photoMatteChannel)
@@ -306,6 +307,7 @@ private fun AdjustmentPanel(
     state: EditorState, histogram: PhotoHistogram?, modifier: Modifier,
     chooseExportFolder: (ExportFormat) -> Unit,
 ) {
+    var detailOpen by remember { mutableStateOf(false) }
     Island(modifier, padding = 8.dp, spacing = 4.dp) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             if (state.pixels != null) {
@@ -361,6 +363,14 @@ private fun AdjustmentPanel(
                     }
                     EditSlider("Saturation", edit.saturation, -100f..100f, offset(edit.saturation), state::finishEdit) {
                         state.changeEdit(edit.copy(saturation = it))
+                    }
+                    Action(if (detailOpen) "Detail ▾" else "Detail ▸", { detailOpen = !detailOpen },
+                        selected = detailOpen, description = if (detailOpen) "Hide detail controls" else "Show detail controls")
+                    if (detailOpen) {
+                        EditSlider("Sharpening", edit.sharpening, 0f..100f, edit.sharpening.roundToInt().toString(),
+                            state::finishEdit) { state.changeEdit(edit.copy(sharpening = it)) }
+                        EditSlider("Luma noise reduction", edit.lumaNoiseReduction, 0f..100f, edit.lumaNoiseReduction.roundToInt().toString(),
+                            state::finishEdit) { state.changeEdit(edit.copy(lumaNoiseReduction = it)) }
                     }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     EditSlider("Straighten", edit.angle, -20f..20f, String.format(Locale.ROOT, "%+.1f°", edit.angle),

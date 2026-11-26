@@ -7,13 +7,16 @@ struct Parameters {
     balance: vec4f, // Bradford log gains, base exposure
     flags: vec4f, // source mode, grid, display transform, AgX
     draft_crop: vec4f,
-    finish: vec4f, // blacks, saturation
+    finish: vec4f, // blacks, saturation, clipping warning
 }
 
 @group(0) @binding(0) var<uniform> settings: Parameters;
 @group(0) @binding(1) var photo: texture_2d<f32>;
 @group(0) @binding(2) var photo_sampler: sampler;
 @group(0) @binding(3) var monitor_lut: texture_3d<f32>;
+const HISTOGRAM_BINS: u32 = 128u;
+const HISTOGRAM_SIDE: u32 = 128u;
+@group(1) @binding(0) var<storage, read_write> histogram: array<atomic<u32>, 387>;
 
 struct VertexOutput {
     @builtin(position) position: vec4f,
@@ -52,9 +55,9 @@ fn adjust_linear(input: vec3f) -> vec3f {
     return color * exp2(contrast + highlight + shadow);
 }
 
-fn edited_color(uv: vec2f, matte: vec3f) -> vec3f {
+fn edited_pixel(uv: vec2f) -> vec4f {
     if settings.flags.x == 1.0 {
-        return test_pattern(uv) * exp2(settings.tone.x);
+        return vec4f(test_pattern(uv) * exp2(settings.tone.x), 1.0);
     }
     let crop_uv = mix(settings.crop.xy, settings.crop.zw, uv);
     let offset = (crop_uv - 0.5) * settings.image;
@@ -63,11 +66,11 @@ fn edited_color(uv: vec2f, matte: vec3f) -> vec3f {
                          -sin(angle) * offset.x + cos(angle) * offset.y);
     let source_uv = rotated / settings.image + 0.5;
     if any(source_uv < vec2f(0.0)) || any(source_uv > vec2f(1.0)) {
-        return matte;
+        return vec4f(0.0);
     }
     let source = textureSampleLevel(photo, photo_sampler, source_uv, 0.0);
     if settings.flags.x == 5.0 {
-        return mix(matte, source.rgb, source.a);
+        return source;
     }
     let raw = settings.flags.x == 3.0;
     let working = select(SRGB_TO_WORKING * source.rgb, source.rgb, raw);
@@ -90,7 +93,12 @@ fn edited_color(uv: vec2f, matte: vec3f) -> vec3f {
         select(0.0, OUTPUT_GAMUT.w, raw),
         select(vec3f(0.0), OUTPUT_GAMUT.xyz, raw),
     );
-    return mix(matte, clamp(srgb, vec3f(0.0), vec3f(1.0)), source.a);
+    return vec4f(clamp(srgb, vec3f(0.0), vec3f(1.0)), source.a);
+}
+
+fn clipping(pixel: vec3f) -> vec2<bool> {
+    let peak = max(pixel.r, max(pixel.g, pixel.b));
+    return vec2(peak <= 0.002, peak >= 0.998);
 }
 
 fn display_color(color: vec3f) -> vec3f {
@@ -124,7 +132,16 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4f {
         return vec4f(matte, 1.0);
     }
 
-    var color = edited_color(uv, matte);
+    let pixel = edited_pixel(uv);
+    var color = mix(matte, pixel.rgb, pixel.a);
+    if settings.finish.z > 0.0 && pixel.a > 0.0 {
+        let ends = clipping(linear_to_srgb(pixel.rgb * pixel.a));
+        if ends.x {
+            color = vec3f(0.02, 0.32, 1.0);
+        } else if ends.y {
+            color = vec3f(1.0, 0.035, 0.025);
+        }
+    }
     if settings.flags.y > 0.0 {
         let grid_distance = min(abs(uv - vec2f(1.0 / 3.0)), abs(uv - vec2f(2.0 / 3.0))) * extent;
         let line_distance = min(grid_distance.x, grid_distance.y);
@@ -146,5 +163,27 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4f {
 
 @fragment
 fn export_main(input: VertexOutput) -> @location(0) vec4f {
-    return vec4f(edited_color(input.uv, vec3f(0.0)), 1.0);
+    let pixel = edited_pixel(input.uv);
+    return vec4f(pixel.rgb * pixel.a, 1.0);
+}
+
+@compute @workgroup_size(8, 8)
+fn histogram_main(@builtin(global_invocation_id) id: vec3u) {
+    let pixel = edited_pixel((vec2f(id.xy) + 0.5) / f32(HISTOGRAM_SIDE));
+    if pixel.a <= 0.0 {
+        return;
+    }
+    let encoded = linear_to_srgb(pixel.rgb * pixel.a);
+    let bin = min(vec3u(encoded * f32(HISTOGRAM_BINS)), vec3u(HISTOGRAM_BINS - 1u));
+    atomicAdd(&histogram[bin.r], 1u);
+    atomicAdd(&histogram[HISTOGRAM_BINS + bin.g], 1u);
+    atomicAdd(&histogram[2u * HISTOGRAM_BINS + bin.b], 1u);
+    let ends = clipping(encoded);
+    if ends.x {
+        atomicAdd(&histogram[3u * HISTOGRAM_BINS], 1u);
+    }
+    if ends.y {
+        atomicAdd(&histogram[3u * HISTOGRAM_BINS + 1u], 1u);
+    }
+    atomicAdd(&histogram[3u * HISTOGRAM_BINS + 2u], 1u);
 }

@@ -135,6 +135,8 @@ internal class EditorState(
         private set
     var guides by mutableStateOf(false)
         private set
+    var clipping by mutableStateOf(false)
+        private set
     var pixelZoom by mutableStateOf(false)
         private set
     var before by mutableStateOf(false)
@@ -369,6 +371,11 @@ internal class EditorState(
         refreshViewport()
     }
 
+    fun toggleClipping() {
+        clipping = !clipping
+        refreshViewport()
+    }
+
     fun toggleZoom() {
         if (!canZoom) return
         cropping = false
@@ -452,8 +459,15 @@ internal class EditorState(
             else -> recipe
         }
         viewport.update(ViewportState(
-            if (camera) cameraPixels else pixels, pattern, active, guides,
-            pixelZoom, panX, panY, cropping,
+            image = if (camera) cameraPixels else pixels,
+            pattern = pattern,
+            edit = active,
+            guides = guides,
+            clipping = clipping,
+            pixelZoom = pixelZoom,
+            panX = panX,
+            panY = panY,
+            cropping = cropping,
         ))
     }
 

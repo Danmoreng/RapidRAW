@@ -11,7 +11,9 @@ interface PreviewLibrary : Library {
     fun preview_create(window: NativeLong): Pointer?
     fun preview_upload(preview: Pointer, width: Int, height: Int, rgba: ByteArray, length: Int): Int
     fun preview_upload_raw(preview: Pointer, raw: Pointer): Int
-    fun preview_draw(preview: Pointer, width: Int, height: Int, edit: FloatArray, view: FloatArray, mode: Int, guides: Int): Int
+    fun preview_draw(preview: Pointer, width: Int, height: Int, edit: FloatArray, view: FloatArray, mode: Int, flags: Int): Int
+    fun preview_start_histogram(preview: Pointer, edit: FloatArray, mode: Int): Int
+    fun preview_poll_histogram(preview: Pointer, counts: IntArray): Int
     fun preview_destroy(preview: Pointer)
     fun image_error(): String?
     fun raw_request_create(): Pointer

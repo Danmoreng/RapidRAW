@@ -10,6 +10,7 @@ use wgpu::CurrentSurfaceTexture;
 #[allow(dead_code)]
 mod decode;
 mod export;
+mod histogram;
 mod monitor;
 mod raw;
 mod recipe;
@@ -18,6 +19,7 @@ mod render;
 mod renderer;
 mod sidecar;
 
+use histogram::Histogram;
 use monitor::MonitorLut;
 use raw::{RawFrame, ffi_result};
 use recipe::Edit;
@@ -54,10 +56,13 @@ struct Preview {
     renderer: Renderer,
     picture: Picture,
     monitor: MonitorLut,
+    histogram: Histogram,
     configured: bool,
     trace: bool,
     // Resources and surface are dropped before the X connection.
     _display: X11Display,
+    // The Vulkan loader must remain alive while X11 runs its driver close hooks.
+    _instance: wgpu::Instance,
 }
 
 impl Preview {
@@ -101,6 +106,7 @@ impl Preview {
             }))?;
         let monitor = MonitorLut::new(display.0.as_ptr(), &device, &queue);
         let renderer = Renderer::new(&device, config.format, "fragment_main");
+        let histogram = Histogram::new(&device);
         let picture = renderer.picture(
             &device,
             1,
@@ -117,9 +123,11 @@ impl Preview {
             renderer,
             picture,
             monitor,
+            histogram,
             configured: false,
             trace: std::env::var_os("RAPIDRAW_COMPOSE_TRACE").is_some(),
             _display: display,
+            _instance: instance,
         })
     }
 
@@ -278,7 +286,7 @@ unsafe extern "C" fn preview_draw(
     settings: *const [f32; Edit::LENGTH],
     view: *const [f32; 7],
     mode: c_int,
-    guides: c_int,
+    view_flags: c_int,
 ) -> c_int {
     ffi_result(1, || {
         ensure!(
@@ -301,11 +309,62 @@ unsafe extern "C" fn preview_draw(
             zoom,
             pan: [x, y],
             draft: [left, top, right, bottom],
-            guides: guides != 0,
+            guides: view_flags & 1 != 0,
+            clipping: view_flags & 2 != 0,
             ..Default::default()
         };
         unsafe { &mut *preview }.draw(width as u32, height as u32, edit, viewing, mode as u32)?;
         Ok(0)
+    })
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn preview_start_histogram(
+    preview: *mut Preview,
+    settings: *const [f32; Edit::LENGTH],
+    mode: c_int,
+) -> c_int {
+    ffi_result(1, || {
+        ensure!(
+            !preview.is_null() && !settings.is_null() && (2..=5).contains(&mode),
+            "Invalid histogram request."
+        );
+        let preview = unsafe { &mut *preview };
+        let edit = Edit::from_values(unsafe { *settings })?;
+        preview.renderer.update(
+            &preview.queue,
+            [1, 1],
+            &preview.picture,
+            edit,
+            Viewing::default(),
+            mode as u32,
+        );
+        preview.histogram.start(
+            &preview.device,
+            &preview.queue,
+            &preview.renderer,
+            &preview.picture,
+        )?;
+        Ok(0)
+    })
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn preview_poll_histogram(
+    preview: *mut Preview,
+    destination: *mut [u32; histogram::WORDS],
+) -> c_int {
+    ffi_result(-1, || {
+        ensure!(
+            !preview.is_null() && !destination.is_null(),
+            "Invalid histogram output."
+        );
+        let preview = unsafe { &mut *preview };
+        Ok(i32::from(
+            preview
+                .histogram
+                .poll(&preview.device, unsafe { &mut *destination })?,
+        ))
     })
 }
 

@@ -18,14 +18,11 @@ pub(crate) struct Viewing {
     pub pan: [f32; 2],
     pub guides: bool,
     pub monitor: bool,
+    pub clipping: bool,
     pub draft: [f32; 4],
 }
 
-pub(crate) fn pipeline(
-    device: &wgpu::Device,
-    format: wgpu::TextureFormat,
-    fragment: &str,
-) -> wgpu::RenderPipeline {
+pub(crate) fn photo_shader(device: &wgpu::Device) -> wgpu::ShaderModule {
     let rgb_lms = rgb_to_lms();
     let gamut = compression_uniform(&OutputTransform::srgb(true).compression);
     let source = with_shader_prelude(&format!(
@@ -41,10 +38,18 @@ pub(crate) fn pipeline(
         include_str!("../../../../src-tauri/src/shaders/raw_display.wgsl"),
         include_str!("preview.wgsl"),
     ));
-    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+    device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("Shared SDR photo development"),
         source: wgpu::ShaderSource::Wgsl(source.into()),
-    });
+    })
+}
+
+fn pipeline(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+    fragment: &str,
+) -> wgpu::RenderPipeline {
+    let shader = photo_shader(device);
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(fragment),
         layout: None,
@@ -77,6 +82,7 @@ pub(crate) struct Renderer {
 pub(crate) struct Picture {
     pub extent: wgpu::Extent3d,
     texture: wgpu::Texture,
+    pub view: wgpu::TextureView,
     bindings: wgpu::BindGroup,
     pub color: Option<SourceColor>,
 }
@@ -129,6 +135,28 @@ impl Renderer {
             view_formats: &[],
         });
         let view = texture.create_view(&Default::default());
+        let bindings = self.source_group(
+            device,
+            &self.pipeline.get_bind_group_layout(0),
+            &view,
+            monitor,
+        );
+        Ok(Picture {
+            extent,
+            texture,
+            view,
+            bindings,
+            color,
+        })
+    }
+
+    pub fn source_group(
+        &self,
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        view: &wgpu::TextureView,
+        monitor: Option<&wgpu::TextureView>,
+    ) -> wgpu::BindGroup {
         let mut entries = vec![
             wgpu::BindGroupEntry {
                 binding: 0,
@@ -136,7 +164,7 @@ impl Renderer {
             },
             wgpu::BindGroupEntry {
                 binding: 1,
-                resource: wgpu::BindingResource::TextureView(&view),
+                resource: wgpu::BindingResource::TextureView(view),
             },
             wgpu::BindGroupEntry {
                 binding: 2,
@@ -149,16 +177,10 @@ impl Renderer {
                 resource: wgpu::BindingResource::TextureView(monitor),
             });
         }
-        let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Photo source and uniforms"),
-            layout: &self.pipeline.get_bind_group_layout(0),
+            layout,
             entries: &entries,
-        });
-        Ok(Picture {
-            extent,
-            texture,
-            bindings,
-            color,
         })
     }
 
@@ -213,7 +235,7 @@ impl Renderer {
             draft_bottom,
             edit.blacks / 100.0,
             edit.saturation / 100.0,
-            0.0,
+            u8::from(viewing.clipping) as f32,
             0.0,
         ];
         queue.write_buffer(&self.parameters, 0, bytemuck::cast_slice(&values));

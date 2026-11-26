@@ -1,5 +1,8 @@
 package rapidraw.compose
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import com.sun.jna.Native
 import com.sun.jna.NativeLong
 import java.awt.Canvas
@@ -18,6 +21,8 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 
 internal data class ViewportState(
@@ -25,6 +30,7 @@ internal data class ViewportState(
     val pattern: Boolean = false,
     val edit: Edit = Edit(),
     val guides: Boolean = false,
+    val clipping: Boolean = false,
     val pixelZoom: Boolean = false,
     val panX: Float = 0f,
     val panY: Float = 0f,
@@ -39,6 +45,7 @@ internal class NativeViewport(
 ) {
     private data class Frame(val width: Int, val height: Int, val state: ViewportState, val draft: Crop?, val queuedAt: Long)
     private data class Point(val x: Float, val y: Float)
+    private data class HistogramRequest(val image: PreviewImage, val edit: Edit)
 
     private val pending = AtomicReference<Frame?>(null)
     private val wake = Channel<Unit>(Channel.CONFLATED)
@@ -49,6 +56,9 @@ internal class NativeViewport(
     private var started = false
     private var workerActive = false
     private var closing = false
+
+    var histogram by mutableStateOf<PhotoHistogram?>(null)
+        private set
 
     val canvas: Canvas = object : Canvas() {
         override fun paint(graphics: Graphics) = publish()
@@ -129,6 +139,7 @@ internal class NativeViewport(
     }
 
     fun update(viewport: ViewportState) {
+        if (viewport.image !== state.image) histogram = null
         if (viewport.image !== state.image || !viewport.cropping) {
             anchor = null
             draft = null
@@ -200,7 +211,37 @@ internal class NativeViewport(
         val trace = System.getenv("RAPIDRAW_COMPOSE_TRACE") != null
         try {
             var uploaded: PreviewImage? = null
+            var lastHistogram: HistogramRequest? = null
+            var drawn: Frame? = null
             runBlocking {
+                val histogramRequests = Channel<HistogramRequest>(Channel.CONFLATED)
+                val analytics = launch {
+                    try {
+                        for (sample in histogramRequests) {
+                            if (sample.image !== uploaded) continue
+                            val counts = IntArray(PhotoHistogram.WORDS)
+                            checkNative(nativeImages.preview_start_histogram(preview, sample.edit.native(), sample.image.mode),
+                                "Could not start the histogram.")
+                            var status = nativeImages.preview_poll_histogram(preview, counts)
+                            while (status == 0) {
+                                delay(8)
+                                status = nativeImages.preview_poll_histogram(preview, counts)
+                            }
+                            checkNative(status - 1, "Could not read the histogram.")
+                            EventQueue.invokeLater {
+                                if (!closing && state.image === sample.image && state.edit == sample.edit) {
+                                    histogram = PhotoHistogram(counts)
+                                }
+                            }
+                            // Keep expensive analytics out of the per-frame slider path.
+                            delay(75)
+                        }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (failure: Exception) {
+                        System.err.println("Preview histogram failed: ${failure.message}")
+                    }
+                }
                 for (signal in wake) {
                     val request = pending.get() ?: continue
                     val image = request.state.image
@@ -215,6 +256,8 @@ internal class NativeViewport(
                         uploaded = image
                     }
                     val frame = pending.get()?.takeIf { it.state.image === image } ?: continue
+                    if (frame === drawn) continue
+                    drawn = frame
                     val view = frame.state
                     val area = frame.draft
                     val position = floatArrayOf(
@@ -223,12 +266,17 @@ internal class NativeViewport(
                     )
                     checkNative(nativeImages.preview_draw(
                         preview, frame.width, frame.height, view.edit.native(), position,
-                        image?.mode ?: if (view.pattern) 1 else 0, if (view.guides) 1 else 0,
+                        image?.mode ?: if (view.pattern) 1 else 0,
+                        (if (view.guides) 1 else 0) + (if (view.clipping) 2 else 0),
                     ), "Could not draw the Vulkan viewport.")
+                    val sample = image?.let { HistogramRequest(it, view.edit) }
+                    if (sample != null && sample != lastHistogram) histogramRequests.trySend(sample)
+                    lastHistogram = sample
                     if (trace && view.edit.exposure != 0f && image is DevelopedRaw) {
                         System.err.println("RAW request-to-submit: ${(System.nanoTime() - frame.queuedAt) / 1_000_000.0} ms")
                     }
                 }
+                analytics.cancel()
             }
         } finally {
             nativeImages.preview_destroy(preview)

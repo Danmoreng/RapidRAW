@@ -168,7 +168,7 @@ private fun EditorPanels(
                 requestedAdjustmentWidth = (requestedAdjustmentWidth - delta)
                     .coerceIn(minimumAdjustmentWidth, limit)
             }
-            AdjustmentPanel(state, Modifier.width(adjustmentWidth).fillMaxHeight(), chooseExportFolder)
+        AdjustmentPanel(state, viewport.histogram, Modifier.width(adjustmentWidth).fillMaxHeight(), chooseExportFolder)
         }
     }
 }
@@ -302,9 +302,27 @@ private fun PreviewPanel(state: EditorState, viewport: NativeViewport, modifier:
 }
 
 @Composable
-private fun AdjustmentPanel(state: EditorState, modifier: Modifier, chooseExportFolder: (ExportFormat) -> Unit) {
+private fun AdjustmentPanel(
+    state: EditorState, histogram: PhotoHistogram?, modifier: Modifier,
+    chooseExportFolder: (ExportFormat) -> Unit,
+) {
     Island(modifier, padding = 8.dp, spacing = 4.dp) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (state.pixels != null) {
+                HistogramPlot(histogram)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Action("Clipping", state::toggleClipping, selected = state.clipping,
+                        description = "Show clipped shadows in blue and highlights in red")
+                    Spacer(Modifier.weight(1f))
+                    if (histogram != null) {
+                        val shadows = String.format(Locale.ROOT, "%.0f%%", histogram.clippedShadows)
+                        val highlights = String.format(Locale.ROOT, "%.0f%%", histogram.clippedHighlights)
+                        Box(Modifier.semantics { contentDescription = "Shadows clipped $shadows, highlights clipped $highlights" }) {
+                            Detail("$shadows / $highlights", numeric = true)
+                        }
+                    }
+                }
+            }
             if (state.canAdjust) {
                 val edit = state.edit
                 if (state.pixels is DevelopedRaw) {

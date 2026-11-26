@@ -82,7 +82,7 @@ import javax.swing.JPanel
 import kotlin.io.path.name
 import kotlinx.coroutines.withContext
 
-private val matte = Color(0xFF18191D)
+private val matte = Color(photoMatteChannel, photoMatteChannel, photoMatteChannel)
 private val panelHandleWidth = 10.dp
 private val minimumLibraryWidth = 132.dp
 private val minimumAdjustmentWidth = 146.dp

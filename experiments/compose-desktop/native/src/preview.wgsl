@@ -105,9 +105,10 @@ fn display_color(color: vec3f) -> vec3f {
 
 @fragment
 fn fragment_main(input: VertexOutput) -> @location(0) vec4f {
-    let matte = vec3f(0.009, 0.010, 0.012);
+    // Match the X11 window's RapidRAW dark-theme backdrop on the sRGB swapchain.
+    let matte = srgb_to_linear(vec3f(35.0 / 255.0));
     if settings.flags.x == 0.0 {
-        return vec4f(display_color(matte), 1.0);
+        return vec4f(matte, 1.0);
     }
 
     var extent = settings.viewport;
@@ -120,7 +121,7 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4f {
     let origin = (settings.viewport - extent) * 0.5 + settings.view.yz * extent;
     let uv = (input.position.xy - origin) / extent;
     if any(uv < vec2f(0.0)) || any(uv > vec2f(1.0)) {
-        return vec4f(display_color(matte), 1.0);
+        return vec4f(matte, 1.0);
     }
 
     var color = edited_color(uv, matte);

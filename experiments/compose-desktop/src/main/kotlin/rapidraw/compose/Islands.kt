@@ -19,18 +19,21 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-// Dark palette, typography, and island layout adapted from DiffusionDesk (MIT).
+// The typography and island layout are adapted from DiffusionDesk (MIT).
 // See THIRD_PARTY_NOTICES.md for attribution and license.
+// Colors come from RapidRAW's dark theme in src/utils/themes.ts.
+internal const val photoMatteChannel = 35
+
 private val darkIslands = darkColorScheme(
-    background = Color(0xFF30313A),
-    surface = Color(0xFF25262B),
-    surfaceVariant = Color(0xFF30323A),
-    primary = Color(0xFF56A8F5),
-    onPrimary = Color(0xFF102334),
-    onSurface = Color(0xFFDCDEE4),
-    onSurfaceVariant = Color(0xFFB6BAC3),
-    outline = Color(0xFF626873),
-    outlineVariant = Color(0xFF3B3E46),
+    background = Color(0xFF181818),
+    surface = Color(0xFF232323),
+    surfaceVariant = Color(0xFF2B2B2B),
+    primary = Color.White,
+    onPrimary = Color.Black,
+    onSurface = Color(0xFFE8EAED),
+    onSurfaceVariant = Color(0xFF9E9E9E),
+    outline = Color(0xFF9E9E9E),
+    outlineVariant = Color(0xFF2D2D2D),
     error = Color(0xFFFF6B68),
 )
 

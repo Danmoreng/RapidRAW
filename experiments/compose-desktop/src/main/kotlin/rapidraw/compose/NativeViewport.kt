@@ -54,7 +54,7 @@ internal class NativeViewport(
         override fun paint(graphics: Graphics) = publish()
         override fun update(graphics: Graphics) = publish()
     }.apply {
-        background = Color(0x18, 0x19, 0x1D)
+        background = Color(photoMatteChannel, photoMatteChannel, photoMatteChannel)
         isFocusable = false
         addHierarchyListener {
             if (isShowing) {

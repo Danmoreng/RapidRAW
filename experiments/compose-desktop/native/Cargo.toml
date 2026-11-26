@@ -1,0 +1,15 @@
+[package]
+name = "rapidraw-compose-preview"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+license = "AGPL-3.0-only"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+pollster = "=1.0.1"
+raw-window-handle = "=0.6.2"
+wgpu = { version = "=29.0.4", default-features = false, features = ["std", "vulkan", "wgsl"] }

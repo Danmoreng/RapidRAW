@@ -1,10 +1,27 @@
 use std::ffi::{c_int, c_ulong, c_void};
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr::{self, NonNull};
 use std::slice;
+use std::time::Instant;
 
+use anyhow::{Result, anyhow, ensure};
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle, XlibDisplayHandle, XlibWindowHandle};
 use wgpu::CurrentSurfaceTexture;
+
+#[allow(dead_code)]
+mod decode;
+mod export;
+mod monitor;
+mod raw;
+mod recipe;
+#[allow(dead_code)]
+mod render;
+mod renderer;
+mod sidecar;
+
+use monitor::MonitorLut;
+use raw::{RawFrame, ffi_result};
+use recipe::Edit;
+use renderer::{Picture, Renderer, SourceColor, Viewing, vulkan_instance};
 
 #[link(name = "X11")]
 unsafe extern "C" {
@@ -16,11 +33,10 @@ unsafe extern "C" {
 struct X11Display(NonNull<c_void>);
 
 impl X11Display {
-    fn open() -> Result<Self, String> {
-        // A null name uses the same DISPLAY variable as the AWT process.
+    fn open() -> Result<Self> {
         NonNull::new(unsafe { XOpenDisplay(ptr::null()) })
             .map(Self)
-            .ok_or_else(|| "Could not open the X11 display".to_owned())
+            .ok_or_else(|| anyhow!("Could not open the X11 display."))
     }
 }
 
@@ -35,76 +51,21 @@ struct Preview {
     config: wgpu::SurfaceConfiguration,
     device: wgpu::Device,
     queue: wgpu::Queue,
-    pipeline: wgpu::RenderPipeline,
-    parameters: wgpu::Buffer,
-    sampler: wgpu::Sampler,
+    renderer: Renderer,
     picture: Picture,
+    monitor: MonitorLut,
     configured: bool,
     trace: bool,
-    // Drop the surface and GPU resources before closing its X11 connection.
+    // Resources and surface are dropped before the X connection.
     _display: X11Display,
 }
 
-struct Picture {
-    texture: wgpu::Texture,
-    bindings: wgpu::BindGroup,
-}
-
-impl Picture {
-    fn new(
-        device: &wgpu::Device,
-        pipeline: &wgpu::RenderPipeline,
-        parameters: &wgpu::Buffer,
-        sampler: &wgpu::Sampler,
-        width: u32,
-        height: u32,
-    ) -> Self {
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("Photo preview"),
-            size: wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8UnormSrgb,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
-        let view = texture.create_view(&Default::default());
-        let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Preview parameters and picture"),
-            layout: &pipeline.get_bind_group_layout(0),
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: parameters.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::Sampler(sampler),
-                },
-            ],
-        });
-        Self { texture, bindings }
-    }
-}
-
 impl Preview {
-    fn new(window: c_ulong) -> Result<Self, String> {
+    fn new(window: c_ulong) -> Result<Self> {
         let display = X11Display::open()?;
         let screen = unsafe { XDefaultScreen(display.0.as_ptr()) };
-        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
-        descriptor.backends = wgpu::Backends::VULKAN;
-        let instance = wgpu::Instance::new(descriptor);
-        // AWT keeps the Canvas peer alive until preview_destroy. This Preview owns the
-        // X connection. Both handles are valid until the surface has been dropped.
+        let instance = vulkan_instance();
+        // The AWT Canvas peer is alive until preview_destroy.
         let surface = unsafe {
             instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
                 raw_display_handle: Some(RawDisplayHandle::Xlib(XlibDisplayHandle::new(
@@ -113,123 +74,103 @@ impl Preview {
                 ))),
                 raw_window_handle: RawWindowHandle::Xlib(XlibWindowHandle::new(window)),
             })
-        }
-        .map_err(|error| error.to_string())?;
+        }?;
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             compatible_surface: Some(&surface),
             power_preference: wgpu::PowerPreference::HighPerformance,
             ..Default::default()
-        }))
-        .map_err(|error| error.to_string())?;
+        }))?;
         let mut config = surface
             .get_default_config(&adapter, 1, 1)
-            .ok_or("The Vulkan adapter cannot present to this window")?;
+            .ok_or_else(|| anyhow!("The Vulkan adapter cannot present to this window."))?;
         config.format = surface
             .get_capabilities(&adapter)
             .formats
             .into_iter()
             .find(wgpu::TextureFormat::is_srgb)
-            .ok_or("The surface has no sRGB format")?;
+            .ok_or_else(|| anyhow!("The surface has no sRGB format."))?;
         let info = adapter.get_info();
         eprintln!(
             "RapidRAW preview: {} ({:?}, {:?}, {} {}), {:?}",
-            info.name, info.backend, info.device_type, info.driver, info.driver_info, config.format,
+            info.name, info.backend, info.device_type, info.driver, info.driver_info, config.format
         );
         let (device, queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
-                .map_err(|error| error.to_string())?;
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Photo viewport"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("preview.wgsl").into()),
-        });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("Photo viewport"),
-            layout: None,
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vertex_main"),
-                buffers: &[],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fragment_main"),
-                targets: &[Some(config.format.into())],
-                compilation_options: Default::default(),
-            }),
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            multiview_mask: None,
-            cache: None,
-        });
-        let parameters = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Photo viewport parameters"),
-            size: 32,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            ..Default::default()
-        });
-        let picture = Picture::new(&device, &pipeline, &parameters, &sampler, 1, 1);
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                required_limits: wgpu::Limits::default().using_resolution(adapter.limits()),
+                ..Default::default()
+            }))?;
+        let monitor = MonitorLut::new(display.0.as_ptr(), &device, &queue);
+        let renderer = Renderer::new(&device, config.format, "fragment_main");
+        let picture = renderer.picture(
+            &device,
+            1,
+            1,
+            wgpu::TextureFormat::Rgba8UnormSrgb,
+            None,
+            Some(&monitor.view),
+        )?;
         Ok(Self {
             surface,
             config,
             device,
             queue,
-            pipeline,
-            parameters,
-            sampler,
+            renderer,
             picture,
+            monitor,
             configured: false,
             trace: std::env::var_os("RAPIDRAW_COMPOSE_TRACE").is_some(),
             _display: display,
         })
     }
 
-    fn upload(&mut self, width: u32, height: u32, rgba: &[u8]) {
-        let picture = Picture::new(
+    fn upload(
+        &mut self,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+        color: Option<SourceColor>,
+    ) -> Result<()> {
+        let start = Instant::now();
+        let format = if color.is_some() {
+            wgpu::TextureFormat::Rgba16Float
+        } else {
+            wgpu::TextureFormat::Rgba8UnormSrgb
+        };
+        let picture = self.renderer.picture(
             &self.device,
-            &self.pipeline,
-            &self.parameters,
-            &self.sampler,
             width,
             height,
-        );
-        self.queue.write_texture(
-            picture.texture.as_image_copy(),
-            rgba,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(width * 4),
-                rows_per_image: Some(height),
-            },
-            picture.texture.size(),
-        );
+            format,
+            color,
+            Some(&self.monitor.view),
+        )?;
+        picture.upload(&self.queue, rgba);
         self.picture = picture;
         if self.trace {
-            eprintln!("Uploaded {width}x{height} sRGB preview");
+            eprintln!(
+                "Uploaded {width}x{height} {:?} source in {:.0} ms",
+                format,
+                start.elapsed().as_secs_f64() * 1000.0
+            );
         }
+        Ok(())
     }
 
     fn draw(
         &mut self,
         width: u32,
         height: u32,
-        exposure: f32,
-        mode: c_int,
-        guides: bool,
-    ) -> Result<(), String> {
+        edit: Edit,
+        mut viewing: Viewing,
+        mode: u32,
+    ) -> Result<()> {
+        let start = Instant::now();
         if !self.configured || self.config.width != width || self.config.height != height {
             self.config.width = width;
             self.config.height = height;
             self.surface.configure(&self.device, &self.config);
             self.configured = true;
         }
-
         let mut frame = self.surface.get_current_texture();
         if matches!(
             frame,
@@ -245,48 +186,30 @@ impl Preview {
             CurrentSurfaceTexture::Occluded
             | CurrentSurfaceTexture::Timeout
             | CurrentSurfaceTexture::Outdated => return Ok(()),
-            error => return Err(format!("Could not acquire presentation texture: {error:?}")),
+            error => return Err(anyhow!("Could not acquire presentation texture: {error:?}")),
         };
-
-        let values = [
-            width as f32,
-            height as f32,
-            self.picture.texture.width() as f32,
-            self.picture.texture.height() as f32,
-            exposure,
-            mode as f32,
-            u8::from(guides) as f32,
-            0.0,
-        ];
-        let mut bytes = [0; 32];
-        for (chunk, value) in bytes.chunks_exact_mut(4).zip(values) {
-            chunk.copy_from_slice(&value.to_ne_bytes());
-        }
-        self.queue.write_buffer(&self.parameters, 0, &bytes);
+        viewing.monitor = self.monitor.active;
+        let extents = [width, height];
+        self.renderer
+            .update(&self.queue, extents, &self.picture, edit, viewing, mode);
         let view = frame.texture.create_view(&Default::default());
         let mut commands = self.device.create_command_encoder(&Default::default());
-        {
-            let mut pass = commands.begin_render_pass(&wgpu::RenderPassDescriptor {
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                ..Default::default()
-            });
-            pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, &self.picture.bindings, &[]);
-            pass.draw(0..3, 0..1);
-        }
+        self.renderer.render(&mut commands, &view, &self.picture);
         self.queue.submit([commands.finish()]);
         frame.present();
         if self.trace {
+            let source = match mode {
+                3 => "developed_preview",
+                4 => "jpeg_companion",
+                5 => "camera_reference",
+                _ => "preview",
+            };
             eprintln!(
-                "Presented {width}x{height} at {exposure:+.2} EV, mode={mode}, grid={guides}"
+                "{source}: presented {width}x{height} at {:+.2} EV mode={mode}, grid={}, zoom={}, {:.2} ms on render thread",
+                edit.exposure,
+                viewing.guides,
+                viewing.zoom,
+                start.elapsed().as_secs_f64() * 1000.0
             );
         }
         Ok(())
@@ -295,14 +218,9 @@ impl Preview {
 
 #[unsafe(no_mangle)]
 extern "C" fn preview_create(window: c_ulong) -> *mut Preview {
-    match catch_unwind(|| Preview::new(window)) {
-        Ok(Ok(preview)) => Box::into_raw(Box::new(preview)),
-        Ok(Err(error)) => {
-            eprintln!("RapidRAW preview: {error}");
-            ptr::null_mut()
-        }
-        Err(_) => ptr::null_mut(),
-    }
+    ffi_result(ptr::null_mut(), || {
+        Ok(Box::into_raw(Box::new(Preview::new(window)?)))
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -313,30 +231,43 @@ unsafe extern "C" fn preview_upload(
     rgba: *const u8,
     length: c_int,
 ) -> c_int {
-    if preview.is_null() || rgba.is_null() || width <= 0 || height <= 0 {
-        return 1;
-    }
-    let expected = i64::from(width) * i64::from(height);
-    if expected.checked_mul(4) != Some(i64::from(length)) {
-        return 1;
-    }
-    match catch_unwind(AssertUnwindSafe(|| {
-        // The JVM keeps the source array alive for this call, which copies it to the queue.
-        let preview = unsafe { &mut *preview };
-        let width = width as u32;
-        let height = height as u32;
-        let maximum = preview.device.limits().max_texture_dimension_2d;
-        if width > maximum || height > maximum {
-            return 1;
-        }
-        preview.upload(width, height, unsafe {
-            slice::from_raw_parts(rgba, length as usize)
-        });
-        0
-    })) {
-        Ok(code) => code,
-        Err(_) => 1,
-    }
+    ffi_result(1, || {
+        ensure!(
+            !preview.is_null()
+                && !rgba.is_null()
+                && width > 0
+                && height > 0
+                && length > 0
+                && i64::from(width) * i64::from(height) == i64::from(length) / 4
+                && length % 4 == 0,
+            "Invalid raster preview dimensions."
+        );
+        // The JVM holds the source array through this synchronous upload.
+        let rgba = unsafe { slice::from_raw_parts(rgba, length as usize) };
+        unsafe { &mut *preview }.upload(width as u32, height as u32, rgba, None)?;
+        Ok(0)
+    })
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn preview_upload_raw(preview: *mut Preview, raw: *const RawFrame) -> c_int {
+    ffi_result(1, || {
+        ensure!(
+            !preview.is_null() && !raw.is_null(),
+            "Invalid RAW preview handle."
+        );
+        let raw = unsafe { &*raw };
+        unsafe { &mut *preview }.upload(
+            raw.width,
+            raw.height,
+            bytemuck::cast_slice(&raw.rgba),
+            Some(SourceColor {
+                white_balance: raw.white_balance,
+                baseline: raw.baseline,
+            }),
+        )?;
+        Ok(0)
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -344,33 +275,45 @@ unsafe extern "C" fn preview_draw(
     preview: *mut Preview,
     width: c_int,
     height: c_int,
-    exposure: f32,
+    settings: *const [f32; Edit::LENGTH],
+    view: *const [f32; 7],
     mode: c_int,
     guides: c_int,
 ) -> c_int {
-    if preview.is_null()
-        || width <= 0
-        || height <= 0
-        || !exposure.is_finite()
-        || !(0..=2).contains(&mode)
-    {
-        return 1;
-    }
-    match catch_unwind(AssertUnwindSafe(|| {
-        // Kotlin uses the pointer exclusively on the creating render thread.
-        unsafe { &mut *preview }.draw(width as u32, height as u32, exposure, mode, guides != 0)
-    })) {
-        Ok(Ok(())) => 0,
-        Ok(Err(error)) => {
-            eprintln!("RapidRAW preview: {error}");
-            1
-        }
-        Err(_) => 1,
-    }
+    ffi_result(1, || {
+        ensure!(
+            !preview.is_null()
+                && width > 0
+                && height > 0
+                && !settings.is_null()
+                && !view.is_null()
+                && (0..=5).contains(&mode),
+            "Invalid viewport parameters."
+        );
+        let edit = Edit::from_values(unsafe { *settings })?;
+        let values = unsafe { *view };
+        ensure!(
+            values.iter().all(|value| value.is_finite()),
+            "Viewport values must be finite."
+        );
+        let [zoom, x, y, left, top, right, bottom] = values;
+        let viewing = Viewing {
+            zoom,
+            pan: [x, y],
+            draft: [left, top, right, bottom],
+            guides: guides != 0,
+            ..Default::default()
+        };
+        unsafe { &mut *preview }.draw(width as u32, height as u32, edit, viewing, mode as u32)?;
+        Ok(0)
+    })
 }
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn preview_destroy(preview: *mut Preview) {
-    // Kotlin relinquishes the handle on the render thread before disposing the Canvas.
-    let _ = catch_unwind(AssertUnwindSafe(|| drop(unsafe { Box::from_raw(preview) })));
+    // The render worker closes the Vulkan surface before AWT disposes of the Canvas.
+    let _ = ffi_result(1, || {
+        drop(unsafe { Box::from_raw(preview) });
+        Ok(0)
+    });
 }

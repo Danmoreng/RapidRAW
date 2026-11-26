@@ -1,0 +1,89 @@
+package rapidraw.compose
+
+import com.sun.jna.Library
+import com.sun.jna.Native
+import com.sun.jna.NativeLong
+import com.sun.jna.Pointer
+import java.nio.file.Path
+import java.util.concurrent.atomic.AtomicInteger
+
+interface PreviewLibrary : Library {
+    fun preview_create(window: NativeLong): Pointer?
+    fun preview_upload(preview: Pointer, width: Int, height: Int, rgba: ByteArray, length: Int): Int
+    fun preview_upload_raw(preview: Pointer, raw: Pointer): Int
+    fun preview_draw(preview: Pointer, width: Int, height: Int, edit: FloatArray, view: FloatArray, mode: Int, guides: Int): Int
+    fun preview_destroy(preview: Pointer)
+    fun image_error(): String?
+    fun raw_request_create(): Pointer
+    fun raw_request_update(request: Pointer, generation: Long)
+    fun raw_request_destroy(request: Pointer)
+    fun raw_load(path: String, request: Pointer, generation: Long): Pointer?
+    fun raw_width(frame: Pointer): Int
+    fun raw_height(frame: Pointer): Int
+    fun raw_release(frame: Pointer)
+    fun sidecar_load(path: String, edit: FloatArray, rating: IntArray): Int
+    fun sidecar_save(path: String, edit: FloatArray, rating: Int): Int
+    fun export_photo(path: String, output: String, edit: FloatArray, format: Int): Int
+}
+
+internal val nativeImages: PreviewLibrary by lazy {
+    val path = System.getProperty("rapidraw.preview.library") ?: error("Native preview library is missing.")
+    Native.load(path, PreviewLibrary::class.java)
+}
+
+internal fun checkNative(status: Int, fallback: String) {
+    check(status == 0) { nativeImages.image_error()?.takeIf { it.isNotBlank() } ?: fallback }
+}
+
+internal class RawRequest : AutoCloseable {
+    private val request = nativeImages.raw_request_create()
+
+    fun update(generation: Long) = nativeImages.raw_request_update(request, generation)
+
+    fun load(path: Path, generation: Long): DevelopedRaw {
+        val frame = nativeImages.raw_load(path.toString(), request, generation)
+            ?: error(nativeImages.image_error()?.takeIf { it.isNotBlank() } ?: "Could not develop RAW.")
+        return DevelopedRaw(frame)
+    }
+
+    override fun close() = nativeImages.raw_request_destroy(request)
+}
+
+internal class DevelopedRaw(private val frame: Pointer) : PreviewImage {
+    private val refs = AtomicInteger(1)
+    override val width: Int = nativeImages.raw_width(frame)
+    override val height: Int = nativeImages.raw_height(frame)
+    override val sourceWidth: Int get() = width
+    override val sourceHeight: Int get() = height
+    override val mode = 3
+
+    fun upload(preview: Pointer): Boolean {
+        // A render request can outlive selection. Hold a lease through native upload.
+        while (true) {
+            val current = refs.get()
+            if (current == 0) return false
+            if (refs.compareAndSet(current, current + 1)) break
+        }
+        try {
+            checkNative(nativeImages.preview_upload_raw(preview, frame), "Could not upload RAW preview.")
+            return true
+        } finally {
+            dispose()
+        }
+    }
+
+    override fun dispose() {
+        if (refs.decrementAndGet() == 0) nativeImages.raw_release(frame)
+    }
+}
+
+internal fun loadRecipe(path: Path): Recipe {
+    val edit = FloatArray(Edit.NATIVE_LENGTH)
+    val rating = IntArray(1)
+    checkNative(nativeImages.sidecar_load(path.toString(), edit, rating), "Could not read sidecar.")
+    return Recipe(Edit.fromNative(edit), rating[0])
+}
+
+internal fun saveRecipe(path: Path, recipe: Recipe) {
+    checkNative(nativeImages.sidecar_save(path.toString(), recipe.edit.native(), recipe.rating), "Could not save sidecar.")
+}

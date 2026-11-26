@@ -1,15 +1,18 @@
 struct Parameters {
     viewport: vec2f,
     image: vec2f,
-    exposure: f32,
-    mode: f32,
-    guides: f32,
-    padding: f32,
+    tone: vec4f, // exposure, contrast, highlights, shadows
+    view: vec4f, // zoom, pan x/y, angle
+    crop: vec4f,
+    balance: vec4f, // Bradford log gains, base exposure
+    flags: vec4f, // source mode, grid, display transform, AgX
+    draft_crop: vec4f,
 }
 
 @group(0) @binding(0) var<uniform> settings: Parameters;
 @group(0) @binding(1) var photo: texture_2d<f32>;
 @group(0) @binding(2) var photo_sampler: sampler;
+@group(0) @binding(3) var monitor_lut: texture_3d<f32>;
 
 struct VertexOutput {
     @builtin(position) position: vec4f,
@@ -25,51 +28,116 @@ fn vertex_main(@builtin(vertex_index) index: u32) -> VertexOutput {
 
 fn test_pattern(uv: vec2f) -> vec3f {
     let colors = array(
-        vec3f(0.32, 0.035, 0.025),
-        vec3f(0.38, 0.22, 0.035),
-        vec3f(0.045, 0.20, 0.08),
-        vec3f(0.02, 0.19, 0.24),
-        vec3f(0.04, 0.07, 0.32),
-        vec3f(0.25, 0.07, 0.23),
+        vec3f(0.32, 0.035, 0.025), vec3f(0.38, 0.22, 0.035),
+        vec3f(0.045, 0.20, 0.08), vec3f(0.02, 0.19, 0.24),
+        vec3f(0.04, 0.07, 0.32), vec3f(0.25, 0.07, 0.23),
     );
     let column = min(u32(uv.x * 6.0), 5u);
-    if uv.y < 0.35 {
-        return colors[column];
-    }
-    if uv.y > 0.72 {
-        return vec3f(floor(uv.x * 12.0) / 12.0);
-    }
+    if uv.y < 0.35 { return colors[column]; }
+    if uv.y > 0.72 { return vec3f(floor(uv.x * 12.0) / 12.0); }
     return vec3f(pow(uv.x, 2.0));
+}
+
+fn adjust_linear(input: vec3f) -> vec3f {
+    let gains = exp(settings.balance.xyz);
+    let white = WB_LMS_TO_RGB * (gains * (WB_RGB_TO_LMS * vec3f(1.0)));
+    var color = WB_LMS_TO_RGB * (gains * (WB_RGB_TO_LMS * input)) / max(dot(white, LUMA_COEFF), 0.00001);
+    color *= exp2(settings.tone.x + settings.balance.w);
+    let luma = max(dot(color, LUMA_COEFF), 0.00001);
+    let level = log2(luma / 0.18);
+    let contrast = 0.6 * settings.tone.y * clamp(level, -6.0, 4.0);
+    let highlight = 1.5 * settings.tone.z * smoothstep(0.0, 4.0, level);
+    let shadow = 1.5 * settings.tone.w * smoothstep(0.0, 5.0, -level);
+    return color * exp2(contrast + highlight + shadow);
+}
+
+fn edited_color(uv: vec2f, matte: vec3f) -> vec3f {
+    if settings.flags.x == 1.0 {
+        return test_pattern(uv) * exp2(settings.tone.x);
+    }
+    let crop_uv = mix(settings.crop.xy, settings.crop.zw, uv);
+    let offset = (crop_uv - 0.5) * settings.image;
+    let angle = radians(settings.view.w);
+    let rotated = vec2f(cos(angle) * offset.x + sin(angle) * offset.y,
+                         -sin(angle) * offset.x + cos(angle) * offset.y);
+    let source_uv = rotated / settings.image + 0.5;
+    if any(source_uv < vec2f(0.0)) || any(source_uv > vec2f(1.0)) {
+        return matte;
+    }
+    let source = textureSampleLevel(photo, photo_sampler, source_uv, 0.0);
+    if settings.flags.x == 5.0 {
+        return mix(matte, source.rgb, source.a);
+    }
+    let raw = settings.flags.x == 3.0;
+    let working = select(SRGB_TO_WORKING * source.rgb, source.rgb, raw);
+    let adjusted = adjust_linear(working);
+    var display_linear = adjusted;
+    if raw {
+        if settings.flags.w > 0.0 {
+            display_linear = agx_working_linear(adjusted, 1.0);
+        } else {
+            display_linear = srgb_to_linear(basic_raw_curve(adjusted));
+        }
+    }
+    let srgb = fit_gamut(
+        WORKING_TO_SRGB * display_linear,
+        select(0.0, OUTPUT_GAMUT.w, raw),
+        select(vec3f(0.0), OUTPUT_GAMUT.xyz, raw),
+    );
+    return mix(matte, clamp(srgb, vec3f(0.0), vec3f(1.0)), source.a);
+}
+
+fn display_color(color: vec3f) -> vec3f {
+    if settings.flags.z == 0.0 { return color; }
+    let encoded = linear_to_srgb(clamp(color, vec3f(0.0), vec3f(1.0)));
+    let dims = vec3f(textureDimensions(monitor_lut));
+    let coords = (encoded * (dims - 1.0) + 0.5) / dims;
+    let monitor_encoded = textureSampleLevel(monitor_lut, photo_sampler, coords, 0.0).rgb;
+    // The swapchain applies an sRGB transfer. Cancel it for already encoded monitor RGB.
+    return srgb_to_linear(monitor_encoded);
 }
 
 @fragment
 fn fragment_main(input: VertexOutput) -> @location(0) vec4f {
     let matte = vec3f(0.009, 0.010, 0.012);
-    if settings.mode == 0.0 {
-        return vec4f(matte, 1.0);
-    }
-    var extent = settings.viewport;
-    if settings.mode == 2.0 {
-        let available = settings.viewport * 0.95;
-        extent = settings.image * min(available.x / settings.image.x, available.y / settings.image.y);
-    }
-    let uv = (input.position.xy - (settings.viewport - extent) * 0.5) / extent;
-    if any(uv < vec2f(0.0)) || any(uv > vec2f(1.0)) {
-        return vec4f(matte, 1.0);
+    if settings.flags.x == 0.0 {
+        return vec4f(display_color(matte), 1.0);
     }
 
-    var source: vec4f;
-    if settings.mode == 2.0 {
-        source = textureSampleLevel(photo, photo_sampler, uv, 0.0);
-    } else {
-        source = vec4f(test_pattern(uv), 1.0);
+    var extent = settings.viewport;
+    if settings.flags.x >= 2.0 {
+        let available = settings.viewport * 0.95;
+        let size = settings.image * (settings.crop.zw - settings.crop.xy);
+        let fit = min(available.x / size.x, available.y / size.y);
+        extent = size * select(fit, 1.0, settings.view.x > 0.0);
     }
-    var color = mix(matte, source.rgb * exp2(settings.exposure), source.a);
-    if settings.guides > 0.0 {
+    let origin = (settings.viewport - extent) * 0.5 + settings.view.yz * extent;
+    let uv = (input.position.xy - origin) / extent;
+    if any(uv < vec2f(0.0)) || any(uv > vec2f(1.0)) {
+        return vec4f(display_color(matte), 1.0);
+    }
+
+    var color = edited_color(uv, matte);
+    if settings.flags.y > 0.0 {
         let grid_distance = min(abs(uv - vec2f(1.0 / 3.0)), abs(uv - vec2f(2.0 / 3.0))) * extent;
         let line_distance = min(grid_distance.x, grid_distance.y);
         color = mix(color, vec3f(0.9), 1.0 - smoothstep(0.2, 1.5, line_distance));
     }
-    // Sampling decodes sRGB. The swapchain encodes the linear output.
-    return vec4f(color, 1.0);
+    if settings.draft_crop.z > settings.draft_crop.x && settings.draft_crop.w > settings.draft_crop.y {
+        let inside = all(uv >= settings.draft_crop.xy) && all(uv <= settings.draft_crop.zw);
+        if !inside {
+            color *= 0.42;
+        } else {
+            let edge = min(uv - settings.draft_crop.xy, settings.draft_crop.zw - uv) * extent;
+            if min(edge.x, edge.y) < 1.5 {
+                color = vec3f(0.9);
+            }
+        }
+    }
+    return vec4f(display_color(color), 1.0);
+}
+
+@fragment
+fn export_main(input: VertexOutput) -> @location(0) vec4f {
+    return vec4f(edited_color(input.uv, vec3f(0.0)), 1.0);
 }

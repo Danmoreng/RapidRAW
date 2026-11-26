@@ -1,0 +1,266 @@
+use anyhow::{Result, ensure};
+
+use crate::decode::white_balance::{WhiteBalance, adaptation_log_gains, rgb_to_lms};
+use crate::recipe::Edit;
+use crate::render::color_space::{
+    OutputTransform, compression_uniform, wgsl_mat3, with_shader_prelude,
+};
+
+#[derive(Clone, Copy)]
+pub(crate) struct SourceColor {
+    pub white_balance: WhiteBalance,
+    pub baseline: f32,
+}
+
+#[derive(Default, Clone, Copy)]
+pub(crate) struct Viewing {
+    pub zoom: f32,
+    pub pan: [f32; 2],
+    pub guides: bool,
+    pub monitor: bool,
+    pub draft: [f32; 4],
+}
+
+pub(crate) fn pipeline(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+    fragment: &str,
+) -> wgpu::RenderPipeline {
+    let rgb_lms = rgb_to_lms();
+    let gamut = compression_uniform(&OutputTransform::srgb(true).compression);
+    let source = with_shader_prelude(&format!(
+        "{}{}\nconst WB_RGB_TO_LMS = {};\nconst WB_LMS_TO_RGB = {};\nconst OUTPUT_GAMUT = vec4f({:?}, {:?}, {:?}, {:?});\n{}{}",
+        crate::render::agx::agx().shader_constants(),
+        crate::render::hdr::shader_constants(),
+        wgsl_mat3(rgb_lms),
+        wgsl_mat3(rgb_lms.inverse()),
+        gamut[0],
+        gamut[1],
+        gamut[2],
+        gamut[3],
+        include_str!("../../../../src-tauri/src/shaders/raw_display.wgsl"),
+        include_str!("preview.wgsl"),
+    ));
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("Shared SDR photo development"),
+        source: wgpu::ShaderSource::Wgsl(source.into()),
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(fragment),
+        layout: None,
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vertex_main"),
+            buffers: &[],
+            compilation_options: Default::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some(fragment),
+            targets: &[Some(format.into())],
+            compilation_options: Default::default(),
+        }),
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+pub(crate) struct Renderer {
+    pipeline: wgpu::RenderPipeline,
+    parameters: wgpu::Buffer,
+    sampler: wgpu::Sampler,
+}
+
+pub(crate) struct Picture {
+    pub extent: wgpu::Extent3d,
+    texture: wgpu::Texture,
+    bindings: wgpu::BindGroup,
+    pub color: Option<SourceColor>,
+}
+
+impl Renderer {
+    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat, fragment: &str) -> Self {
+        Self {
+            pipeline: pipeline(device, format, fragment),
+            parameters: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Photo development parameters"),
+                size: 112,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            sampler: device.create_sampler(&wgpu::SamplerDescriptor {
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                ..Default::default()
+            }),
+        }
+    }
+
+    pub fn picture(
+        &self,
+        device: &wgpu::Device,
+        width: u32,
+        height: u32,
+        format: wgpu::TextureFormat,
+        color: Option<SourceColor>,
+        monitor: Option<&wgpu::TextureView>,
+    ) -> Result<Picture> {
+        let max = device.limits().max_texture_dimension_2d;
+        ensure!(
+            width > 0 && height > 0 && width <= max && height <= max,
+            "Image exceeds the Vulkan texture limits."
+        );
+        let extent = wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        };
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Photo source"),
+            size: extent,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&Default::default());
+        let mut entries = vec![
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: self.parameters.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(&view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::Sampler(&self.sampler),
+            },
+        ];
+        if let Some(monitor) = monitor {
+            entries.push(wgpu::BindGroupEntry {
+                binding: 3,
+                resource: wgpu::BindingResource::TextureView(monitor),
+            });
+        }
+        let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Photo source and uniforms"),
+            layout: &self.pipeline.get_bind_group_layout(0),
+            entries: &entries,
+        });
+        Ok(Picture {
+            extent,
+            texture,
+            bindings,
+            color,
+        })
+    }
+
+    pub fn update(
+        &self,
+        queue: &wgpu::Queue,
+        viewport: [u32; 2],
+        picture: &Picture,
+        edit: Edit,
+        viewing: Viewing,
+        mode: u32,
+    ) {
+        let source = picture.color.unwrap_or(SourceColor {
+            white_balance: WhiteBalance::reference(),
+            baseline: 0.0,
+        });
+        let target = source
+            .white_balance
+            .shifted(edit.temperature as f64, edit.tint as f64);
+        let [red, green, blue] = adaptation_log_gains(source.white_balance, target);
+        let [pan_x, pan_y] = viewing.pan;
+        let [left, top, right, bottom] = edit.crop;
+        let [draft_left, draft_top, draft_right, draft_bottom] = viewing.draft;
+        let values = [
+            viewport[0] as f32,
+            viewport[1] as f32,
+            picture.extent.width as f32,
+            picture.extent.height as f32,
+            edit.exposure,
+            edit.contrast / 100.0,
+            edit.highlights / 100.0,
+            edit.shadows / 100.0,
+            viewing.zoom,
+            pan_x,
+            pan_y,
+            edit.angle,
+            left,
+            top,
+            right,
+            bottom,
+            red,
+            green,
+            blue,
+            source.baseline,
+            mode as f32,
+            u8::from(viewing.guides) as f32,
+            u8::from(viewing.monitor) as f32,
+            u8::from(edit.agx) as f32,
+            draft_left,
+            draft_top,
+            draft_right,
+            draft_bottom,
+        ];
+        queue.write_buffer(&self.parameters, 0, bytemuck::cast_slice(&values));
+    }
+
+    pub fn render(
+        &self,
+        commands: &mut wgpu::CommandEncoder,
+        destination: &wgpu::TextureView,
+        picture: &Picture,
+    ) {
+        let mut pass = commands.begin_render_pass(&wgpu::RenderPassDescriptor {
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: destination,
+                resolve_target: None,
+                depth_slice: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        });
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &picture.bindings, &[]);
+        pass.draw(0..3, 0..1);
+    }
+}
+
+impl Picture {
+    pub fn upload(&self, queue: &wgpu::Queue, rgba: &[u8]) {
+        let stride = self
+            .texture
+            .format()
+            .block_copy_size(None)
+            .expect("RGBA texture size");
+        queue.write_texture(
+            self.texture.as_image_copy(),
+            rgba,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(self.extent.width * stride),
+                rows_per_image: Some(self.extent.height),
+            },
+            self.extent,
+        );
+    }
+}
+
+pub(crate) fn vulkan_instance() -> wgpu::Instance {
+    let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+    descriptor.backends = wgpu::Backends::VULKAN;
+    wgpu::Instance::new(descriptor)
+}

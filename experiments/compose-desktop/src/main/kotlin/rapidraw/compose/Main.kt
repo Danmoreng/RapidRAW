@@ -10,6 +10,7 @@ import java.awt.EventQueue
 import java.awt.event.ActionEvent
 import java.awt.event.WindowAdapter
 import java.awt.event.WindowEvent
+import java.nio.file.Files
 import java.nio.file.Path
 import javax.swing.AbstractAction
 import javax.swing.JComponent
@@ -17,6 +18,8 @@ import javax.swing.JFileChooser
 import javax.swing.JFrame
 import javax.swing.KeyStroke
 import javax.swing.WindowConstants
+import kotlin.io.path.nameWithoutExtension
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -33,37 +36,63 @@ fun main(args: Array<String>) {
     EventQueue.invokeLater { openEditor(initialFolder, pattern) }
 }
 
+internal enum class ExportFormat(val extension: String, val code: Int) {
+    Jpeg("jpg", 0),
+    Tiff("tiff", 1),
+}
+
 private fun openEditor(initialFolder: Path?, pattern: Boolean) {
     val window = JFrame("RapidRAW Compose Desktop")
     lateinit var state: EditorState
     val viewport = NativeViewport(
         onFailure = { state.gpuError = it },
         onClosed = { window.dispose() },
+        onCrop = { state.applyCrop(it) },
+        onPan = { x, y -> state.pan(x, y) },
     )
     state = EditorState(viewport, pattern)
-    val chooseFolder = {
+
+    fun pickFolder(title: String): Path? {
         val chooser = JFileChooser(state.folder?.toFile()).apply {
-            dialogTitle = "Open photo folder"
+            dialogTitle = title
             fileSelectionMode = JFileChooser.DIRECTORIES_ONLY
             isAcceptAllFileFilterUsed = false
         }
-        if (chooser.showOpenDialog(window) == JFileChooser.APPROVE_OPTION) {
-            state.openFolder(chooser.selectedFile.toPath())
-        }
+        return if (chooser.showOpenDialog(window) == JFileChooser.APPROVE_OPTION) {
+            chooser.selectedFile.toPath()
+        } else null
     }
 
-    window.contentPane = ComposePanel().apply { setContent { EditorScreen(state, viewport, chooseFolder) } }
-    window.rootPane.getInputMap(JComponent.WHEN_IN_FOCUSED_WINDOW)
-        .put(KeyStroke.getKeyStroke("ctrl O"), "openFolder")
-    window.rootPane.actionMap.put("openFolder", object : AbstractAction() {
-        override fun actionPerformed(event: ActionEvent) = chooseFolder()
-    })
+    val chooseFolder = { pickFolder("Open photo folder")?.let(state::openFolder); Unit }
+    val exportFolder: (ExportFormat) -> Unit = { format ->
+        pickFolder("Choose export folder")?.let { state.export(it, format) }
+    }
+    window.contentPane = ComposePanel().apply {
+        setContent { EditorScreen(state, viewport, chooseFolder, exportFolder) }
+    }
+    val inputMap = window.rootPane.getInputMap(JComponent.WHEN_IN_FOCUSED_WINDOW)
+    fun bind(key: String, action: () -> Unit) {
+        inputMap.put(KeyStroke.getKeyStroke(key), key)
+        window.rootPane.actionMap.put(key, object : AbstractAction() {
+            override fun actionPerformed(event: ActionEvent) = action()
+        })
+    }
+    bind("ctrl O", chooseFolder)
+    bind("ctrl S", state::save)
+    bind("ctrl Z", state::undo)
+    bind("ctrl Y", state::redo)
+
     window.defaultCloseOperation = WindowConstants.DO_NOTHING_ON_CLOSE
     window.minimumSize = Dimension(950, 610)
     window.setSize(1360, 850)
     window.setLocationRelativeTo(null)
     window.addWindowListener(object : WindowAdapter() {
         override fun windowClosing(event: WindowEvent) {
+            if (state.hasUnsavedEdits && javax.swing.JOptionPane.showConfirmDialog(
+                    window, "Some photos have unsaved edits. Close without saving?",
+                    "Unsaved edits", javax.swing.JOptionPane.OK_CANCEL_OPTION,
+                ) != javax.swing.JOptionPane.OK_OPTION
+            ) return
             state.close()
             viewport.close()
         }
@@ -78,8 +107,11 @@ internal class EditorState(
     testPattern: Boolean,
 ) {
     private val io = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(2))
+    private val raw = RawRequest()
+    private val sessions = mutableMapOf<Path, EditSession>()
     private var folderJob: Job? = null
     private var previewJob: Job? = null
+    private var cameraJob: Job? = null
     private var folderGeneration = 0L
     private var imageGeneration = 0L
     private var closed = false
@@ -93,30 +125,89 @@ internal class EditorState(
     val selected: Photo? get() = photos.getOrNull(selectedIndex)
     var message by mutableStateOf<String?>(null)
         private set
+    var notice by mutableStateOf<String?>(null)
+        private set
     var gpuError by mutableStateOf<String?>(null)
-    var pixels by mutableStateOf<PreviewPixels?>(null)
+    var pixels by mutableStateOf<PreviewImage?>(null)
         private set
+    private var cameraPixels: PreviewPixels? = null
     var pattern by mutableStateOf(testPattern)
-        private set
-    var exposure by mutableFloatStateOf(0f)
         private set
     var guides by mutableStateOf(false)
         private set
-    val canAdjust: Boolean get() = gpuError == null && (pixels != null || pattern)
+    var pixelZoom by mutableStateOf(false)
+        private set
+    var before by mutableStateOf(false)
+        private set
+    var camera by mutableStateOf(false)
+        private set
+    var cropping by mutableStateOf(false)
+        private set
+    private var panX = 0f
+    private var panY = 0f
+    var session by mutableStateOf<EditSession?>(null)
+        private set
+    var marked by mutableStateOf(emptySet<Path>())
+        private set
+    var exporting by mutableStateOf(false)
+        private set
+    var saving by mutableStateOf(false)
+        private set
+    private var patternExposure by mutableFloatStateOf(0f)
+
+    val canAdjust: Boolean get() = gpuError == null && (pixels != null || pattern) && !camera
+    val canZoom: Boolean
+        get() = !camera && pixels?.let { it.width == it.sourceWidth && it.height == it.sourceHeight } == true
+    val edit: Edit get() = session?.current?.edit ?: Edit(exposure = patternExposure)
+    val canSave: Boolean get() = selected != null && session?.let { it.current != it.saved } == true && !saving
+    val canExport: Boolean get() = !exporting && (marked.isNotEmpty() || selected != null)
+    val hasUnsavedEdits: Boolean get() = sessions.values.any { it.current != it.saved }
+    val previewLabel: String? get() = when {
+        camera -> "Camera JPEG reference"
+        pixels is DevelopedRaw -> "Developed RAW"
+        pixels?.mode == 4 -> "JPEG companion"
+        else -> null
+    }
+
+    init {
+        io.coroutineContext[Job]?.invokeOnCompletion { raw.close() }
+    }
+
+    private fun invalidateImage(): Long {
+        val generation = ++imageGeneration
+        raw.update(generation)
+        previewJob?.cancel()
+        cameraJob?.cancel()
+        return generation
+    }
+
+    private fun clearImage() {
+        val previous = pixels
+        pixels = null
+        cameraPixels = null
+        camera = false
+        before = false
+        cropping = false
+        pixelZoom = false
+        panX = 0f
+        panY = 0f
+        session?.finish()
+        session = null
+        refreshViewport()
+        previous?.dispose()
+    }
 
     fun openFolder(path: Path) {
         val generation = ++folderGeneration
         folderJob?.cancel()
-        imageGeneration++
-        previewJob?.cancel()
+        invalidateImage()
         folder = path.toAbsolutePath().normalize()
         photos = emptyList()
+        marked = emptySet()
         selectedIndex = -1
         pattern = false
-        pixels = null
-        exposure = 0f
         message = "Reading folder…"
-        refreshViewport()
+        clearImage()
 
         folderJob = io.launch {
             val result = runCatching { scanPhotos(path) }
@@ -135,30 +226,142 @@ internal class EditorState(
     fun select(index: Int) {
         val photo = photos.getOrNull(index) ?: return
         if (index == selectedIndex) return
-        val generation = ++imageGeneration
-        previewJob?.cancel()
+        val generation = invalidateImage()
         selectedIndex = index
-        pixels = null
-        exposure = 0f
-        message = if (photo.raster == null) "No matching JPEG. RAW development is pending." else "Loading preview…"
-        refreshViewport()
-
-        val raster = photo.raster ?: return
+        message = if (photo.format == PhotoFormat.Raw) "Developing RAW…" else "Loading preview…"
+        clearImage()
+        session = sessions[photo.path]
+        val readRecipe = session == null
         previewJob = io.launch {
-            val result = runCatching { loadPreview(raster) }
-            ensureActive()
-            EventQueue.invokeLater {
-                if (closed || generation != imageGeneration) return@invokeLater
-                pixels = result.getOrNull()
-                message = if (pixels == null) "Could not read the preview image." else null
-                refreshViewport()
+            val recipe = if (readRecipe) runCatching { loadRecipe(photo.path) } else null
+            var developed: PreviewImage? = null
+            var warning: String? = null
+            try {
+                ensureActive()
+                developed = when (photo.format) {
+                    PhotoFormat.Raw -> {
+                        try {
+                            raw.load(photo.path, generation)
+                        } catch (failure: Exception) {
+                            ensureActive()
+                            val jpeg = photo.raster ?: throw failure
+                            warning = "RAW development failed. Showing the JPEG companion."
+                            loadPreview(jpeg).copy(mode = 4)
+                        }
+                    }
+                    else -> loadPreview(checkNotNull(photo.raster))
+                }
+                ensureActive()
+                val result = developed
+                val status = warning
+                EventQueue.invokeLater {
+                    if (closed || generation != imageGeneration) {
+                        result.dispose()
+                        return@invokeLater
+                    }
+                    session = sessions.getOrPut(photo.path) { EditSession(recipe?.getOrNull() ?: Recipe()) }
+                    if (recipe?.isFailure == true) notice = recipe.exceptionOrNull()?.message
+                    pixels = result
+                    message = status
+                    refreshViewport()
+                }
+                developed = null
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                EventQueue.invokeLater {
+                    if (!closed && generation == imageGeneration) message = failure.message ?: "Could not read the image."
+                }
+            } finally {
+                developed?.dispose()
             }
         }
     }
 
-    fun adjustExposure(value: Float) {
-        exposure = value
+    fun changeEdit(value: Edit) {
+        before = false
+        val active = session
+        if (active != null) active.preview(value)
+        else if (pattern) patternExposure = value.exposure
         refreshViewport()
+    }
+
+    fun finishEdit() = session?.finish() ?: Unit
+
+    fun reset() {
+        before = false
+        if (pattern) patternExposure = 0f
+        session?.let { it.replace(it.current.copy(edit = Edit())) }
+        refreshViewport()
+    }
+
+    fun undo() {
+        session?.undo()
+        refreshViewport()
+    }
+
+    fun redo() {
+        session?.redo()
+        refreshViewport()
+    }
+
+    fun rate(stars: Int) {
+        session?.let { it.replace(it.current.copy(rating = stars)) }
+    }
+
+    fun mark(photo: Photo) {
+        val path = photo.path
+        marked = if (path in marked) marked.minusElement(path) else marked.plusElement(path)
+    }
+
+    fun save() {
+        val photo = selected ?: return
+        val active = session ?: return
+        if (!canSave) return
+        active.finish()
+        val snapshot = active.current
+        saving = true
+        io.launch {
+            val result = runCatching { saveRecipe(photo.path, snapshot) }
+            EventQueue.invokeLater {
+                if (closed) return@invokeLater
+                saving = false
+                result.onSuccess {
+                    active.saved = snapshot
+                    notice = "Edits saved."
+                }.onFailure { notice = it.message ?: "Could not save edits." }
+            }
+        }
+    }
+
+    fun export(destination: Path, format: ExportFormat) {
+        if (!canExport) return
+        val paths = if (marked.isEmpty()) listOfNotNull(selected?.path) else photos.map { it.path }.filter { it in marked }
+        val snapshots = paths.map { it to sessions[it]?.current?.edit }
+        exporting = true
+        notice = "Exporting…"
+        io.launch {
+            val result = runCatching {
+                for ((index, item) in snapshots.withIndex()) {
+                    ensureActive()
+                    val (source, cached) = item
+                    val effective = cached ?: loadRecipe(source).edit
+                    val stem = source.nameWithoutExtension
+                    var target = destination.resolve("$stem.${format.extension}")
+                    var suffix = 1
+                    while (Files.exists(target)) target = destination.resolve("${stem}_${suffix++}.${format.extension}")
+                    checkNative(nativeImages.export_photo(source.toString(), target.toString(), effective.native(), format.code),
+                        "Could not export photo ${index + 1}.")
+                    EventQueue.invokeLater { if (!closed) notice = "Exported ${index + 1} / ${snapshots.size}." }
+                }
+            }
+            EventQueue.invokeLater {
+                if (closed) return@invokeLater
+                exporting = false
+                notice = result.fold({ "Exported ${snapshots.size} ${format.name.uppercase()} file(s)." },
+                    { it.message ?: "Export failed." })
+            }
+        }
     }
 
     fun toggleGuides() {
@@ -166,12 +369,99 @@ internal class EditorState(
         refreshViewport()
     }
 
+    fun toggleZoom() {
+        if (!canZoom) return
+        cropping = false
+        pixelZoom = !pixelZoom
+        panX = 0f
+        panY = 0f
+        refreshViewport()
+    }
+
+    fun toggleBefore() {
+        before = !before
+        refreshViewport()
+    }
+
+    fun toggleCamera() {
+        if (camera) {
+            camera = false
+            refreshViewport()
+            return
+        }
+        cameraPixels?.let {
+            showCamera()
+            return
+        }
+        val photo = selected ?: return
+        val jpeg = photo.raster ?: return
+        if (photo.format != PhotoFormat.Raw || cameraJob?.isActive == true) return
+        val generation = imageGeneration
+        cameraJob = io.launch {
+            val result = runCatching { loadPreview(jpeg).copy(mode = 5) }
+            ensureActive()
+            EventQueue.invokeLater {
+                if (closed || generation != imageGeneration) return@invokeLater
+                result.onSuccess {
+                    cameraPixels = it
+                    showCamera()
+                }.onFailure { notice = "Could not open camera JPEG." }
+            }
+        }
+    }
+
+    private fun showCamera() {
+        camera = true
+        cropping = false
+        pixelZoom = false
+        panX = 0f
+        panY = 0f
+        refreshViewport()
+    }
+
+    fun toggleCrop() {
+        cropping = !cropping
+        if (cropping) {
+            pixelZoom = false
+            panX = 0f
+            panY = 0f
+        }
+        refreshViewport()
+    }
+
+    fun applyCrop(crop: Crop) {
+        val active = session ?: return
+        if (crop.width >= 0.01f && crop.height >= 0.01f) {
+            active.replace(active.current.copy(edit = edit.copy(crop = crop)))
+        }
+        cropping = false
+        refreshViewport()
+    }
+
+    fun pan(x: Float, y: Float) {
+        panX = (panX + x).coerceIn(-0.5f, 0.5f)
+        panY = (panY + y).coerceIn(-0.5f, 0.5f)
+        refreshViewport()
+    }
+
     fun refreshViewport() {
-        viewport.update(pixels, pattern, exposure, guides)
+        val recipe = edit
+        val active = when {
+            camera -> Edit()
+            before -> Edit(crop = recipe.crop, angle = recipe.angle)
+            else -> recipe
+        }
+        viewport.update(ViewportState(
+            if (camera) cameraPixels else pixels, pattern, active, guides,
+            pixelZoom, panX, panY, cropping,
+        ))
     }
 
     fun close() {
         closed = true
+        invalidateImage()
         io.cancel()
+        pixels?.dispose()
+        pixels = null
     }
 }

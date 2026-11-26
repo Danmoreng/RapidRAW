@@ -1,0 +1,18 @@
+#[path = "../../../../src-tauri/src/render/agx.rs"]
+pub mod agx;
+#[path = "../../../../src-tauri/src/render/color_space.rs"]
+pub mod color_space;
+#[path = "../../../../src-tauri/src/render/hdr.rs"]
+pub mod hdr;
+
+pub mod gpu {
+    pub mod context {
+        use std::sync::Arc;
+
+        pub struct DecodeGpu {
+            pub device: Arc<wgpu::Device>,
+            pub queue: Arc<wgpu::Queue>,
+            pub limits: wgpu::Limits,
+        }
+    }
+}

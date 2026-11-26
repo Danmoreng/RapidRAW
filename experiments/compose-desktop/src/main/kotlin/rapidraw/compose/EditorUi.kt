@@ -1,6 +1,8 @@
 package rapidraw.compose
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -87,7 +89,12 @@ private val minimumAdjustmentWidth = 146.dp
 private val minimumPreviewWidth = 300.dp
 
 @Composable
-internal fun EditorScreen(state: EditorState, viewport: NativeViewport, chooseFolder: () -> Unit) {
+internal fun EditorScreen(
+    state: EditorState,
+    viewport: NativeViewport,
+    chooseFolder: () -> Unit,
+    chooseExportFolder: (ExportFormat) -> Unit,
+) {
     IslandsTheme {
         val colors = MaterialTheme.colorScheme
         Column(
@@ -98,20 +105,37 @@ internal fun EditorScreen(state: EditorState, viewport: NativeViewport, chooseFo
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
                     PanelTitle("RapidRAW")
+                    if (state.pixels != null) {
+                        Action(if (state.pixelZoom) "Fit" else "100%", state::toggleZoom,
+                            enabled = state.canZoom, selected = state.pixelZoom)
+                        Action(if (state.before) "After" else "Before", state::toggleBefore,
+                            enabled = !state.camera, selected = state.before)
+                        if (state.selected?.format == PhotoFormat.Raw && state.selected?.raster != null && state.pixels is DevelopedRaw) {
+                            Action(if (state.camera) "Developed RAW" else "Camera JPEG", state::toggleCamera, selected = state.camera)
+                        }
+                    }
                     Spacer(Modifier.weight(1f))
+                    Action("↶", state::undo, enabled = state.session?.canUndo == true, description = "Undo")
+                    Action("↷", state::redo, enabled = state.session?.canRedo == true, description = "Redo")
+                    Action("Save", state::save, enabled = state.canSave)
                     Action("Open folder…", chooseFolder, primary = true)
                 }
             }
-            EditorPanels(state, viewport, Modifier.weight(1f).fillMaxWidth())
+            EditorPanels(state, viewport, Modifier.weight(1f).fillMaxWidth(), chooseExportFolder)
             Filmstrip(state, Modifier.fillMaxWidth())
+            state.notice?.let { Detail(it) }
         }
     }
 }
 
 @Composable
-private fun EditorPanels(state: EditorState, viewport: NativeViewport, modifier: Modifier) {
+private fun EditorPanels(
+    state: EditorState, viewport: NativeViewport, modifier: Modifier,
+    chooseExportFolder: (ExportFormat) -> Unit,
+) {
     var requestedLibraryWidth by remember { mutableStateOf(190.dp) }
     var requestedAdjustmentWidth by remember { mutableStateOf(208.dp) }
 
@@ -144,7 +168,7 @@ private fun EditorPanels(state: EditorState, viewport: NativeViewport, modifier:
                 requestedAdjustmentWidth = (requestedAdjustmentWidth - delta)
                     .coerceIn(minimumAdjustmentWidth, limit)
             }
-            AdjustmentPanel(state, Modifier.width(adjustmentWidth).fillMaxHeight())
+            AdjustmentPanel(state, Modifier.width(adjustmentWidth).fillMaxHeight(), chooseExportFolder)
         }
     }
 }
@@ -226,6 +250,16 @@ private fun LibraryPanel(state: EditorState, modifier: Modifier) {
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
+                    val marked = photo.path in state.marked
+                    Box(
+                        Modifier.size(15.dp).clip(RoundedCornerShape(3.dp))
+                            .border(1.dp, if (marked) colors.primary else colors.outlineVariant, RoundedCornerShape(3.dp))
+                            .clickable(role = Role.Checkbox) { state.mark(photo) }
+                            .semantics { contentDescription = if (marked) "Remove from export selection" else "Mark for export" },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (marked) Text("✓", color = colors.primary, style = MaterialTheme.typography.bodySmall)
+                    }
                     Text(
                         photo.name, modifier = Modifier.weight(1f), color = colors.onSurface,
                         style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -242,7 +276,7 @@ private fun LibraryPanel(state: EditorState, modifier: Modifier) {
 private fun PreviewPanel(state: EditorState, viewport: NativeViewport, modifier: Modifier) {
     Island(modifier, padding = 5.dp, spacing = 3.dp) {
         val photo = state.selected
-        val message = state.gpuError ?: state.message
+        val message = state.gpuError ?: state.message ?: if (state.cropping) "Drag over the photo to crop." else null
         Row(
             modifier = Modifier.fillMaxWidth().height(25.dp).padding(horizontal = 3.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -268,66 +302,123 @@ private fun PreviewPanel(state: EditorState, viewport: NativeViewport, modifier:
 }
 
 @Composable
-private fun AdjustmentPanel(state: EditorState, modifier: Modifier) {
-    Island(modifier, padding = 8.dp, spacing = 5.dp) {
-        if (state.canAdjust) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                PanelTitle("Exposure", Modifier.weight(1f))
-                Detail(String.format(Locale.ROOT, "%+.2f EV", state.exposure), numeric = true)
+private fun AdjustmentPanel(state: EditorState, modifier: Modifier, chooseExportFolder: (ExportFormat) -> Unit) {
+    Island(modifier, padding = 8.dp, spacing = 4.dp) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (state.canAdjust) {
+                val edit = state.edit
+                if (state.pixels is DevelopedRaw) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Detail("Tone")
+                        Action("Basic", {
+                            state.changeEdit(edit.copy(agx = false))
+                            state.finishEdit()
+                        }, selected = !edit.agx, description = "Basic tone mapper")
+                        Action("AgX", {
+                            state.changeEdit(edit.copy(agx = true))
+                            state.finishEdit()
+                        }, selected = edit.agx, description = "AgX tone mapper")
+                    }
+                }
+                EditSlider("Exposure", edit.exposure, -5f..5f, String.format(Locale.ROOT, "%+.2f EV", edit.exposure),
+                    state::finishEdit) { state.changeEdit(edit.copy(exposure = it)) }
+                if (!state.pattern) {
+                    EditSlider("Temperature", edit.temperature, -100f..100f, offset(edit.temperature), state::finishEdit) {
+                        state.changeEdit(edit.copy(temperature = it))
+                    }
+                    EditSlider("Tint", edit.tint, -100f..100f, offset(edit.tint), state::finishEdit) {
+                        state.changeEdit(edit.copy(tint = it))
+                    }
+                    EditSlider("Contrast", edit.contrast, -100f..100f, offset(edit.contrast), state::finishEdit) {
+                        state.changeEdit(edit.copy(contrast = it))
+                    }
+                    EditSlider("Highlights", edit.highlights, -100f..100f, offset(edit.highlights), state::finishEdit) {
+                        state.changeEdit(edit.copy(highlights = it))
+                    }
+                    EditSlider("Shadows", edit.shadows, -100f..100f, offset(edit.shadows), state::finishEdit) {
+                        state.changeEdit(edit.copy(shadows = it))
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    EditSlider("Straighten", edit.angle, -20f..20f, String.format(Locale.ROOT, "%+.1f°", edit.angle),
+                        state::finishEdit) { state.changeEdit(edit.copy(angle = it)) }
+                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Action(if (state.cropping) "Cancel crop" else "Crop", state::toggleCrop, selected = state.cropping)
+                        Action("Reset", state::reset, enabled = edit != Edit())
+                    }
+                } else {
+                    Action("Reset", state::reset, enabled = edit.exposure != 0f)
+                }
+            } else {
+                PanelTitle("Adjustments")
+                Detail(if (state.camera) "Camera JPEG reference" else "Select a photo to adjust the preview.")
             }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
-            ) {
-                ExposureSlider(state, Modifier.weight(1f))
-                Action("Reset", { state.adjustExposure(0f) }, enabled = state.exposure != 0f)
-            }
-        } else {
-            PanelTitle("Adjustments")
-            Detail(if (state.selected == null) "Select a photo to adjust the preview." else "Preview controls unavailable.")
-        }
 
-        val photo = state.selected
-        if (photo != null) {
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            PanelTitle("File")
-            FileDetail("Format", photo.format.label)
-            state.pixels?.let {
-                if (photo.format == PhotoFormat.Raw) FileDetail("Preview", photo.previewLabel)
-                FileDetail("Preview size", "${it.sourceWidth} × ${it.sourceHeight} px")
+            val photo = state.selected
+            if (photo != null) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                PanelTitle("File")
+                FileDetail("Format", photo.format.label)
+                state.previewLabel?.let { Detail(it) }
+                state.pixels?.let { FileDetail("Preview size", "${it.sourceWidth} × ${it.sourceHeight}") }
+                val rating = state.session?.current?.rating
+                if (rating != null) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        for (number in 1..5) {
+                            Action(
+                                if (number <= rating) "★" else "☆",
+                                { state.rate(if (rating == number) 0 else number) },
+                                selected = number <= rating,
+                                description = "Rate $number stars",
+                                horizontalPadding = 4.dp,
+                            )
+                        }
+                    }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                PanelTitle(if (state.marked.isEmpty()) "Export photo" else "Export ${state.marked.size} selected")
+                Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Action("JPEG…", { chooseExportFolder(ExportFormat.Jpeg) }, enabled = state.canExport)
+                    Action("TIFF…", { chooseExportFolder(ExportFormat.Tiff) }, enabled = state.canExport)
+                }
             }
         }
     }
 }
 
+private fun offset(value: Float): String = String.format(Locale.ROOT, "%+.0f", value)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ExposureSlider(state: EditorState, modifier: Modifier) {
+private fun EditSlider(
+    label: String, value: Float, range: ClosedFloatingPointRange<Float>, formatted: String,
+    onFinished: () -> Unit, onChanged: (Float) -> Unit,
+) {
     val colors = MaterialTheme.colorScheme
-    val range = -3f..3f
-    CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 0.dp) {
-        Slider(
-            value = state.exposure,
-            valueRange = range,
-            onValueChange = state::adjustExposure,
-            modifier = modifier.height(24.dp).semantics { contentDescription = "Exposure" },
-            thumb = {
-                Box(
-                    Modifier.size(8.dp, 13.dp).clip(RoundedCornerShape(3.dp)).background(colors.primary),
-                )
-            },
-            track = { slider ->
-                Canvas(Modifier.fillMaxWidth().height(3.dp)) {
-                    val fraction = (slider.value - range.start) / (range.endInclusive - range.start)
-                    val middle = Offset(size.width / 2f, center.y)
-                    drawLine(colors.outline, Offset(0f, center.y), Offset(size.width, center.y), size.height,
-                        cap = StrokeCap.Round)
-                    drawLine(colors.primary, middle, Offset(size.width * fraction, center.y), size.height,
-                        cap = StrokeCap.Round)
-                }
-            },
-        )
+    Column(Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(label, Modifier.weight(1f), color = colors.onSurface, style = MaterialTheme.typography.bodyMedium)
+            Detail(formatted, numeric = true)
+        }
+        CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 0.dp) {
+            Slider(
+                value = value.coerceIn(range), valueRange = range,
+                onValueChange = onChanged, onValueChangeFinished = onFinished,
+                modifier = Modifier.fillMaxWidth().height(22.dp).semantics { contentDescription = label },
+                thumb = {
+                    Box(Modifier.size(8.dp, 13.dp).clip(RoundedCornerShape(3.dp)).background(colors.primary))
+                },
+                track = { slider ->
+                    Canvas(Modifier.fillMaxWidth().height(3.dp)) {
+                        val fraction = (slider.value - range.start) / (range.endInclusive - range.start)
+                        val middle = Offset(size.width / 2f, center.y)
+                        drawLine(colors.outline, Offset(0f, center.y), Offset(size.width, center.y), size.height,
+                            cap = StrokeCap.Round)
+                        drawLine(colors.primary, middle, Offset(size.width * fraction, center.y), size.height,
+                            cap = StrokeCap.Round)
+                    }
+                },
+            )
+        }
     }
 }
 
@@ -440,6 +531,7 @@ private fun Action(
     primary: Boolean = false,
     selected: Boolean = false,
     description: String? = null,
+    horizontalPadding: Dp = 7.dp,
 ) {
     val colors = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(6.dp)
@@ -449,7 +541,7 @@ private fun Action(
             .border(1.dp, if (selected) colors.primary else colors.outlineVariant, shape)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .semantics { description?.let { contentDescription = it } }
-            .padding(horizontal = 7.dp),
+            .padding(horizontal = horizontalPadding),
         contentAlignment = Alignment.Center,
     ) {
         val tint = if (primary) colors.onPrimary else colors.onSurface

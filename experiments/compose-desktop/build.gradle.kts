@@ -23,6 +23,18 @@ val buildPreview = tasks.register<Exec>("buildPreview") {
     commandLine("cargo", "build", "--locked", "--target-dir", nativeProject.dir("target").asFile.path)
     inputs.files(nativeProject.file("Cargo.toml"), nativeProject.file("Cargo.lock"))
     inputs.dir(nativeProject.dir("src"))
+    val upstream = layout.projectDirectory.dir("../../src-tauri")
+    inputs.dir(upstream.dir("src/decode"))
+    inputs.files(
+        upstream.file("src/render/agx.rs"),
+        upstream.file("src/render/color_space.rs"),
+        upstream.file("src/render/hdr.rs"),
+        upstream.file("src/shaders/raw_display.wgsl"),
+        upstream.file("src/shaders/color.wgsl"),
+        upstream.file("src/shaders/demosaic.wgsl"),
+        upstream.file("src/shaders/develop.wgsl"),
+    )
+    inputs.dir(upstream.dir("icc"))
     outputs.file(previewLibrary)
 }
 

@@ -61,13 +61,23 @@ internal fun scanPhotos(folder: Path): List<Photo> {
     }
 }
 
+internal interface PreviewImage {
+    val width: Int
+    val height: Int
+    val sourceWidth: Int
+    val sourceHeight: Int
+    val mode: Int
+    fun dispose() {}
+}
+
 internal data class PreviewPixels(
-    val width: Int,
-    val height: Int,
-    val sourceWidth: Int,
-    val sourceHeight: Int,
+    override val width: Int,
+    override val height: Int,
+    override val sourceWidth: Int,
+    override val sourceHeight: Int,
     val rgba: ByteArray,
-)
+    override val mode: Int = 2,
+) : PreviewImage
 
 internal val thumbnailDispatcher = Dispatchers.IO.limitedParallelism(2)
 

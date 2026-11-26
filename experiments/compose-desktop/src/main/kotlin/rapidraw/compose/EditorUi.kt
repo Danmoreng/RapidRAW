@@ -1,11 +1,22 @@
 package rapidraw.compose
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -14,6 +25,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -21,77 +33,178 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.awt.SwingPanel
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.toComposeImageBitmap
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import java.awt.BorderLayout
+import java.awt.Cursor
 import java.util.Locale
 import javax.swing.JPanel
 import kotlin.io.path.name
 import kotlinx.coroutines.withContext
 
 private val matte = Color(0xFF18191D)
+private val panelHandleWidth = 10.dp
+private val minimumLibraryWidth = 132.dp
+private val minimumAdjustmentWidth = 146.dp
+private val minimumPreviewWidth = 300.dp
 
 @Composable
 internal fun EditorScreen(state: EditorState, viewport: NativeViewport, chooseFolder: () -> Unit) {
     IslandsTheme {
         val colors = MaterialTheme.colorScheme
         Column(
-            modifier = Modifier.fillMaxSize().background(colors.background).padding(islandGap),
-            verticalArrangement = Arrangement.spacedBy(islandGap),
+            modifier = Modifier.fillMaxSize().background(colors.background).padding(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Island(Modifier.fillMaxWidth(), padding = 9.dp) {
+            Island(Modifier.fillMaxWidth(), padding = 4.dp) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("RapidRAW", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = colors.onSurface)
+                    PanelTitle("RapidRAW")
                     Spacer(Modifier.weight(1f))
                     Action("Open folder…", chooseFolder, primary = true)
                 }
             }
-            Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(islandGap)) {
-                LibraryPanel(state, Modifier.width(215.dp).fillMaxHeight())
-                PreviewPanel(state, viewport, Modifier.weight(1f).fillMaxHeight())
-                AdjustmentPanel(state, Modifier.width(238.dp).fillMaxHeight())
-            }
+            EditorPanels(state, viewport, Modifier.weight(1f).fillMaxWidth())
             Filmstrip(state, Modifier.fillMaxWidth())
         }
     }
 }
 
 @Composable
+private fun EditorPanels(state: EditorState, viewport: NativeViewport, modifier: Modifier) {
+    var requestedLibraryWidth by remember { mutableStateOf(190.dp) }
+    var requestedAdjustmentWidth by remember { mutableStateOf(208.dp) }
+
+    BoxWithConstraints(modifier) {
+        val minimumPanelsWidth = minimumLibraryWidth + minimumAdjustmentWidth
+        val availablePanelsWidth = (maxWidth - minimumPreviewWidth - panelHandleWidth * 2)
+            .coerceAtLeast(minimumPanelsWidth)
+        val extraLibrary = requestedLibraryWidth - minimumLibraryWidth
+        val extraAdjustments = requestedAdjustmentWidth - minimumAdjustmentWidth
+        val requestedExtra = extraLibrary + extraAdjustments
+        val availableExtra = availablePanelsWidth - minimumPanelsWidth
+        val scale = if (requestedExtra > availableExtra) availableExtra / requestedExtra else 1f
+        val libraryWidth = minimumLibraryWidth + extraLibrary * scale
+        val adjustmentWidth = minimumAdjustmentWidth + extraAdjustments * scale
+        val startResize = {
+            requestedLibraryWidth = libraryWidth
+            requestedAdjustmentWidth = adjustmentWidth
+        }
+
+        Row(Modifier.fillMaxSize()) {
+            LibraryPanel(state, Modifier.width(libraryWidth).fillMaxHeight())
+            PanelHandle("Resize library", startResize) { delta ->
+                val limit = (availablePanelsWidth - requestedAdjustmentWidth).coerceAtLeast(minimumLibraryWidth)
+                requestedLibraryWidth = (requestedLibraryWidth + delta)
+                    .coerceIn(minimumLibraryWidth, limit)
+            }
+            PreviewPanel(state, viewport, Modifier.weight(1f).fillMaxHeight())
+            PanelHandle("Resize adjustments", startResize) { delta ->
+                val limit = (availablePanelsWidth - requestedLibraryWidth).coerceAtLeast(minimumAdjustmentWidth)
+                requestedAdjustmentWidth = (requestedAdjustmentWidth - delta)
+                    .coerceIn(minimumAdjustmentWidth, limit)
+            }
+            AdjustmentPanel(state, Modifier.width(adjustmentWidth).fillMaxHeight())
+        }
+    }
+}
+
+@Composable
+private fun PanelHandle(label: String, startResize: () -> Unit, resizeBy: (Dp) -> Unit) {
+    val interactions = remember { MutableInteractionSource() }
+    val hovered by interactions.collectIsHoveredAsState()
+    val dragged by interactions.collectIsDraggedAsState()
+    val focused by interactions.collectIsFocusedAsState()
+    val density = LocalDensity.current
+    val drag = rememberDraggableState { pixels -> resizeBy(with(density) { pixels.toDp() }) }
+    val cursor = remember { PointerIcon(Cursor.getPredefinedCursor(Cursor.E_RESIZE_CURSOR)) }
+    val colors = MaterialTheme.colorScheme
+
+    Box(
+        modifier = Modifier.width(panelHandleWidth).fillMaxHeight()
+            .semantics { contentDescription = label }
+            .onKeyEvent {
+                if (it.type != KeyEventType.KeyDown) return@onKeyEvent false
+                val delta = when (it.key) {
+                    Key.DirectionLeft -> (-12).dp
+                    Key.DirectionRight -> 12.dp
+                    else -> return@onKeyEvent false
+                }
+                startResize()
+                resizeBy(delta)
+                true
+            }
+            .focusable(interactionSource = interactions)
+            .pointerHoverIcon(cursor)
+            .hoverable(interactions)
+            .draggable(
+                state = drag,
+                orientation = Orientation.Horizontal,
+                interactionSource = interactions,
+                onDragStarted = { startResize() },
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier.size(2.dp, 26.dp).clip(RoundedCornerShape(1.dp))
+                .background(if (hovered || dragged || focused) colors.primary else colors.outline),
+        )
+    }
+}
+
+@Composable
 private fun LibraryPanel(state: EditorState, modifier: Modifier) {
-    Island(modifier) {
-        PanelTitle("Library")
+    Island(modifier, padding = 7.dp, spacing = 4.dp) {
         val folder = state.folder
         if (folder == null) {
+            PanelTitle("Library")
             Detail("Open a photo folder to begin.")
             return@Island
         }
         val colors = MaterialTheme.colorScheme
         Column(
             Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp))
-                .background(colors.surfaceVariant).padding(horizontal = 9.dp, vertical = 7.dp),
+                .background(colors.surfaceVariant).padding(horizontal = 7.dp, vertical = 4.dp),
         ) {
             Text(folder.name.ifBlank { folder.toString() }, color = colors.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Detail(if (state.photos.size == 1) "1 photo" else "${state.photos.size} photos")
@@ -109,7 +222,7 @@ private fun LibraryPanel(state: EditorState, modifier: Modifier) {
                     modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(5.dp))
                         .background(if (selected) colors.primary.copy(alpha = 0.15f) else Color.Transparent)
                         .selectable(selected, role = Role.Tab, onClick = { state.select(index) })
-                        .padding(horizontal = 8.dp, vertical = 7.dp),
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
@@ -127,19 +240,21 @@ private fun LibraryPanel(state: EditorState, modifier: Modifier) {
 
 @Composable
 private fun PreviewPanel(state: EditorState, viewport: NativeViewport, modifier: Modifier) {
-    Island(modifier, padding = 9.dp) {
+    Island(modifier, padding = 5.dp, spacing = 3.dp) {
         val photo = state.selected
-        Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                PanelTitle(photo?.name ?: "Preview")
-                val status = state.gpuError ?: state.message ?: photo?.previewLabel
-                    ?: if (state.pattern) "GPU test pattern" else null
-                status?.let { Detail(it, error = state.gpuError != null) }
-            }
+        val message = state.gpuError ?: state.message
+        Row(
+            modifier = Modifier.fillMaxWidth().height(25.dp).padding(horizontal = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            val title = photo?.name ?: if (state.pattern) "GPU test pattern" else "Preview"
+            PanelTitle(title, Modifier.weight(1f), overflow = TextOverflow.MiddleEllipsis)
             if (state.canAdjust) {
                 Action(if (state.guides) "Hide grid" else "Show grid", state::toggleGuides, selected = state.guides)
             }
         }
+        message?.let { Detail(it, error = state.gpuError != null) }
         Box(Modifier.weight(1f).fillMaxWidth().background(matte)) {
             SwingPanel(
                 background = matte,
@@ -154,23 +269,22 @@ private fun PreviewPanel(state: EditorState, viewport: NativeViewport, modifier:
 
 @Composable
 private fun AdjustmentPanel(state: EditorState, modifier: Modifier) {
-    Island(modifier) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            PanelTitle("Adjustments", Modifier.weight(1f))
-            if (state.canAdjust) Action("Reset", { state.adjustExposure(0f) }, enabled = state.exposure != 0f)
-        }
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+    Island(modifier, padding = 8.dp, spacing = 5.dp) {
         if (state.canAdjust) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("Exposure", Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurface)
+                PanelTitle("Exposure", Modifier.weight(1f))
                 Detail(String.format(Locale.ROOT, "%+.2f EV", state.exposure), numeric = true)
             }
-            Slider(
-                value = state.exposure, valueRange = -3f..3f, onValueChange = state::adjustExposure,
+            Row(
                 modifier = Modifier.fillMaxWidth(),
-                colors = SliderDefaults.colors(inactiveTrackColor = MaterialTheme.colorScheme.outlineVariant),
-            )
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+            ) {
+                ExposureSlider(state, Modifier.weight(1f))
+                Action("Reset", { state.adjustExposure(0f) }, enabled = state.exposure != 0f)
+            }
         } else {
+            PanelTitle("Adjustments")
             Detail(if (state.selected == null) "Select a photo to adjust the preview." else "Preview controls unavailable.")
         }
 
@@ -179,8 +293,41 @@ private fun AdjustmentPanel(state: EditorState, modifier: Modifier) {
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             PanelTitle("File")
             FileDetail("Format", photo.format.label)
-            state.pixels?.let { FileDetail("Preview source", "${it.sourceWidth} × ${it.sourceHeight} px") }
+            state.pixels?.let {
+                if (photo.format == PhotoFormat.Raw) FileDetail("Preview", photo.previewLabel)
+                FileDetail("Preview size", "${it.sourceWidth} × ${it.sourceHeight} px")
+            }
         }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ExposureSlider(state: EditorState, modifier: Modifier) {
+    val colors = MaterialTheme.colorScheme
+    val range = -3f..3f
+    CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 0.dp) {
+        Slider(
+            value = state.exposure,
+            valueRange = range,
+            onValueChange = state::adjustExposure,
+            modifier = modifier.height(24.dp).semantics { contentDescription = "Exposure" },
+            thumb = {
+                Box(
+                    Modifier.size(8.dp, 13.dp).clip(RoundedCornerShape(3.dp)).background(colors.primary),
+                )
+            },
+            track = { slider ->
+                Canvas(Modifier.fillMaxWidth().height(3.dp)) {
+                    val fraction = (slider.value - range.start) / (range.endInclusive - range.start)
+                    val middle = Offset(size.width / 2f, center.y)
+                    drawLine(colors.outline, Offset(0f, center.y), Offset(size.width, center.y), size.height,
+                        cap = StrokeCap.Round)
+                    drawLine(colors.primary, middle, Offset(size.width * fraction, center.y), size.height,
+                        cap = StrokeCap.Round)
+                }
+            },
+        )
     }
 }
 
@@ -195,24 +342,32 @@ private fun FileDetail(label: String, value: String) {
 @Composable
 private fun Filmstrip(state: EditorState, modifier: Modifier) {
     if (state.photos.isEmpty()) return
-    Island(modifier, padding = 9.dp) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 3.dp), verticalAlignment = Alignment.CenterVertically) {
-            PanelTitle("Filmstrip")
-            Spacer(Modifier.weight(1f))
-            Action("‹", { state.select(state.selectedIndex - 1) }, enabled = state.selectedIndex > 0)
-            Box(Modifier.padding(horizontal = 10.dp)) { Detail("${state.selectedIndex + 1} / ${state.photos.size}", numeric = true) }
-            Action("›", { state.select(state.selectedIndex + 1) }, enabled = state.selectedIndex < state.photos.lastIndex)
-        }
+    Island(modifier, padding = 4.dp) {
         val stripState = rememberLazyListState()
         LaunchedEffect(state.selectedIndex) {
             if (state.selectedIndex >= 0 && stripState.layoutInfo.visibleItemsInfo.none { it.index == state.selectedIndex }) {
                 stripState.scrollToItem(state.selectedIndex)
             }
         }
-        LazyRow(state = stripState, horizontalArrangement = Arrangement.spacedBy(islandGap)) {
-            itemsIndexed(state.photos, key = { _, photo -> photo.path.toString() }) { index, photo ->
-                Thumbnail(photo, index == state.selectedIndex, onSelect = { state.select(index) })
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            LazyRow(
+                modifier = Modifier.weight(1f),
+                state = stripState,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                itemsIndexed(state.photos, key = { _, photo -> photo.path.toString() }) { index, photo ->
+                    Thumbnail(photo, index == state.selectedIndex, onSelect = { state.select(index) })
+                }
             }
+            Action("‹", { state.select(state.selectedIndex - 1) }, enabled = state.selectedIndex > 0,
+                description = "Previous photo")
+            Detail("${state.selectedIndex + 1} / ${state.photos.size}", numeric = true)
+            Action("›", { state.select(state.selectedIndex + 1) }, enabled = state.selectedIndex < state.photos.lastIndex,
+                description = "Next photo")
         }
     }
 }
@@ -234,13 +389,13 @@ private fun Thumbnail(photo: Photo, selected: Boolean, onSelect: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(6.dp)
     Column(
-        Modifier.width(108.dp).clip(shape)
+        Modifier.width(124.dp).clip(shape)
             .background(if (selected) colors.primary.copy(alpha = 0.12f) else colors.surfaceVariant)
             .border(1.dp, if (selected) colors.primary else colors.outlineVariant, shape)
-            .selectable(selected, role = Role.Tab, onClick = onSelect).padding(3.dp),
+            .selectable(selected, role = Role.Tab, onClick = onSelect).padding(2.dp),
     ) {
         Box(
-            Modifier.fillMaxWidth().height(60.dp).clip(RoundedCornerShape(3.dp)).background(matte),
+            Modifier.fillMaxWidth().height(44.dp).clip(RoundedCornerShape(3.dp)).background(matte),
             contentAlignment = Alignment.Center,
         ) {
             val image = bitmap
@@ -248,17 +403,22 @@ private fun Thumbnail(photo: Photo, selected: Boolean, onSelect: () -> Unit) {
             else Detail(photo.format.label)
         }
         Text(
-            photo.name, Modifier.padding(horizontal = 3.dp, vertical = 3.dp),
-            color = colors.onSurface, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            photo.name, Modifier.padding(horizontal = 2.dp),
+            color = colors.onSurface, style = MaterialTheme.typography.bodySmall, maxLines = 1,
+            overflow = TextOverflow.MiddleEllipsis,
         )
     }
 }
 
 @Composable
-private fun PanelTitle(text: String, modifier: Modifier = Modifier) {
+private fun PanelTitle(
+    text: String,
+    modifier: Modifier = Modifier,
+    overflow: TextOverflow = TextOverflow.Ellipsis,
+) {
     Text(
         text, modifier, color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleMedium,
-        fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+        fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = overflow,
     )
 }
 
@@ -279,15 +439,17 @@ private fun Action(
     enabled: Boolean = true,
     primary: Boolean = false,
     selected: Boolean = false,
+    description: String? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(6.dp)
     Box(
-        Modifier.height(31.dp).clip(shape)
+        Modifier.height(25.dp).clip(shape)
             .background(if (primary) colors.primary else colors.surfaceVariant)
             .border(1.dp, if (selected) colors.primary else colors.outlineVariant, shape)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 10.dp),
+            .semantics { description?.let { contentDescription = it } }
+            .padding(horizontal = 7.dp),
         contentAlignment = Alignment.Center,
     ) {
         val tint = if (primary) colors.onPrimary else colors.onSurface

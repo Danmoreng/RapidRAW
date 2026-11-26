@@ -12,6 +12,8 @@ gradle run
 
 Gradle builds the Rust library and opens the editor. Use **Open folder…** or **Ctrl+O** to browse a local directory. JPEG and PNG files open directly. A CR3 with a same-name JPEG in the folder shows that JPEG and labels it **JPEG companion**. CR3 development is pending. Exposure changes and the grid affect the preview only.
 
+Drag either divider beside the preview to resize the library or the adjustment panel. A focused divider also responds to the left and right arrow keys.
+
 For diagnostics, `gradle run --args=--test-pattern` opens the synthetic GPU target. Set `RAPIDRAW_COMPOSE_TRACE=1` to log texture uploads and presented frames.
 
 ## Surface and lifecycle

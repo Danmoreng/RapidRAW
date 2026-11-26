@@ -54,6 +54,7 @@ internal fun IslandsTheme(content: @Composable () -> Unit) {
 internal fun Island(
     modifier: Modifier = Modifier,
     padding: Dp = 12.dp,
+    spacing: Dp = islandGap,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Column(
@@ -61,7 +62,7 @@ internal fun Island(
             .clip(RoundedCornerShape(10.dp))
             .background(MaterialTheme.colorScheme.surface)
             .padding(padding),
-        verticalArrangement = Arrangement.spacedBy(islandGap),
+        verticalArrangement = Arrangement.spacedBy(spacing),
         content = content,
     )
 }

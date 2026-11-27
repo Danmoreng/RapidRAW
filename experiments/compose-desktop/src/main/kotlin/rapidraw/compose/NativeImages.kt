@@ -34,6 +34,8 @@ interface PreviewLibrary : Library {
     fun raw_lens_name(frame: Pointer): String
     fun raw_lens_info(frame: Pointer, values: FloatArray): Int
     fun raw_pick_white_balance(frame: Pointer, u: Float, v: Float, edit: FloatArray, editLength: Long, values: FloatArray): Int
+    fun raw_straighten_angle(frame: Pointer, turns: Int, lensFlags: Int, angle: FloatArray): Int
+    fun raster_straighten_angle(rgba: ByteArray, length: Long, width: Int, height: Int, turns: Int, angle: FloatArray): Int
     fun raw_release(frame: Pointer)
     fun sidecar_load_for_photo_v2(
         path: String, copy: Int, edit: FloatArray, editLength: Long, metadata: IntArray, tags: PointerByReference,
@@ -147,6 +149,19 @@ internal enum class LensCorrection(val bit: Int, val label: String) {
     Distortion(1, "Distortion"),
     ChromaticAberration(2, "Chromatic aberration"),
     Vignetting(4, "Vignetting"),
+}
+
+internal fun straightenAngle(image: PreviewImage, turns: Int, lensFlags: Int): Float? {
+    val angle = FloatArray(1)
+    val status = when (image) {
+        is DevelopedRaw -> image.withFrame { nativeImages.raw_straighten_angle(it, turns, lensFlags, angle) }
+            ?: return null
+        is PreviewPixels -> nativeImages.raster_straighten_angle(image.rgba, image.rgba.size.toLong(),
+            image.width, image.height, turns, angle)
+        else -> return null
+    }
+    checkNative(status, "Could not analyze straight lines.")
+    return angle[0].takeIf(Float::isFinite)
 }
 
 internal fun loadRecipe(photo: PhotoId): Recipe {

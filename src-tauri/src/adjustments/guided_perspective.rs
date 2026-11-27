@@ -1,3 +1,4 @@
+use super::line_math::{EPS_INF, cross, unit_norm};
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,25 +38,7 @@ pub struct GuidedResultJson {
     pub debug_vp: [Option<[f64; 2]>; 2],
 }
 
-const EPS_INF: f64 = 1e-9;
 const EPS_DEG: f64 = 1e-9;
-
-pub(crate) fn unit_norm(v: [f64; 3]) -> [f64; 3] {
-    let n = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
-    if n < EPS_INF {
-        v
-    } else {
-        [v[0] / n, v[1] / n, v[2] / n]
-    }
-}
-
-pub(crate) fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
 
 fn matmul(a: &[[f64; 3]; 3], b: &[[f64; 3]; 3]) -> [[f64; 3]; 3] {
     let mut out = [[0.0; 3]; 3];

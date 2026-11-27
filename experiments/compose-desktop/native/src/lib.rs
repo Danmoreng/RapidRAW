@@ -24,6 +24,8 @@ mod lens;
 mod lens_profile;
 #[path = "../../../../src-tauri/src/render/lens_warp.rs"]
 mod lens_warp;
+#[path = "../../../../src-tauri/src/adjustments/line_math.rs"]
+mod line_math;
 mod monitor;
 mod preset;
 mod raw;
@@ -32,6 +34,9 @@ mod recipe;
 mod render;
 mod renderer;
 mod sidecar;
+mod straighten;
+#[path = "../../../../src-tauri/src/adjustments/straighten_detection.rs"]
+mod straighten_detection;
 mod thumbnail;
 #[path = "../../../../src-tauri/src/metadata/photo_exif.rs"]
 mod photo_exif;

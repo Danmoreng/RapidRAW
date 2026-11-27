@@ -298,6 +298,8 @@ internal class EditorState(
     val cameraLoading: Boolean get() = comparison.camera && cameraPixels == null
     var cropDraft by mutableStateOf<CropDraft?>(null)
         private set
+    private var straightenJob by mutableStateOf<Job?>(null)
+    val straightening get() = straightenJob != null
     var drawingHorizon by mutableStateOf(false)
         private set
     private var horizonLine: HorizonLine? = null
@@ -379,7 +381,7 @@ internal class EditorState(
         cameraPixels = null
         comparison = Comparison.Off
         splitPosition = 0.5f
-        cropDraft = null
+        replaceCropDraft(null)
         drawingHorizon = false
         horizonLine = null
         pickingWhiteBalance = false
@@ -1215,13 +1217,13 @@ internal class EditorState(
         pickingWhiteBalance = false
         comparison = Comparison.Off
         val edit = edit
-        cropDraft = CropDraft(edit.crop, edit.angle, edit.quarterTurns, edit.cropAspect)
+        replaceCropDraft(CropDraft(edit.crop, edit.angle, edit.quarterTurns, edit.cropAspect))
         refreshViewport()
     }
 
     fun rotate(turns: Int) {
         val crop = cropDraft ?: return
-        cropDraft = crop.copy(turns = (crop.turns + turns).mod(4))
+        replaceCropDraft(crop.copy(turns = (crop.turns + turns).mod(4)))
         refreshViewport()
     }
 
@@ -1241,12 +1243,13 @@ internal class EditorState(
         val bounded = if (ratio != null) {
             draft.crop.oriented(draft.turns).withAspect(ratio).unrotated(draft.turns)
         } else draft.crop
-        cropDraft = draft.copy(crop = bounded, aspect = aspect.oriented(draft.turns))
+        replaceCropDraft(draft.copy(crop = bounded, aspect = aspect.oriented(draft.turns)))
         refreshViewport()
     }
 
     fun toggleHorizon() {
         if (!cropping) return
+        cancelStraightenAnalysis()
         drawingHorizon = !drawingHorizon
         horizonLine = null
         refreshViewport()
@@ -1265,7 +1268,7 @@ internal class EditorState(
             if (abs(offAxis) > 0.01f) {
                 val angle = (draft.angle - offAxis).coerceIn(-maximumStraightenAngle, maximumStraightenAngle)
                 val crop = draft.crop.insideStraightenedPhoto(angle, imageAspect() ?: return)
-                cropDraft = draft.copy(crop = crop, angle = angle)
+                replaceCropDraft(draft.copy(crop = crop, angle = angle))
             }
             drawingHorizon = false
             horizonLine = null
@@ -1275,22 +1278,63 @@ internal class EditorState(
         refreshViewport()
     }
 
+    fun autoStraighten() {
+        val draft = cropDraft ?: return
+        val image = pixels ?: return
+        val aspect = imageAspect() ?: return
+        if (straightening) return
+        val lensFlags = edit.lensCorrections
+        drawingHorizon = false
+        horizonLine = null
+        notice = null
+        refreshViewport()
+        straightenJob = io.launch {
+            val request = coroutineContext[Job]
+            val result = runCatching { straightenAngle(image, draft.turns, lensFlags) }
+            ensureActive()
+            EventQueue.invokeLater {
+                if (closed || straightenJob !== request) return@invokeLater
+                straightenJob = null
+                if (cropDraft !== draft || pixels !== image) return@invokeLater
+                result.onSuccess { angle ->
+                    if (angle == null) {
+                        notice = "No reliable lines found for automatic straightening."
+                    } else {
+                        val crop = draft.crop.insideStraightenedPhoto(angle, aspect)
+                        replaceCropDraft(draft.copy(crop = crop, angle = angle))
+                        refreshViewport()
+                    }
+                }.onFailure { notice = it.message ?: "Could not analyze straight lines." }
+            }
+        }
+    }
+
+    private fun cancelStraightenAnalysis() {
+        straightenJob?.cancel()
+        straightenJob = null
+    }
+
+    private fun replaceCropDraft(draft: CropDraft?) {
+        cancelStraightenAnalysis()
+        cropDraft = draft
+    }
+
     fun straighten(angle: Float) {
         val crop = cropDraft ?: return
-        cropDraft = crop.copy(angle = angle)
+        replaceCropDraft(crop.copy(angle = angle))
         refreshViewport()
     }
 
     fun updateCrop(crop: Crop) {
         val draft = cropDraft ?: return
         if (crop == draft.crop || crop.width < 0.01f || crop.height < 0.01f) return
-        cropDraft = draft.copy(crop = crop)
+        replaceCropDraft(draft.copy(crop = crop))
         refreshViewport()
     }
 
     fun cancelCrop() {
         if (!cropping) return
-        cropDraft = null
+        replaceCropDraft(null)
         drawingHorizon = false
         horizonLine = null
         refreshViewport()
@@ -1304,7 +1348,7 @@ internal class EditorState(
             active.replace(active.current.copy(edit = updated))
             viewTransform = PreviewTransform()
         }
-        cropDraft = null
+        replaceCropDraft(null)
         drawingHorizon = false
         horizonLine = null
         refreshViewport()

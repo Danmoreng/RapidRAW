@@ -19,6 +19,7 @@ image = { version = "=0.25.10", default-features = false, features = ["jpeg", "p
 include_dir = "=0.7.4"
 little_exif = "=0.6.23"
 log = "=0.4.34"
+lsdetect = "=0.3.0"
 moxcms = "=0.8.1"
 pollster = "=1.0.1"
 quick-xml = { version = "=0.41.0", features = ["serialize"] }

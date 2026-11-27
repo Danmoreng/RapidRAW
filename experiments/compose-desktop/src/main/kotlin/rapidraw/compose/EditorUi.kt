@@ -535,6 +535,8 @@ private fun PreviewPanel(
                 Action("↷ 90°", { state.rotate(1) }, description = "Rotate 90° clockwise")
                 Action("Horizon", state::toggleHorizon, selected = state.drawingHorizon,
                     description = if (state.drawingHorizon) "Draw along the horizon or a vertical edge" else "Straighten with a line")
+                Action(if (state.straightening) "Analyzing…" else "Auto straighten", state::autoStraighten,
+                    enabled = !state.straightening && state.pixels != null)
                 Box(Modifier.width(136.dp)) {
                     EditSlider("Straighten", crop.angle, -maximumStraightenAngle..maximumStraightenAngle,
                         String.format(Locale.ROOT, "%+.1f°", crop.angle), {}, state::straighten)

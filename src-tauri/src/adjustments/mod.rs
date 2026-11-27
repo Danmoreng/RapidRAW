@@ -4,6 +4,8 @@ pub mod develop_defaults;
 pub mod guided_perspective;
 pub mod lens_correction;
 mod lens_profile;
+mod line_math;
 pub mod lut_processing;
 pub mod negative_conversion;
+mod straighten_detection;
 pub mod white_balance_picker;

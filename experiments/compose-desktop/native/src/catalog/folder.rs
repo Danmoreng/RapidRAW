@@ -11,6 +11,7 @@ use crate::sidecar::from_compose;
 
 use super::{
     Catalog, PLATFORM,
+    conflicts::SidecarConflicts,
     imported_photo::{self, ImportedPhoto},
     inventory::{self, resolve_relative},
     migration::store_photo,
@@ -66,6 +67,7 @@ pub(super) struct FolderReconciliation {
     renamed: usize,
     unavailable: i64,
     warnings: Vec<String>,
+    sidecar_conflicts: SidecarConflicts,
 }
 
 struct KnownAsset {
@@ -224,6 +226,10 @@ impl Catalog {
             renamed: 0,
             unavailable: 0,
             warnings: Vec::new(),
+            sidecar_conflicts: SidecarConflicts {
+                count: 0,
+                paths: Vec::new(),
+            },
         };
         let observed = if folder.is_dir() {
             inventory::scan_folder(&location.canonical, &folder)?
@@ -250,7 +256,11 @@ impl Catalog {
             .collect();
         let mut stamps = HashMap::new();
         let mut new = Vec::new();
+        let mut sidecars = Vec::new();
         for photo in observed.photos {
+            if !photo.sidecars.is_empty() {
+                sidecars.push((photo.relative_path.clone(), photo.sidecars.clone()));
+            }
             if let Some(prior) = previous.get(photo.relative_path.as_str()) {
                 match imported_photo::stamp(&location.canonical, &photo.relative_path) {
                     Ok((len, modified)) if len == prior.len && modified == prior.modified_ns => {
@@ -370,6 +380,9 @@ impl Catalog {
             |row| row.get(0),
         )?;
         tx.commit()?;
+        drop(conn);
+        report.sidecar_conflicts =
+            self.record_sidecar_conflicts(&location, sidecars, &mut report.warnings)?;
         Ok(Some(report))
     }
 }

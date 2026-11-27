@@ -15,6 +15,7 @@ use serde_json::Value;
 use crate::raw::{ffi_result, ffi_string};
 
 mod backup;
+mod conflicts;
 mod folder;
 mod imported_photo;
 mod inventory;
@@ -23,12 +24,13 @@ mod recipes;
 mod roots;
 
 const APPLICATION_ID: i64 = 0x5252_4157;
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 const MINIMUM_WAL_SQLITE: i32 = 3_051_003;
 const PLATFORM: &str = if cfg!(windows) { "windows" } else { "linux" };
 const SCHEMA: &str = include_str!("schema.sql");
 const V2: &str = include_str!("schema_v2.sql");
 const V3: &str = include_str!("schema_v3.sql");
+const V4: &str = include_str!("schema_v4.sql");
 
 pub(crate) struct Catalog {
     connection: Mutex<Connection>,
@@ -306,6 +308,9 @@ fn prepare_schema(connection: &mut Connection) -> Result<()> {
     }
     if current < 3 {
         transaction.execute_batch(V3)?;
+    }
+    if current < 4 {
+        transaction.execute_batch(V4)?;
     }
     transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     transaction.commit()?;

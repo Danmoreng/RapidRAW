@@ -111,7 +111,7 @@ pub(super) fn identify_file(path: &Path) -> Result<FileIdentity> {
     })
 }
 
-fn archive(root: &Path, sidecar: SidecarFile) -> Result<ArchivedSidecar> {
+pub(super) fn archive(root: &Path, sidecar: SidecarFile) -> Result<ArchivedSidecar> {
     let path = checked_file(root, &sidecar.relative_path)?;
     let mut file = File::open(path)?;
     let before = file.metadata()?;

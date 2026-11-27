@@ -9,12 +9,12 @@ struct Parameters {
     draft_crop: vec4f,
     finish: vec4f, // blacks, saturation, clipping warning, mixer active
     detail: vec4f, // sharpening, luma noise reduction, clockwise quarter-turns, curves active
-    compare: vec4f, // split position, pane x offset, horizontal divider flag
+    compare: vec4f, // split position, pane x offset, horizontal divider flag, pane y offset
     horizon: vec4f, // start and end in normalized oriented image coordinates
     tone_extra: vec4f, // whites, brightness, vibrance
     presence: vec4f, // clarity, structure, dehaze
     airlight: vec4f, // estimated scene airlight in working RGB
-    detail_options: vec4f, // color noise reduction, sharpening threshold
+    detail_options: vec4f, // color noise reduction, sharpening threshold, focused comparison pane
     lens_scales: vec4f, // correction flags, distortion scale, TCA scale, vignette scale
     lens_distortion: vec4f,
     lens_red: vec4f, // red TCA coefficients, automatic border crop
@@ -316,7 +316,10 @@ fn crop_overlay(uv: vec2f, extent: vec2f, input: vec3f) -> vec3f {
 fn fragment_main(input: VertexOutput) -> @location(0) vec4f {
     // Match the X11 window's RapidRAW dark-theme backdrop on the sRGB swapchain.
     let matte = srgb_to_linear(vec3f(35.0 / 255.0));
-    let position = input.position.xy - vec2f(settings.compare.y, 0.0);
+    let position = input.position.xy - settings.compare.yw;
+    if settings.detail_options.z != 0.0 && any(min(position, settings.viewport - position) < vec2f(1.0)) {
+        return vec4f(srgb_to_linear(vec3f(0.68)), 1.0);
+    }
     if settings.flags.x == 0.0 || any(position >= settings.viewport) {
         return vec4f(matte, 1.0);
     }

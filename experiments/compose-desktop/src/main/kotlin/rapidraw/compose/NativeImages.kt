@@ -13,10 +13,11 @@ interface PreviewLibrary : Library {
     fun preview_upload(preview: Pointer, width: Int, height: Int, rgba: ByteArray, length: Int): Int
     fun preview_upload_camera(preview: Pointer, width: Int, height: Int, rgba: ByteArray, length: Int): Int
     fun preview_upload_raw(preview: Pointer, raw: Pointer): Int
-    fun preview_upload_secondary_raw(preview: Pointer, raw: Pointer): Int
-    fun preview_clear_secondary(preview: Pointer)
-    fun preview_draw_pair(preview: Pointer, extent: IntArray, primary: FloatArray, secondary: FloatArray,
-        editLength: Long, transforms: FloatArray): Int
+    fun preview_upload_cull_raw(preview: Pointer, index: Int, raw: Pointer): Int
+    fun preview_upload_cull_raster(preview: Pointer, index: Int, width: Int, height: Int, rgba: ByteArray, length: Int): Int
+    fun preview_clear_cull(preview: Pointer)
+    fun preview_draw_cull(preview: Pointer, extent: IntArray, count: Int, rectangles: IntArray, modes: IntArray,
+        edits: FloatArray, editLength: Long, transforms: FloatArray, focused: Int): Int
     fun preview_draw_v4(preview: Pointer, width: Int, height: Int, surfaceWidth: Int, surfaceHeight: Int,
         edit: FloatArray, editLength: Long, view: FloatArray, mode: Int, flags: Int, compare: Int): Int
     fun preview_start_histogram_v3(preview: Pointer, edit: FloatArray, editLength: Long, mode: Int, compare: Int): Int
@@ -123,10 +124,10 @@ internal class DevelopedRaw(private val frame: Pointer, val sourceStamp: ImageSo
         }
     }
 
-    fun upload(preview: Pointer, secondary: Boolean = false): Boolean =
+    fun upload(preview: Pointer, cullIndex: Int? = null): Boolean =
         withFrame { frame ->
-            val status = if (secondary) nativeImages.preview_upload_secondary_raw(preview, frame)
-                else nativeImages.preview_upload_raw(preview, frame)
+            val status = if (cullIndex == null) nativeImages.preview_upload_raw(preview, frame)
+                else nativeImages.preview_upload_cull_raw(preview, cullIndex, frame)
             checkNative(status, "Could not upload RAW preview.")
         } != null
 

@@ -38,6 +38,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.yield
@@ -75,6 +76,7 @@ private fun openEditor(initialFolder: Path?, layout: WorkspaceLayout, pattern: B
         onCrop = { state.updateCrop(it) },
         onHorizon = { line, finish -> state.updateHorizon(line, finish) },
         onFocusPhoto = { state.focusPhoto() },
+        onFocusCull = { state.focusCull(it) },
         onSplitChange = { state.moveComparison(it) },
         onViewChange = { state.changeView(it) },
         onWhiteBalance = { u, v, displayed -> state.pickWhiteBalance(u, v, displayed) },
@@ -259,12 +261,14 @@ internal class EditorState(
     var libraryVisible by mutableStateOf(false)
         private set
     private var selectionAnchor: PhotoId? = null
-    var cullPhotos by mutableStateOf<Pair<Photo, Photo>?>(null)
+    var cullPhotos by mutableStateOf<List<Photo>?>(null)
         private set
-    private var cullImages: Pair<DevelopedRaw, DevelopedRaw>? = null
-    val canCullSelection: Boolean get() = !changingCopies && marked.size == 2 &&
-        folderPhotos.count { it.id in marked && it.format == PhotoFormat.Raw } == 2
-    val canZoomCull: Boolean get() = cullImages != null && gpuError == null
+    var focusedCull by mutableIntStateOf(0)
+        private set
+    private data class LoadedPhoto(val image: PreviewImage, val warning: String? = null)
+    private var cullLoads by mutableStateOf<Map<Path, Result<LoadedPhoto>>>(emptyMap())
+    val canCullSelection: Boolean get() = !changingCopies && marked.size in 2..maxComparisonPhotos
+    val canZoomCull: Boolean get() = cullLoads.values.any { it.isSuccess } && gpuError == null
     var photos by mutableStateOf(emptyList<Photo>())
         private set
     var selectedIndex by mutableStateOf(-1)
@@ -584,71 +588,68 @@ internal class EditorState(
 
     fun beginCulling() {
         if (!libraryVisible || !canCullSelection || cullPhotos != null) return
-        val (left, right) = photoSort.order(folderPhotos.filter { it.id in marked }, photoMetadata)
+        val compare = photoSort.order(markedPhotos, photoMetadata)
+        val initialFocus = compare.indexOfFirst { it.id == selected?.id }.coerceAtLeast(0)
         val generation = invalidateImage()
         clearImage()
-        cullPhotos = left to right
+        cullPhotos = compare
+        focusedCull = initialFocus
         libraryVisible = false
-        message = "Developing two RAWs…"
+        message = null
         viewport.component.isVisible = true
+        refreshViewport()
         focusPhoto()
         previewJob = io.launch {
-            var first: DevelopedRaw? = null
-            var second: DevelopedRaw? = null
-            try {
-                val recipes = listOf(left, right).map { photo -> runCatching { loadRecipe(photo.id) } }
-                val developedLeft = raw.load(left.path, generation).also { first = it }
+            // Each source is developed once, even when several virtual copies are compared.
+            for ((source, variants) in compare.groupBy { it.path }) {
                 ensureActive()
-                val developedRight = raw.load(right.path, generation).also { second = it }
-                ensureActive()
+                val recipes = variants.associate { it.id to runCatching { loadRecipe(it.id) } }
+                val loaded = runCatching { loadPhotoPreview(variants.first(), generation) }
+                loaded.exceptionOrNull()?.let { if (it is CancellationException) throw it }
                 EventQueue.invokeLater {
                     if (closed || generation != imageGeneration) {
-                        developedLeft.dispose()
-                        developedRight.dispose()
+                        loaded.getOrNull()?.image?.dispose()
                         return@invokeLater
                     }
-                    listOf(left, right).zip(recipes).forEach { (photo, recipe) ->
-                        recipe.onSuccess {
-                            sessionFor(photo.id, it)
-                        }.onFailure { notice = it.message }
+                    for ((id, recipe) in recipes) {
+                        recipe.onSuccess { sessionFor(id, it) }.onFailure { notice = it.message }
                     }
-                    cullImages = developedLeft to developedRight
-                    message = null
+                    cullLoads = cullLoads + (source to loaded)
                     refreshViewport()
                 }
-                first = null
-                second = null
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: Exception) {
-                EventQueue.invokeLater {
-                    if (!closed && generation == imageGeneration) {
-                        message = failure.message ?: "Could not develop both RAWs."
-                    }
-                }
-            } finally {
-                first?.dispose()
-                second?.dispose()
             }
         }
     }
 
-    private fun releaseCullImages(keep: DevelopedRaw? = null) {
-        cullImages?.let { (left, right) ->
-            if (left !== keep) left.dispose()
-            if (right !== keep) right.dispose()
+    fun focusCull(index: Int) {
+        if (cullPhotos?.getOrNull(index) == null || index == focusedCull) return
+        focusedCull = index
+        refreshViewport()
+    }
+
+    fun cullNote(photo: Photo): String? {
+        val loaded = cullLoads[photo.path] ?: return "Loading preview…"
+        return loaded.fold({ it.warning }, { it.message ?: "Could not load this photo." })
+    }
+
+    fun cullBadge(photo: Photo): String? {
+        val loaded = cullLoads[photo.path] ?: return null
+        return if (loaded.isFailure) "Unavailable" else if (loaded.getOrNull()?.image?.mode == 4) "JPEG" else null
+    }
+
+    private fun releaseCullImages(keep: PreviewImage? = null) {
+        for (loaded in cullLoads.values) {
+            val image = loaded.getOrNull()?.image
+            if (image !== keep) image?.dispose()
         }
-        cullImages = null
+        cullLoads = emptyMap()
     }
 
     fun endCulling(photo: Photo? = null) {
-        val (left, right) = cullPhotos ?: return
+        if (cullPhotos == null) return
         val existingSession = photo?.let { sessions[it.id] }
-        val developed = if (existingSession != null) when (photo.id) {
-            left.id -> cullImages?.first
-            right.id -> cullImages?.second
-            else -> null
-        } else null
+        val loaded = photo?.takeIf { existingSession != null }?.let { cullLoads[it.path]?.getOrNull() }
+        val developed = loaded?.image
         cullPhotos = null
         invalidateImage()
         releaseCullImages(keep = developed)
@@ -669,6 +670,7 @@ internal class EditorState(
             if (developed != null) {
                 pixels = developed
                 session = existingSession
+                message = loaded.warning
             }
             showLibrary(false)
             refreshViewport()
@@ -748,6 +750,17 @@ internal class EditorState(
         }
     }
 
+    private suspend fun loadPhotoPreview(photo: Photo, generation: Long): LoadedPhoto {
+        if (photo.format != PhotoFormat.Raw) return LoadedPhoto(loadPreview(photo.path))
+        return try {
+            LoadedPhoto(raw.load(photo.path, generation))
+        } catch (failure: Exception) {
+            currentCoroutineContext().ensureActive()
+            val jpeg = photo.raster ?: throw failure
+            LoadedPhoto(loadPreview(jpeg).copy(mode = 4), "RAW development failed. Showing the JPEG companion.")
+        }
+    }
+
     private fun loadSelection(photo: Photo) {
         val generation = invalidateImage()
         message = if (photo.format == PhotoFormat.Raw) "Developing RAW…" else "Loading preview…"
@@ -757,34 +770,20 @@ internal class EditorState(
         previewJob = io.launch {
             val recipe = if (readRecipe) runCatching { loadRecipe(photo.id) } else null
             var developed: PreviewImage? = null
-            var warning: String? = null
             try {
                 ensureActive()
-                developed = when (photo.format) {
-                    PhotoFormat.Raw -> {
-                        try {
-                            raw.load(photo.path, generation)
-                        } catch (failure: Exception) {
-                            ensureActive()
-                            val jpeg = photo.raster ?: throw failure
-                            warning = "RAW development failed. Showing the JPEG companion."
-                            loadPreview(jpeg).copy(mode = 4)
-                        }
-                    }
-                    else -> loadPreview(checkNotNull(photo.raster))
-                }
+                val loaded = loadPhotoPreview(photo, generation)
+                developed = loaded.image
                 ensureActive()
-                val result = developed
-                val status = warning
                 EventQueue.invokeLater {
                     if (closed || generation != imageGeneration) {
-                        result.dispose()
+                        loaded.image.dispose()
                         return@invokeLater
                     }
                     session = sessionFor(photo.id, recipe?.getOrNull() ?: Recipe())
                     if (recipe?.isFailure == true) notice = recipe.exceptionOrNull()?.message
-                    pixels = result
-                    message = status
+                    pixels = loaded.image
+                    message = loaded.warning
                     refreshViewport()
                 }
                 developed = null
@@ -1312,15 +1311,11 @@ internal class EditorState(
     }
 
     fun refreshViewport() {
-        cullPhotos?.let { (left, right) ->
-            val pair = cullImages
-            viewport.update(if (pair != null) {
-                ViewportState(
-                    image = pair.first, edit = sessions[left.id]?.current?.edit ?: Edit(),
-                    transform = viewTransform,
-                    secondary = CullPreview(pair.second, sessions[right.id]?.current?.edit ?: Edit()),
-                )
-            } else ViewportState())
+        cullPhotos?.let { photos ->
+            val previews = photos.map { photo ->
+                CullPreview(cullLoads[photo.path]?.getOrNull()?.image, sessions[photo.id]?.current?.edit ?: Edit())
+            }
+            viewport.update(ViewportState(transform = viewTransform, cull = CullView(imageGeneration, previews, focusedCull)))
             return
         }
         val recipe = edit

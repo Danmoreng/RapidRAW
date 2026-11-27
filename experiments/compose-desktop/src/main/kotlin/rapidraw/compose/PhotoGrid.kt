@@ -108,7 +108,8 @@ internal fun PhotoGrid(
                 verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 PhotoSearch(state, searchFocus)
                 SortPhotosMenu(state, viewport)
-                Action("Compare RAWs", state::beginCulling, enabled = state.canCullSelection)
+                Action("Compare photos", state::beginCulling, enabled = state.canCullSelection,
+                    description = "Compare two to six selected photos")
                 RatingFilter(state, viewport)
                 GridFlagFilter(state, viewport)
                 ColorLabelsFilter(state, viewport)

@@ -10,6 +10,16 @@ use crate::render::color_space::{
     OutputTransform, compression_uniform, wgsl_mat3, with_shader_prelude,
 };
 
+pub(crate) fn photo_matte() -> wgpu::Color {
+    let gray = f64::from(crate::render::color_space::srgb_decode(35.0 / 255.0));
+    wgpu::Color {
+        r: gray,
+        g: gray,
+        b: gray,
+        a: 1.0,
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct SourceColor {
     pub white_balance: WhiteBalance,
@@ -31,6 +41,8 @@ pub(crate) struct Viewing {
     pub split: Option<u32>,
     pub split_horizontal: bool,
     pub origin_x: u32,
+    pub origin_y: u32,
+    pub focused: bool,
 }
 
 pub(crate) fn photo_shader(device: &wgpu::Device) -> wgpu::ShaderModule {
@@ -310,7 +322,7 @@ impl Renderer {
             viewing.split.map_or(-1.0, |x| x as f32),
             viewing.origin_x as f32,
             u8::from(viewing.split_horizontal) as f32,
-            0.0,
+            viewing.origin_y as f32,
             viewing.horizon[0],
             viewing.horizon[1],
             viewing.horizon[2],
@@ -329,7 +341,7 @@ impl Renderer {
             picture.airlight[3],
             edit.color_noise_reduction / 100.0,
             edit.sharpening_threshold,
-            0.0,
+            u8::from(viewing.focused) as f32,
             0.0,
         ];
         let mut values = [0.0; PARAMETER_WORDS];
@@ -363,13 +375,7 @@ impl Renderer {
         viewport: Option<[u32; 2]>,
     ) {
         let clear = if viewport.is_some() {
-            let gray = f64::from(crate::render::color_space::srgb_decode(35.0 / 255.0));
-            wgpu::Color {
-                r: gray,
-                g: gray,
-                b: gray,
-                a: 1.0,
-            }
+            photo_matte()
         } else {
             wgpu::Color::BLACK
         };

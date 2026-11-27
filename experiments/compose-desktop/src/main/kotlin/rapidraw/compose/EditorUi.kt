@@ -191,6 +191,11 @@ internal fun EditorScreen(
                         Key.DirectionRight -> 1
                         else -> return@onKeyEvent false
                     }
+                    val culling = state.cullPhotos
+                    if (culling != null) {
+                        state.focusCull((state.focusedCull + direction).coerceIn(culling.indices))
+                        return@onKeyEvent true
+                    }
                     if (!state.canStep(direction)) return@onKeyEvent false
                     state.step(direction)
                     true
@@ -724,16 +729,18 @@ private fun ZoomMenu(zoom: Float, photoViewport: Container, setZoom: (Float) -> 
 
 @Composable
 private fun CullPanel(
-    state: EditorState, viewport: NativeViewport, photos: Pair<Photo, Photo>, modifier: Modifier,
+    state: EditorState, viewport: NativeViewport, photos: List<Photo>, modifier: Modifier,
     showExport: () -> Unit,
 ) {
+    val colors = MaterialTheme.colorScheme
+    val photo = photos[state.focusedCull]
     Island(modifier, padding = 5.dp, spacing = 4.dp) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 3.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
         ) {
             Action("←", { state.endCulling() }, description = "Back to gallery")
-            PanelTitle("Compare RAWs", Modifier.weight(1f))
+            PanelTitle("Compare ${photos.size} photos", Modifier.weight(1f))
             Action("Save all", state::saveAll, enabled = state.canSaveAll)
             Action("Export…", showExport, enabled = state.canExport)
             if (state.canZoomCull) {
@@ -741,27 +748,42 @@ private fun CullPanel(
                 Action("100%", { state.setZoom(1f) }, selected = state.viewTransform.zoom == 1f)
             }
         }
-        Row(Modifier.fillMaxWidth().padding(horizontal = 3.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            for (photo in listOf(photos.first, photos.second)) {
-                val flag = state.flagOf(photo)
-                val flagsEnabled = !state.applyingEdits
+        Box(Modifier.weight(1f).fillMaxWidth().background(matte)
+            .onGloballyPositioned { viewport.place(it.boundsInRoot()) })
+        Row(Modifier.fillMaxWidth().padding(horizontal = 3.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            for ((index, item) in photos.withIndex()) {
+                val selected = index == state.focusedCull
+                val shape = RoundedCornerShape(5.dp)
                 Row(
-                    Modifier.weight(1f),
-                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    Modifier.weight(1f).height(25.dp).clip(shape)
+                        .background(if (selected) colors.primary.copy(alpha = 0.14f) else colors.surfaceVariant)
+                        .selectable(selected, role = Role.Tab, onClick = { state.focusCull(index) })
+                        .padding(horizontal = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    PanelTitle(photo.name, Modifier.weight(1f), TextOverflow.MiddleEllipsis)
-                    FlagBadge(flag)
-                    Action("Pick", { state.flagPhotos(listOf(photo.id), PhotoFlag.Pick) },
-                        enabled = flagsEnabled, selected = flag == PhotoFlag.Pick)
-                    Action("Reject", { state.flagPhotos(listOf(photo.id), PhotoFlag.Reject) },
-                        enabled = flagsEnabled, selected = flag == PhotoFlag.Reject)
-                    Action("Edit", { state.endCulling(photo) }, description = "Edit ${photo.name}")
+                    ColorLabelDot(state.organizationOf(item).color)
+                    Text(item.name, Modifier.weight(1f), color = colors.onSurface, style = MaterialTheme.typography.bodySmall,
+                        maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+                    FlagBadge(state.flagOf(item))
+                    state.cullBadge(item)?.let { Detail(it) }
                 }
             }
         }
-        (state.gpuError ?: state.message)?.let { Detail(it, error = state.gpuError != null) }
-        Box(Modifier.weight(1f).fillMaxWidth().background(matte)
-            .onGloballyPositioned { viewport.place(it.boundsInRoot()) })
+        Row(Modifier.fillMaxWidth().padding(horizontal = 3.dp), horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            val flag = state.flagOf(photo)
+            val flagsEnabled = !state.applyingEdits
+            Action("Pick", { state.flagPhotos(listOf(photo.id), if (flag == PhotoFlag.Pick) PhotoFlag.None else PhotoFlag.Pick) },
+                enabled = flagsEnabled, selected = flag == PhotoFlag.Pick)
+            Action("Reject", { state.flagPhotos(listOf(photo.id), if (flag == PhotoFlag.Reject) PhotoFlag.None else PhotoFlag.Reject) },
+                enabled = flagsEnabled, selected = flag == PhotoFlag.Reject)
+            Action("Edit photo", { state.endCulling(photo) }, description = "Edit ${photo.name}")
+            (state.gpuError ?: state.cullNote(photo))?.let {
+                Text(it, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
+                    color = if (state.gpuError != null) colors.error else colors.onSurfaceVariant,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
     }
 }
 

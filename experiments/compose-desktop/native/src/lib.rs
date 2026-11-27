@@ -44,7 +44,9 @@ use histogram::Histogram;
 use monitor::MonitorLut;
 use raw::{RawFrame, ffi_result};
 use recipe::Edit;
-use renderer::{Picture, Renderer, SourceColor, Viewing, vulkan_instance};
+use renderer::{Picture, Renderer, SourceColor, Viewing, photo_matte, vulkan_instance};
+
+const MAX_CULL_PHOTOS: usize = 6;
 
 #[link(name = "X11")]
 unsafe extern "C" {
@@ -95,7 +97,7 @@ struct Preview {
     reference: Renderer,
     before_binding: Option<wgpu::BindGroup>,
     camera: Option<Picture>,
-    secondary: Option<Picture>,
+    cull: [Option<CullPicture>; MAX_CULL_PHOTOS],
     monitor: MonitorLut,
     histogram: Histogram,
     configured: bool,
@@ -112,10 +114,17 @@ struct Preview {
 enum SourceSlot {
     Primary,
     Camera,
-    Secondary,
+    Cull(usize),
 }
 
-struct CullSide {
+struct CullPicture {
+    renderer: Renderer,
+    picture: Picture,
+}
+
+struct CullPane {
+    rect: [u32; 4],
+    mode: i32,
     edit: Edit,
     viewing: Viewing,
 }
@@ -240,7 +249,7 @@ impl Preview {
             picture,
             reference,
             before_binding: None,
-            secondary: None,
+            cull: std::array::from_fn(|_| None),
             camera: None,
             monitor,
             histogram,
@@ -268,10 +277,16 @@ impl Preview {
         } else {
             wgpu::TextureFormat::Rgba8UnormSrgb
         };
-        let renderer = match slot {
-            SourceSlot::Primary => &self.renderer,
-            SourceSlot::Camera | SourceSlot::Secondary => &self.reference,
+        let cull_renderer = if let SourceSlot::Cull(index) = slot {
+            ensure!(index < MAX_CULL_PHOTOS, "Invalid comparison slot.");
+            Some(self.renderer.with_separate_parameters(&self.device))
+        } else {
+            None
         };
+        let renderer = cull_renderer.as_ref().unwrap_or(match slot {
+            SourceSlot::Camera => &self.reference,
+            _ => &self.renderer,
+        });
         let mut picture = trace_vulkan(self.trace_vulkan_calls, "preview.create_source", || {
             renderer.picture(
                 &self.device,
@@ -288,7 +303,9 @@ impl Preview {
         self.check_device()?;
         match slot {
             SourceSlot::Camera => self.camera = Some(picture),
-            SourceSlot::Secondary => self.secondary = Some(picture),
+            SourceSlot::Cull(index) => {
+                self.cull[index] = cull_renderer.map(|renderer| CullPicture { renderer, picture });
+            }
             SourceSlot::Primary => {
                 self.before_binding = Some(self.reference.bind_picture(
                     &self.device,
@@ -301,9 +318,9 @@ impl Preview {
         }
         if self.trace {
             let role = match slot {
-                SourceSlot::Primary => "primary",
-                SourceSlot::Camera => "camera reference",
-                SourceSlot::Secondary => "second RAW",
+                SourceSlot::Primary => "primary".to_owned(),
+                SourceSlot::Camera => "camera reference".to_owned(),
+                SourceSlot::Cull(index) => format!("comparison pane {}", index + 1),
             };
             eprintln!(
                 "Uploaded {width}x{height} {:?} {role} source in {:.0} ms",
@@ -372,7 +389,7 @@ impl Preview {
         mut viewing: Viewing,
         mode: u32,
         compare: Compare,
-        secondary: Option<CullSide>,
+        cull: &[CullPane],
     ) -> Result<()> {
         self.check_device()?;
         let start = Instant::now();
@@ -380,9 +397,9 @@ impl Preview {
         let [surface_width, surface_height] = surface_size;
         if self.trace_vulkan_calls {
             eprintln!(
-                "RapidRAW Vulkan frame viewport={width}x{height} surface={surface_width}x{surface_height} mode={mode} compare={} pair={}",
+                "RapidRAW Vulkan frame viewport={width}x{height} surface={surface_width}x{surface_height} mode={mode} compare={} panes={}",
                 compare as u32,
-                secondary.is_some()
+                cull.len()
             );
         }
         if !self.configured
@@ -429,30 +446,44 @@ impl Preview {
         viewing.monitor = self.monitor.active;
         let view = frame.texture.create_view(&Default::default());
         let mut commands = self.device.create_command_encoder(&Default::default());
-        if let Some(side) = secondary.as_ref() {
-            let second = self
-                .secondary
-                .as_ref()
-                .context("The second RAW is still loading.")?;
-            let left_width = (width - 2) / 2;
-            let right_start = left_width + 2;
-            let right_width = width - right_start;
-            let right_viewing = Viewing {
-                monitor: self.monitor.active,
-                origin_x: right_start,
-                ..side.viewing
-            };
-            self.renderer.update(
-                &self.queue, [left_width, height], &self.picture, edit, viewing, mode,
-            );
-            self.reference.update(
-                &self.queue, [right_width, height], second, side.edit, right_viewing, mode,
-            );
-            self.renderer.render(&mut commands, &view, &self.picture, Some([left_width, height]));
-            self.reference.render_layer(
-                &mut commands, &view, second.bindings(), None,
-                Some([right_start, 0, right_width, height]),
-            );
+        if !cull.is_empty() {
+            let mut clear = Some(photo_matte());
+            for (index, pane) in cull.iter().enumerate() {
+                if pane.mode == 0 {
+                    continue;
+                }
+                let CullPicture { renderer, picture } = self.cull[index]
+                    .as_ref()
+                    .context("A comparison photo is still loading.")?;
+                let [x, y, pane_width, pane_height] = pane.rect;
+                let pane_viewing = Viewing {
+                    monitor: self.monitor.active,
+                    origin_x: x,
+                    origin_y: y,
+                    ..pane.viewing
+                };
+                renderer.update(
+                    &self.queue,
+                    [pane_width, pane_height],
+                    picture,
+                    pane.edit,
+                    pane_viewing,
+                    pane.mode as u32,
+                );
+                renderer.render_layer(
+                    &mut commands,
+                    &view,
+                    picture.bindings(),
+                    clear.take(),
+                    Some(pane.rect),
+                );
+            }
+            if clear.is_some() {
+                self.renderer
+                    .update(&self.queue, extents, &self.picture, edit, viewing, 0);
+                self.renderer
+                    .render(&mut commands, &view, &self.picture, Some(extents));
+            }
         } else if compare == Compare::Off {
             self.renderer
                 .update(&self.queue, extents, &self.picture, edit, viewing, mode);
@@ -490,18 +521,11 @@ impl Preview {
                 ref_viewing,
                 reference_mode,
             );
-            let gray = f64::from(render::color_space::srgb_decode(35.0 / 255.0));
-            let clear = wgpu::Color {
-                r: gray,
-                g: gray,
-                b: gray,
-                a: 1.0,
-            };
             self.reference.render_layer(
                 &mut commands,
                 &view,
                 bindings,
-                Some(clear),
+                Some(photo_matte()),
                 Some(reference_rect),
             );
             if let Some(rect) = edit_rect {
@@ -523,15 +547,21 @@ impl Preview {
             self.queue.submit([commands]);
         });
         self.check_device()?;
-        trace_vulkan(self.trace_vulkan_calls, "surface.present", || frame.present());
+        trace_vulkan(self.trace_vulkan_calls, "surface.present", || {
+            frame.present()
+        });
         self.check_device()?;
         if self.trace {
-            let source = if let Some(side) = secondary {
+            let source = if !cull.is_empty() {
                 eprintln!(
-                    "raw_pair transforms: zoom={}/{} pan={:?}/{:?}",
-                    viewing.zoom, side.viewing.zoom, viewing.pan, side.viewing.pan
+                    "photo_comparison panes: {}/{} transforms={:?}",
+                    cull.iter().filter(|pane| pane.mode != 0).count(),
+                    cull.len(),
+                    cull.iter()
+                        .map(|pane| (pane.viewing.zoom, pane.viewing.pan))
+                        .collect::<Vec<_>>()
                 );
-                "raw_pair"
+                "photo_comparison"
             } else {
                 match (compare, mode) {
                     (Compare::Camera, _) => "camera_reference",
@@ -579,7 +609,7 @@ unsafe extern "C" fn preview_upload(
     rgba: *const u8,
     length: c_int,
 ) -> c_int {
-    upload_raster(preview, width, height, rgba, length, false)
+    upload_raster(preview, width, height, rgba, length, SourceSlot::Primary)
 }
 
 #[unsafe(no_mangle)]
@@ -590,7 +620,26 @@ unsafe extern "C" fn preview_upload_camera(
     rgba: *const u8,
     length: c_int,
 ) -> c_int {
-    upload_raster(preview, width, height, rgba, length, true)
+    upload_raster(preview, width, height, rgba, length, SourceSlot::Camera)
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn preview_upload_cull_raster(
+    preview: *mut Preview,
+    index: u32,
+    width: c_int,
+    height: c_int,
+    rgba: *const u8,
+    length: c_int,
+) -> c_int {
+    upload_raster(
+        preview,
+        width,
+        height,
+        rgba,
+        length,
+        SourceSlot::Cull(index as usize),
+    )
 }
 
 fn upload_raster(
@@ -599,7 +648,7 @@ fn upload_raster(
     height: c_int,
     rgba: *const u8,
     length: c_int,
-    camera: bool,
+    slot: SourceSlot,
 ) -> c_int {
     ffi_result(1, || {
         ensure!(
@@ -614,7 +663,6 @@ fn upload_raster(
         );
         // The JVM holds the source array through this synchronous upload.
         let rgba = unsafe { slice::from_raw_parts(rgba, length as usize) };
-        let slot = if camera { SourceSlot::Camera } else { SourceSlot::Primary };
         unsafe { &mut *preview }.upload(width as u32, height as u32, rgba, None, slot)?;
         Ok(0)
     })
@@ -626,56 +674,108 @@ unsafe extern "C" fn preview_upload_raw(preview: *mut Preview, raw: *const RawFr
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn preview_upload_secondary_raw(preview: *mut Preview, raw: *const RawFrame) -> c_int {
-    upload_raw(preview, raw, SourceSlot::Secondary)
+unsafe extern "C" fn preview_upload_cull_raw(
+    preview: *mut Preview,
+    index: u32,
+    raw: *const RawFrame,
+) -> c_int {
+    upload_raw(preview, raw, SourceSlot::Cull(index as usize))
 }
 
 fn upload_raw(preview: *mut Preview, raw: *const RawFrame, slot: SourceSlot) -> c_int {
     ffi_result(1, || {
-        ensure!(!preview.is_null() && !raw.is_null(), "Invalid RAW preview handle.");
+        ensure!(
+            !preview.is_null() && !raw.is_null(),
+            "Invalid RAW preview handle."
+        );
         let raw = unsafe { &*raw };
         unsafe { &mut *preview }.upload(
-            raw.width, raw.height, bytemuck::cast_slice(&raw.rgba), Some(raw.color), slot,
+            raw.width,
+            raw.height,
+            bytemuck::cast_slice(&raw.rgba),
+            Some(raw.color),
+            slot,
         )?;
         Ok(0)
     })
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn preview_clear_secondary(preview: *mut Preview) {
+unsafe extern "C" fn preview_clear_cull(preview: *mut Preview) {
     if let Some(preview) = unsafe { preview.as_mut() } {
-        preview.secondary = None;
+        preview.cull.fill_with(|| None);
     }
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn preview_draw_pair(
+unsafe extern "C" fn preview_draw_cull(
     preview: *mut Preview,
     extent: *const [u32; 4],
-    primary: *const f32,
-    secondary: *const f32,
+    count: u32,
+    rectangles: *const [u32; 4],
+    modes: *const c_int,
+    edits: *const f32,
     edit_length: usize,
-    transforms: *const [[f32; 3]; 2],
+    transforms: *const [f32; 3],
+    focused: u32,
 ) -> c_int {
     ffi_result(1, || {
+        let count = count as usize;
         ensure!(
-            !preview.is_null() && !extent.is_null() && !primary.is_null() && !secondary.is_null()
-                && !transforms.is_null() && Edit::accepts_length(edit_length),
-            "Invalid RAW pair parameters."
+            !preview.is_null()
+                && !extent.is_null()
+                && !rectangles.is_null()
+                && !modes.is_null()
+                && !edits.is_null()
+                && !transforms.is_null()
+                && Edit::accepts_length(edit_length)
+                && (2..=MAX_CULL_PHOTOS).contains(&count)
+                && (focused as usize) < count,
+            "Invalid comparison parameters."
         );
         let [width, height, surface_width, surface_height] = unsafe { *extent };
-        ensure!(width >= 4 && height > 0 && surface_width >= width && surface_height >= height,
-            "Invalid RAW pair dimensions.");
-        let transforms = unsafe { *transforms };
-        ensure!(transforms.iter().flatten().all(|value| value.is_finite()), "Invalid RAW pair transform.");
-        let viewing = |[zoom, x, y]: [f32; 3]| Viewing { zoom, pan: [x, y], ..Viewing::default() };
-        let side = CullSide {
-            edit: unsafe { Edit::read_wire(secondary, edit_length) }?,
-            viewing: viewing(transforms[1]),
-        };
+        ensure!(
+            width > 0 && height > 0 && surface_width >= width && surface_height >= height,
+            "Invalid comparison dimensions."
+        );
+        let mut panes = Vec::with_capacity(count);
+        for index in 0..count {
+            let rect = unsafe { *rectangles.add(index) };
+            let [x, y, w, h] = rect;
+            let mode = unsafe { *modes.add(index) };
+            let transform = unsafe { *transforms.add(index) };
+            ensure!(
+                x < width
+                    && w > 0
+                    && w <= width - x
+                    && y < height
+                    && h > 0
+                    && h <= height - y
+                    && matches!(mode, 0 | 2..=4)
+                    && transform.iter().all(|value| value.is_finite()),
+                "Invalid comparison pane."
+            );
+            let [zoom, pan_x, pan_y] = transform;
+            panes.push(CullPane {
+                rect,
+                mode,
+                edit: unsafe { Edit::read_wire(edits.add(index * edit_length), edit_length) }?,
+                viewing: Viewing {
+                    zoom,
+                    pan: [pan_x, pan_y],
+                    focused: index == focused as usize,
+                    ..Viewing::default()
+                },
+            });
+        }
         unsafe { &mut *preview }.draw(
-            [width, height], [surface_width, surface_height], unsafe { Edit::read_wire(primary, edit_length) }?,
-            viewing(transforms[0]), 3, Compare::Off, Some(side),
+            [width, height],
+            [surface_width, surface_height],
+            Edit::default(),
+            Viewing::default(),
+            0,
+            Compare::Off,
+            &panes,
         )?;
         Ok(0)
     })
@@ -737,7 +837,7 @@ unsafe extern "C" fn preview_draw_v4(
             viewing,
             mode as u32,
             compare,
-            None,
+            &[],
         )?;
         Ok(0)
     })

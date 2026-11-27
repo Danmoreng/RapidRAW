@@ -22,7 +22,6 @@ import java.nio.file.LinkOption
 import java.nio.file.Path
 import javax.swing.AbstractAction
 import javax.swing.JComponent
-import javax.swing.JFileChooser
 import javax.swing.JFrame
 import javax.swing.JLayeredPane
 import javax.swing.KeyStroke
@@ -80,20 +79,14 @@ private fun openEditor(initialFolder: Path?, layout: WorkspaceLayout, pattern: B
     state = EditorState(viewport, pattern)
     val workspace = WorkspaceUi(layout)
 
-    fun pickFolder(title: String): Path? {
-        val chooser = JFileChooser(state.folder?.toFile()).apply {
-            dialogTitle = title
-            fileSelectionMode = JFileChooser.DIRECTORIES_ONLY
-            isAcceptAllFileFilterUsed = false
-        }
-        return if (chooser.showOpenDialog(window) == JFileChooser.APPROVE_OPTION) {
-            chooser.selectedFile.toPath()
-        } else null
+    val dialogs = SystemDialogs(window, state::showNotice)
+    val chooseFolder = {
+        dialogs.chooseFolder("Open photo folder", state.folder, "_Open") { state.openFolder(it) }
     }
-
-    val chooseFolder = { pickFolder("Open photo folder")?.let(state::openFolder); Unit }
     val exportFolder: (ExportOptions) -> Unit = { options ->
-        EventQueue.invokeLater { pickFolder("Choose export folder")?.let { state.export(it, options) } }
+        EventQueue.invokeLater {
+            dialogs.chooseFolder("Choose export folder", state.folder, "_Choose") { state.export(it, options) }
+        }
     }
     val compose = ComposePanel().apply {
         background = windowBackground
@@ -155,33 +148,32 @@ private fun openEditor(initialFolder: Path?, layout: WorkspaceLayout, pattern: B
     })
     if (layout.maximized) window.extendedState = Frame.MAXIMIZED_BOTH
     var closing = false
+    fun closeEditor() {
+        if (closing) return
+        closing = true
+        val windowState = window.extendedState
+        val size = if (windowState == Frame.NORMAL) window.size else normalSize
+        val saved = workspace.layout.copy(
+            windowWidth = size.width, windowHeight = size.height,
+            maximized = (windowState and Frame.MAXIMIZED_BOTH) == Frame.MAXIMIZED_BOTH,
+            folder = state.folder, photo = state.selected?.name,
+        )
+        state.close()
+        if (pattern) {
+            viewport.close()
+        } else {
+            thread(name = "save-workspace-layout") {
+                runCatching { saved.save() }.onFailure {
+                    System.err.println("Could not save RapidRAW workspace layout: ${it.message}")
+                }
+                EventQueue.invokeLater { viewport.close() }
+            }
+        }
+    }
     window.addWindowListener(object : WindowAdapter() {
         override fun windowClosing(event: WindowEvent) {
-            if (closing) return
-            if (state.hasUnsavedEdits && javax.swing.JOptionPane.showConfirmDialog(
-                    window, "Some photos have unsaved edits. Close without saving?",
-                    "Unsaved edits", javax.swing.JOptionPane.OK_CANCEL_OPTION,
-                ) != javax.swing.JOptionPane.OK_OPTION
-            ) return
-            closing = true
-            val windowState = window.extendedState
-            val size = if (windowState == Frame.NORMAL) window.size else normalSize
-            val saved = workspace.layout.copy(
-                windowWidth = size.width, windowHeight = size.height,
-                maximized = (windowState and Frame.MAXIMIZED_BOTH) == Frame.MAXIMIZED_BOTH,
-                folder = state.folder, photo = state.selected?.name,
-            )
-            state.close()
-            if (pattern) {
-                viewport.close()
-            } else {
-                thread(name = "save-workspace-layout") {
-                    runCatching { saved.save() }.onFailure {
-                        System.err.println("Could not save RapidRAW workspace layout: ${it.message}")
-                    }
-                    EventQueue.invokeLater { viewport.close() }
-                }
-            }
+            if (closing || dialogs.active) return
+            if (state.hasUnsavedEdits) dialogs.confirmDiscard(::closeEditor) else closeEditor()
         }
     })
     window.isVisible = true
@@ -574,6 +566,10 @@ internal class EditorState(
 
     fun canStep(delta: Int): Boolean = !cropping && cullPhotos == null &&
         selectedIndex >= 0 && selectedIndex + delta in photos.indices
+
+    fun showNotice(text: String) {
+        notice = text
+    }
 
     fun focusPhoto() {
         photoFocusRequest++

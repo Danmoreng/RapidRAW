@@ -4,13 +4,13 @@ The editor combines a folder library and filmstrip with a native photo viewport.
 
 ## Run
 
-Use Linux x86-64 with an X11 session, a Vulkan-capable driver, the X11 client development library, JDK 21, Gradle 9.9 and Rust/Cargo 1.98 or newer. From this directory, run:
+Use Linux x86-64 with an X11 session, a Vulkan-capable driver, the X11 client development library, GTK 3 for system dialogs, JDK 21, Gradle 9.9 and Rust/Cargo 1.98 or newer. From this directory, run:
 
 ```sh
 gradle run
 ```
 
-Gradle builds the Rust library and opens the editor. Use **Open folder…** or **Ctrl+O** to browse CR3, JPEG and PNG files. Full-resolution CR3 development uses RapidRAW and Rawler. If RAW development fails, the matching JPEG appears with a fallback label.
+Gradle builds the Rust library and opens the editor. Use **Open folder…** or **Ctrl+O** to browse CR3, JPEG and PNG files. Folder selection, export destination selection, and the discard confirmation use the desktop GTK dialogs. Full-resolution CR3 development uses RapidRAW and Rawler. If RAW development fails, the matching JPEG appears with a fallback label.
 
 Open **Library** with **Ctrl+G** for the photo grid. CR3 thumbnails come from the embedded camera preview when there's no companion JPEG. Select individual photos with Ctrl-click or a range with Shift-click. **Pick**, **Reject**, and **Clear flag** apply to the selection. Use **Save all** to write the flags to sidecars. **Editor** or Enter opens the active photo.
 

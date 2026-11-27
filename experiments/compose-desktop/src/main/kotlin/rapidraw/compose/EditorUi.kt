@@ -423,6 +423,7 @@ private fun AdjustmentPanel(
                         EditSlider("Luma noise reduction", edit.lumaNoiseReduction, 0f..100f, edit.lumaNoiseReduction.roundToInt().toString(),
                             state::finishEdit) { state.changeEdit(edit.copy(lumaNoiseReduction = it)) }
                     }
+                    if (developed != null) LensPanel(state, developed.lens)
                     Action("Reset edits", state::reset,
                         enabled = !state.cropping && edit != Edit(rawProfile = edit.rawProfile))
                 } else {
@@ -464,6 +465,46 @@ private fun AdjustmentPanel(
         }
     }
 }
+
+@Composable
+private fun LensPanel(state: EditorState, lens: LensInfo) {
+    var expanded by remember { mutableStateOf(false) }
+    Action(if (expanded) "Lens correction ▾" else "Lens correction ▸", { expanded = !expanded }, selected = expanded)
+    if (expanded) {
+        Detail(lens.name.ifBlank { "Lens metadata unavailable" })
+        val focal = lens.focal
+        val range = lens.range
+        if (focal != null) Detail("${millimeters(focal)} mm")
+        if (range != null) Detail("Measured ${millimeters(range.start)}–${millimeters(range.endInclusive)} mm")
+        val mask = state.edit.lensCorrections
+        val active = mask and lens.available
+        if (lens.available == 0) {
+            Detail(when {
+                range == null -> "No calibrated profile"
+                focal == null -> "Focal length unavailable"
+                focal !in range -> "Outside the measured range"
+                else -> "No calibration for this exposure"
+            })
+            if (mask != 0) Action("Off", { state.setLensCorrections(0) })
+        } else {
+            Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                Action("Off", { state.setLensCorrections(0) }, selected = active == 0)
+                Action("Auto", { state.setLensCorrections(lens.available) }, selected = active == lens.available)
+            }
+            for (correction in LensCorrection.entries) {
+                if ((lens.available and correction.bit) == 0) continue
+                Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                    val checked = (active and correction.bit) != 0
+                    Action(if (checked) "✓" else "○", { state.setLensCorrections(active xor correction.bit) },
+                        selected = checked, description = "${correction.label}, ${if (checked) "on" else "off"}")
+                    Detail(correction.label)
+                }
+            }
+        }
+    }
+}
+
+private fun millimeters(value: Float): String = String.format(Locale.ROOT, "%.1f", value).removeSuffix(".0")
 
 @Composable
 private fun RawProfileMenu(state: EditorState, hasCanonProfiles: Boolean, photoViewport: Container) {

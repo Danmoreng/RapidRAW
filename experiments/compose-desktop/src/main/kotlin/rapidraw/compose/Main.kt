@@ -320,6 +320,16 @@ internal class EditorState(
         refreshViewport()
     }
 
+    fun setLensCorrections(selected: Int) {
+        val developed = pixels as? DevelopedRaw ?: return
+        val active = session ?: return
+        if (!canAdjust) return
+        val edit = edit.copy(lensCorrections = selected and developed.lens.available)
+        before = false
+        active.replace(active.current.copy(edit = edit))
+        refreshViewport()
+    }
+
     fun reset() {
         if (cropping) return
         before = false
@@ -385,7 +395,7 @@ internal class EditorState(
                     var target = destination.resolve("$stem.${format.extension}")
                     var suffix = 1
                     while (Files.exists(target)) target = destination.resolve("${stem}_${suffix++}.${format.extension}")
-                    checkNative(nativeImages.export_photo(source.toString(), target.toString(), effective.native(), format.code),
+                    checkNative(nativeImages.export_photo_v2(source.toString(), target.toString(), effective.native(), Edit.NATIVE_LENGTH.toLong(), format.code),
                         "Could not export photo ${index + 1}.")
                     EventQueue.invokeLater { if (!closed) notice = "Exported ${index + 1} / ${snapshots.size}." }
                 }

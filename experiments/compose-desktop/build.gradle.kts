@@ -25,7 +25,11 @@ val buildPreview = tasks.register<Exec>("buildPreview") {
     inputs.dir(nativeProject.dir("src"))
     val upstream = layout.projectDirectory.dir("../../src-tauri")
     inputs.dir(upstream.dir("src/decode"))
+    inputs.dir(upstream.dir("lensfun_db"))
     inputs.files(
+        upstream.file("src/adjustments/lens_profile.rs"),
+        upstream.file("src/render/lens_warp.rs"),
+        upstream.file("src/shaders/lens_warp.wgsl"),
         upstream.file("src/render/agx.rs"),
         upstream.file("src/render/color_space.rs"),
         upstream.file("src/render/hdr.rs"),

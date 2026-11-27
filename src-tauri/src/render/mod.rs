@@ -6,6 +6,7 @@ pub mod color_space;
 pub mod commands;
 pub mod display_color;
 pub mod geometry;
+mod lens_warp;
 pub mod gpu;
 pub mod hdr;
 pub mod image_processing;

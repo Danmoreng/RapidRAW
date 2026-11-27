@@ -1,0 +1,254 @@
+use std::ffi::CString;
+use std::sync::OnceLock;
+
+use include_dir::{Dir, include_dir};
+use rawler::analyze::FormatDump;
+use rawler::decoders::{Decoder, RawMetadata};
+use rawler::formats::tiff::reader::TiffReader;
+
+use crate::lens_profile::{
+    CalibrationElement, Lens, LensDatabase, LensProfile, Shot, crop_score, distortion_terms,
+    strip_maker_prefix, tca_terms,
+};
+use crate::lens_warp::{auto_crop_scale, normalize_distortion, radial_polynomial};
+
+pub(crate) const DISTORTION: u8 = 1;
+pub(crate) const CHROMATIC_ABERRATION: u8 = 2;
+pub(crate) const VIGNETTING: u8 = 4;
+pub(crate) const ALL: u8 = DISTORTION | CHROMATIC_ABERRATION | VIGNETTING;
+
+pub(crate) fn canon_level_focal(decoder: &dyn Decoder) -> Option<f32> {
+    let FormatDump::Cr3(cr3) = decoder.format_dump() else {
+        return None;
+    };
+    // Canon LevelInfo (0x4059), element 7, is the focal length in tenths of a millimeter.
+    // The R6 Mark III can report the nominal 70 mm endpoint in regular EXIF at close focus.
+    let info = cr3.filebox.moov.cr3desc?.cmt3.tiff;
+    let tenths = info.get_entry(0x4059u16)?.value.get_i32(7).ok()??;
+    (tenths > 0).then_some(tenths as f32 / 10.0)
+}
+
+static DATABASE_FILES: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/../../../src-tauri/lensfun_db");
+static DATABASE: OnceLock<LensDatabase> = OnceLock::new();
+
+fn database() -> &'static LensDatabase {
+    DATABASE.get_or_init(|| {
+        let mut combined = LensDatabase {
+            lenses: Vec::new(),
+            cameras: Vec::new(),
+        };
+        for file in DATABASE_FILES
+            .files()
+            .filter(|file| file.path().extension().is_some_and(|ext| ext == "xml"))
+        {
+            let Some(xml) = file.contents_utf8() else {
+                continue;
+            };
+            match quick_xml::de::from_str::<LensDatabase>(xml) {
+                Ok(mut part) => {
+                    combined.cameras.append(&mut part.cameras);
+                    combined.lenses.append(&mut part.lenses);
+                }
+                Err(error) => log::warn!(
+                    "Could not read Lensfun profile {}: {error}",
+                    file.path().display()
+                ),
+            }
+        }
+        combined
+    })
+}
+
+#[derive(Default)]
+pub(crate) struct LensInspection {
+    pub(crate) name: CString,
+    pub(crate) focal: Option<f32>,
+    pub(crate) range: Option<(f32, f32)>,
+    pub(crate) profile: Option<LensProfile>,
+}
+
+impl LensInspection {
+    pub(crate) fn available(&self) -> u8 {
+        self.profile.map_or(0, available)
+    }
+
+    pub(crate) fn from_metadata(metadata: &RawMetadata, measured_focal: Option<f32>) -> Self {
+        let exif = &metadata.exif;
+        let positive = |value: f32| (value.is_finite() && value > 0.0).then_some(value);
+        let reported_lens = exif
+            .lens_model
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or_default();
+        let shot = Shot {
+            make: metadata.make.clone(),
+            model: metadata.model.clone(),
+            lens_model: reported_lens.to_string(),
+            focal: measured_focal.or_else(|| exif.focal_length.and_then(|r| positive(r.as_f32()))),
+            aperture: exif.fnumber.and_then(|r| positive(r.as_f32())).or_else(|| {
+                exif.aperture_value
+                    .and_then(|r| positive(2f32.powf(r.as_f32() / 2.0)))
+            }),
+            distance: exif.subject_distance.and_then(|r| positive(r.as_f32())),
+        };
+        let resolved = calibrated_lens(database(), &shot);
+        let name = resolved.map_or(shot.lens_model.clone(), |(lens, _)| {
+            lens.get_full_model_name()
+        });
+        Self {
+            name: CString::new(name.replace('\0', "")).unwrap_or_default(),
+            focal: shot.focal,
+            range: resolved.and_then(|(lens, _)| measured_range(lens)),
+            profile: resolved.and_then(|(lens, crop)| calibrated_profile(lens, &shot, crop)),
+        }
+    }
+}
+
+fn calibrated_lens<'a>(db: &'a LensDatabase, shot: &Shot) -> Option<(&'a Lens, f32)> {
+    let camera_crop = db
+        .camera_crop(&shot.make, &shot.model)
+        .or_else(|| db.camera_crop(&shot.make, &format!("{} {}", shot.make, shot.model)))?;
+    let reported = normalized_lens_name(&shot.lens_model);
+    if reported.is_empty() {
+        return None;
+    }
+    let lens = db
+        .lenses
+        .iter()
+        .filter_map(|lens| {
+            let maker = lens.get_maker();
+            let matches = lens.model.iter().any(|model| {
+                normalized_lens_name(&model.value) == reported
+                    || normalized_lens_name(&strip_maker_prefix(&model.value, &maker)) == reported
+            });
+            let crop = crop_score(lens.calibration_crop(), Some(camera_crop))?;
+            matches.then_some((lens, crop))
+        })
+        .max_by_key(|(lens, score)| (*score, lens.get_maker().eq_ignore_ascii_case(&shot.make)))?
+        .0;
+    Some((lens, camera_crop))
+}
+
+fn measured_range(lens: &Lens) -> Option<(f32, f32)> {
+    lens.calibrations()
+        .filter_map(measured_focal)
+        .fold(None, extend_range)
+}
+
+fn calibrated_profile(lens: &Lens, shot: &Shot, camera_crop: f32) -> Option<LensProfile> {
+    let focal = shot.focal?;
+    let (lo, hi) = measured_range(lens)?;
+    if !in_range(focal, lo, hi) {
+        return None;
+    }
+    let covered = |kind: fn(&CalibrationElement) -> bool| {
+        lens.calibrations()
+            .filter(|c| kind(c))
+            .filter_map(measured_focal)
+            .fold(None, extend_range)
+            .is_some_and(|(lo, hi)| in_range(focal, lo, hi))
+    };
+    let mut profile = lens.profile(shot, Some(camera_crop));
+    if !covered(|c| matches!(c, CalibrationElement::Distortion(_))) {
+        profile.distortion = None;
+    }
+    if !covered(|c| matches!(c, CalibrationElement::Tca(_))) {
+        profile.tca = None;
+    }
+    if !covered(|c| matches!(c, CalibrationElement::Vignetting(_))) {
+        profile.vignetting = None;
+    }
+    Some(profile)
+}
+
+fn normalized_lens_name(name: &str) -> String {
+    name.chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+fn measured_focal(element: &CalibrationElement) -> Option<f32> {
+    let focal = match element {
+        CalibrationElement::Distortion(d) => {
+            distortion_terms(d)?;
+            d.focal
+        }
+        CalibrationElement::Tca(t) => {
+            tca_terms(t)?;
+            t.focal
+        }
+        CalibrationElement::Vignetting(v) if v.model == "pa" => v.focal,
+        _ => return None,
+    };
+    (focal.is_finite() && focal > 0.0).then_some(focal)
+}
+
+fn extend_range(range: Option<(f32, f32)>, focal: f32) -> Option<(f32, f32)> {
+    Some(range.map_or((focal, focal), |(lo, hi)| (lo.min(focal), hi.max(focal))))
+}
+
+fn in_range(focal: f32, lo: f32, hi: f32) -> bool {
+    (lo - 0.01..=hi + 0.01).contains(&focal)
+}
+
+fn available(profile: LensProfile) -> u8 {
+    (u8::from(profile.distortion.is_some()) * DISTORTION)
+        | (u8::from(profile.tca.is_some()) * CHROMATIC_ABERRATION)
+        | (u8::from(profile.vignetting.is_some()) * VIGNETTING)
+}
+
+pub(crate) struct LensWarp {
+    available: u8,
+    parameters: [f32; Self::LENGTH],
+}
+
+impl LensWarp {
+    pub(crate) const LENGTH: usize = 20;
+
+    pub(crate) fn new(profile: LensProfile, width: u32, height: u32) -> Self {
+        let (cx, cy) = (f64::from(width) / 2.0, f64::from(height) / 2.0);
+        let radius = cx.hypot(cy);
+        let tca_scale = profile.distortion_scale / radius;
+        let (distortion, lens_scale) = profile.distortion.map_or(([0.0; 4], 0.0), |d| {
+            normalize_distortion(&d, tca_scale, 1.0)
+        });
+        let crop = profile.distortion.map_or(1.0, |_| {
+            auto_crop_scale(cx, cy, |r| radial_polynomial(r * lens_scale, distortion))
+        });
+        let [r, b, cr, cb, br, bb] = profile.tca.unwrap_or([1.0, 1.0, 0.0, 0.0, 0.0, 0.0]);
+        let [v1, v2, v3] = profile.vignetting.unwrap_or_default();
+        let [k1, k2, k3, k4] = distortion;
+        Self {
+            available: available(profile),
+            parameters: [
+                0.0,
+                lens_scale as f32,
+                tca_scale as f32,
+                (profile.vignetting_scale / radius) as f32,
+                k1 as f32,
+                k2 as f32,
+                k3 as f32,
+                k4 as f32,
+                r as f32,
+                cr as f32,
+                br as f32,
+                crop,
+                b as f32,
+                cb as f32,
+                bb as f32,
+                0.0,
+                v1 as f32,
+                v2 as f32,
+                v3 as f32,
+                0.0,
+            ],
+        }
+    }
+
+    pub(crate) fn for_edit(&self, selected: u8) -> [f32; Self::LENGTH] {
+        let mut parameters = self.parameters;
+        parameters[0] = f32::from(selected & self.available);
+        parameters
+    }
+}

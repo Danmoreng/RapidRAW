@@ -19,6 +19,7 @@ struct Sidecar {
 
 const BASE_VERSION: u32 = 1;
 const PROFILE_VERSION: u32 = 2;
+const LENS_VERSION: u32 = 3;
 
 fn sibling(source: &Path, suffix: &str) -> PathBuf {
     let mut path = source.as_os_str().to_owned();
@@ -38,8 +39,9 @@ fn from_compose(bytes: &[u8]) -> Result<Sidecar> {
     let mut sidecar: Sidecar =
         serde_json::from_slice(bytes).context("Compose sidecar is damaged.")?;
     ensure!(
-        sidecar.version == PROFILE_VERSION
-            || (sidecar.version == BASE_VERSION && sidecar.edit.raw_profile.is_none()),
+        (BASE_VERSION..=LENS_VERSION).contains(&sidecar.version)
+            && (sidecar.version >= PROFILE_VERSION || sidecar.edit.raw_profile.is_none())
+            && (sidecar.version >= LENS_VERSION || sidecar.edit.lens_corrections == 0),
         "Unsupported Compose sidecar version."
     );
     sidecar.edit = Edit::from_values(sidecar.edit.values())?;
@@ -88,7 +90,9 @@ fn save(source: &Path, edit: Edit, rating: u8) -> Result<()> {
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     let sidecar = Sidecar {
-        version: if edit.raw_profile.is_some() {
+        version: if edit.lens_corrections != 0 {
+            LENS_VERSION
+        } else if edit.raw_profile.is_some() {
             PROFILE_VERSION
         } else {
             BASE_VERSION
@@ -108,14 +112,15 @@ fn save(source: &Path, edit: Edit, rating: u8) -> Result<()> {
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn sidecar_load(
+unsafe extern "C" fn sidecar_load_v2(
     source: *const c_char,
     edit: *mut [f32; Edit::LENGTH],
+    edit_length: usize,
     rating: *mut c_int,
 ) -> c_int {
     ffi_result(1, || {
         ensure!(
-            !edit.is_null() && !rating.is_null(),
+            !edit.is_null() && edit_length == Edit::LENGTH && !rating.is_null(),
             "Invalid sidecar output."
         );
         let (recipe, stars) = load(Path::new(unsafe { ffi_string(source)? }))?;
@@ -128,14 +133,15 @@ unsafe extern "C" fn sidecar_load(
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn sidecar_save(
+unsafe extern "C" fn sidecar_save_v2(
     source: *const c_char,
     edit: *const [f32; Edit::LENGTH],
+    edit_length: usize,
     rating: c_int,
 ) -> c_int {
     ffi_result(1, || {
         ensure!(
-            !edit.is_null() && (0..=5).contains(&rating),
+            !edit.is_null() && edit_length == Edit::LENGTH && (0..=5).contains(&rating),
             "Invalid sidecar edit."
         );
         save(

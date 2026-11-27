@@ -44,17 +44,18 @@ internal data class Edit(
     val sharpening: Float = 0f,
     val lumaNoiseReduction: Float = 0f,
     val quarterTurns: Int = 0,
+    val lensCorrections: Int = 0,
 ) {
     val turnsSideways: Boolean get() = quarterTurns % 2 == 1
 
     fun native(): FloatArray = floatArrayOf(
         exposure, temperature, tint, contrast, highlights, shadows, angle,
         crop.left, crop.top, crop.right, crop.bottom, rawProfile.code, blacks, saturation,
-        sharpening, lumaNoiseReduction, quarterTurns.toFloat(),
+        sharpening, lumaNoiseReduction, quarterTurns.toFloat(), lensCorrections.toFloat(),
     )
 
     companion object {
-        const val NATIVE_LENGTH = 17
+        const val NATIVE_LENGTH = 18
 
         fun fromNative(v: FloatArray): Edit = Edit(
             v[0], v[1], v[2], v[3], v[4], v[5], v[6], Crop(v[7], v[8], v[9], v[10]),
@@ -62,6 +63,7 @@ internal data class Edit(
             blacks = v[12], saturation = v[13],
             sharpening = v[14], lumaNoiseReduction = v[15],
             quarterTurns = v[16].toInt(),
+            lensCorrections = v[17].toInt(),
         )
     }
 }

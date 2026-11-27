@@ -9,6 +9,11 @@ struct Parameters {
     draft_crop: vec4f,
     finish: vec4f, // blacks, saturation, clipping warning
     detail: vec4f, // sharpening, luma noise reduction, clockwise quarter-turns
+    lens_scales: vec4f, // correction flags, distortion scale, TCA scale, vignette scale
+    lens_distortion: vec4f,
+    lens_red: vec4f, // red TCA coefficients, automatic border crop
+    lens_blue: vec4f,
+    lens_vignette: vec4f,
 }
 
 @group(0) @binding(0) var<uniform> settings: Parameters;
@@ -60,6 +65,41 @@ fn working_color(rgb: vec3f, raw: bool) -> vec3f {
     return select(SRGB_TO_WORKING * rgb, rgb, raw);
 }
 
+fn sample_source(uv: vec2f) -> vec4f {
+    let flags = u32(settings.lens_scales.x);
+    if flags == 0u {
+        return textureSampleLevel(photo, photo_sampler, uv, 0.0);
+    }
+
+    // Lensfun positions use pixel centers at integer coordinates, as in tf_warp.
+    let center = settings.image * 0.5;
+    var offset = uv * settings.image - 0.5 - center;
+    if (flags & 1u) != 0u {
+        offset /= settings.lens_red.w;
+        offset *= lens_distortion_factor(length(offset) * settings.lens_scales.y, settings.lens_distortion);
+    }
+    let point = center + offset;
+    let base = (point + 0.5) / settings.image;
+    var pixel = textureSampleLevel(photo, photo_sampler, base, 0.0);
+    if (flags & 2u) != 0u {
+        let radius = length(offset) * settings.lens_scales.z;
+        let red = (center + offset * lens_tca_factor(radius, settings.lens_red.xyz) + 0.5) / settings.image;
+        let blue = (center + offset * lens_tca_factor(radius, settings.lens_blue.xyz) + 0.5) / settings.image;
+        pixel.r = textureSampleLevel(photo, photo_sampler, red, 0.0).r;
+        pixel.b = textureSampleLevel(photo, photo_sampler, blue, 0.0).b;
+    } else if any(point < vec2f(0.0)) || any(point >= settings.image - 1.0) {
+        return vec4f(0.0, 0.0, 0.0, 1.0);
+    }
+    if (flags & 4u) != 0u {
+        let r = length(offset) * settings.lens_scales.w;
+        let falloff = lens_vignette_falloff(r * r, settings.lens_vignette.xyz);
+        if falloff > 1e-6 {
+            pixel = vec4f(pixel.rgb / falloff, pixel.a);
+        }
+    }
+    return pixel;
+}
+
 fn adjust_detail(working: vec3f, uv: vec2f, raw: bool) -> vec3f {
     let sharpening = settings.detail.x;
     let noise = settings.detail.y;
@@ -84,7 +124,8 @@ fn adjust_detail(working: vec3f, uv: vec2f, raw: bool) -> vec3f {
                 continue;
             }
             let offset = vec2f(f32(x), f32(y)) / settings.image;
-            let neighbor = textureSampleLevel(photo, photo_sampler, uv + offset, 0.0);
+            let neighbor_uv = clamp(uv + offset, vec2f(0.5) / settings.image, 1.0 - vec2f(0.5) / settings.image);
+            let neighbor = sample_source(neighbor_uv);
             if neighbor.a <= 0.0 {
                 continue;
             }
@@ -140,7 +181,7 @@ fn edited_pixel(uv: vec2f) -> vec4f {
     if any(source_uv < vec2f(0.0)) || any(source_uv > vec2f(1.0)) {
         return vec4f(0.0);
     }
-    let source = textureSampleLevel(photo, photo_sampler, source_uv, 0.0);
+    let source = sample_source(source_uv);
     if settings.flags.x == 5.0 {
         return source;
     }

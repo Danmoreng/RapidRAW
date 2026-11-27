@@ -18,6 +18,7 @@ use rayon::prelude::*;
 use crate::decode::as_shot_metadata::AsShot;
 use crate::decode::baseline_exposure::BaselineOptions;
 use crate::decode::raw_processing::{develop_raw_image, read_as_shot};
+use crate::lens::{LensInspection, canon_level_focal};
 use crate::renderer::SourceColor;
 
 thread_local! {
@@ -56,6 +57,7 @@ pub(crate) struct RawFrame {
     pub height: u32,
     pub rgba: Vec<[f16; 4]>,
     pub color: SourceColor,
+    lens: LensInspection,
 }
 
 pub(crate) type DecodeRequest = Arc<AtomicUsize>;
@@ -63,7 +65,7 @@ pub(crate) type DecodeRequest = Arc<AtomicUsize>;
 pub(crate) fn develop_file(
     path: &Path,
     cancel: Option<(DecodeRequest, usize)>,
-) -> Result<(image::Rgb32FImage, SourceColor)> {
+) -> Result<(image::Rgb32FImage, SourceColor, LensInspection)> {
     let bytes = fs::read(path).context("Could not read RAW source.")?;
     let image = develop_raw_image(&bytes, false, 2.5, "auto".into(), 0.5, 0.35, true, cancel)
         .context("RapidRAW could not develop the RAW sensor data.")?;
@@ -75,23 +77,24 @@ pub(crate) fn develop_file(
         baseline_exposure: Some(0.7),
         compensate_highlight_preservation: true,
     });
-    let canon_r6m3 = matches!(
-        catch_unwind(AssertUnwindSafe(|| -> rawler::Result<bool> {
-            let source = RawSource::new_from_slice(&bytes);
-            let metadata = rawler::get_decoder(&source)?.raw_metadata(&source, &Default::default())?;
-            Ok(metadata.make == "Canon" && metadata.model == "EOS R6 Mark III")
-        })),
-        Ok(Ok(true))
-    );
+    let (canon_r6m3, lens) = catch_unwind(AssertUnwindSafe(|| -> rawler::Result<_> {
+        let source = RawSource::new_from_slice(&bytes);
+        let decoder = rawler::get_decoder(&source)?;
+        let metadata = decoder.raw_metadata(&source, &Default::default())?;
+        let canon_r6m3 = metadata.make == "Canon" && metadata.model == "EOS R6 Mark III";
+        let measured = canon_r6m3.then(|| canon_level_focal(decoder.as_ref())).flatten();
+        Ok((canon_r6m3, LensInspection::from_metadata(&metadata, measured)))
+    })).ok().and_then(Result::ok).unwrap_or_default();
     Ok((
         image.into_rgb32f(),
-        SourceColor { white_balance: as_shot.white_balance, baseline, canon_r6m3 },
+        SourceColor { white_balance: as_shot.white_balance, baseline, canon_r6m3, lens: lens.profile },
+        lens,
     ))
 }
 
 pub(crate) fn read_sensor(path: &Path, cancel: Option<(DecodeRequest, usize)>) -> Result<RawFrame> {
     let start = Instant::now();
-    let (buffer, color) = develop_file(path, cancel.clone())?;
+    let (buffer, color, lens) = develop_file(path, cancel.clone())?;
     let cancelled = || {
         cancel
             .as_ref()
@@ -127,6 +130,7 @@ pub(crate) fn read_sensor(path: &Path, cancel: Option<(DecodeRequest, usize)>) -
         height,
         rgba,
         color,
+        lens,
     })
 }
 
@@ -172,6 +176,19 @@ unsafe extern "C" fn raw_height(frame: *const RawFrame) -> c_int {
 #[unsafe(no_mangle)]
 unsafe extern "C" fn raw_has_canon_profiles(frame: *const RawFrame) -> c_int {
     i32::from(unsafe { &*frame }.color.canon_r6m3)
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn raw_lens_name(frame: *const RawFrame) -> *const c_char {
+    unsafe { &*frame }.lens.name.as_ptr()
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn raw_lens_info(frame: *const RawFrame, values: *mut [f32; 3]) -> c_int {
+    let lens = &unsafe { &*frame }.lens;
+    let (lo, hi) = lens.range.unwrap_or_default();
+    unsafe { *values = [lens.focal.unwrap_or_default(), lo, hi] };
+    i32::from(lens.available())
 }
 
 #[unsafe(no_mangle)]

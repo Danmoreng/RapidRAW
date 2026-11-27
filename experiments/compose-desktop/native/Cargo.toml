@@ -12,12 +12,15 @@ crate-type = ["cdylib"]
 [dependencies]
 anyhow = "=1.0.104"
 bytemuck = { version = "=1.25.2", features = ["derive"] }
+fuzzy-matcher = "=0.3.7"
 glam = "=0.33.5"
 half = { version = "=2.7.1", features = ["bytemuck"] }
 image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png"] }
+include_dir = "=0.7.4"
 log = "=0.4.34"
 moxcms = "=0.8.1"
 pollster = "=1.0.1"
+quick-xml = { version = "=0.41.0", features = ["serialize"] }
 raw-window-handle = "=0.6.2"
 rawler = { git = "https://github.com/CyberTimon/RapidRAW-DngLab.git", rev = "b1d102af3e5543c9582e99718c7ae57d564ec176" }
 rayon = "=1.12.0"

@@ -1,6 +1,8 @@
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
+use crate::lens;
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) enum CanonProfile {
     #[serde(rename = "canon_r6m3_standard_v1")]
@@ -28,6 +30,12 @@ pub(crate) struct Edit {
     pub sharpening: f32,
     pub luma_noise_reduction: f32,
     pub quarter_turns: u8,
+    #[serde(skip_serializing_if = "lens_corrections_off")]
+    pub lens_corrections: u8,
+}
+
+fn lens_corrections_off(mask: &u8) -> bool {
+    *mask == 0
 }
 
 impl Default for Edit {
@@ -48,12 +56,13 @@ impl Default for Edit {
             sharpening: 0.0,
             luma_noise_reduction: 0.0,
             quarter_turns: 0,
+            lens_corrections: 0,
         }
     }
 }
 
 impl Edit {
-    pub const LENGTH: usize = 17;
+    pub const LENGTH: usize = 18;
 
     pub fn profile_code(self) -> f32 {
         match self.raw_profile {
@@ -83,6 +92,7 @@ impl Edit {
             self.sharpening,
             self.luma_noise_reduction,
             f32::from(self.quarter_turns),
+            f32::from(self.lens_corrections),
         ]
     }
 
@@ -105,6 +115,7 @@ impl Edit {
             sharpening,
             luma_noise_reduction,
             quarter_turns,
+            lens_corrections,
         ] = values;
         ensure!(
             values.iter().all(|v| v.is_finite()),
@@ -119,6 +130,10 @@ impl Edit {
         ensure!(
             matches!(quarter_turns, 0.0 | 1.0 | 2.0 | 3.0),
             "Invalid orientation."
+        );
+        ensure!(
+            (0.0..=f32::from(lens::ALL)).contains(&lens_corrections) && lens_corrections.fract() == 0.0,
+            "Invalid lens correction selection."
         );
         ensure!(
             (0.0..=1.0).contains(&left)
@@ -145,6 +160,7 @@ impl Edit {
             sharpening: sharpening.clamp(0.0, 100.0),
             luma_noise_reduction: luma_noise_reduction.clamp(0.0, 100.0),
             quarter_turns: quarter_turns as u8,
+            lens_corrections: lens_corrections as u8,
         })
     }
 }

@@ -11,9 +11,9 @@ interface PreviewLibrary : Library {
     fun preview_create(window: NativeLong, clipWindow: NativeLong): Pointer?
     fun preview_upload(preview: Pointer, width: Int, height: Int, rgba: ByteArray, length: Int): Int
     fun preview_upload_raw(preview: Pointer, raw: Pointer): Int
-    fun preview_draw(preview: Pointer, width: Int, height: Int, surfaceWidth: Int, surfaceHeight: Int,
-        edit: FloatArray, view: FloatArray, mode: Int, flags: Int): Int
-    fun preview_start_histogram(preview: Pointer, edit: FloatArray, mode: Int): Int
+    fun preview_draw_v2(preview: Pointer, width: Int, height: Int, surfaceWidth: Int, surfaceHeight: Int,
+        edit: FloatArray, editLength: Long, view: FloatArray, mode: Int, flags: Int): Int
+    fun preview_start_histogram_v2(preview: Pointer, edit: FloatArray, editLength: Long, mode: Int): Int
     fun preview_poll_histogram(preview: Pointer, counts: IntArray): Int
     fun preview_destroy(preview: Pointer)
     fun image_error(): String?
@@ -24,10 +24,12 @@ interface PreviewLibrary : Library {
     fun raw_width(frame: Pointer): Int
     fun raw_height(frame: Pointer): Int
     fun raw_has_canon_profiles(frame: Pointer): Int
+    fun raw_lens_name(frame: Pointer): String
+    fun raw_lens_info(frame: Pointer, values: FloatArray): Int
     fun raw_release(frame: Pointer)
-    fun sidecar_load(path: String, edit: FloatArray, rating: IntArray): Int
-    fun sidecar_save(path: String, edit: FloatArray, rating: Int): Int
-    fun export_photo(path: String, output: String, edit: FloatArray, format: Int): Int
+    fun sidecar_load_v2(path: String, edit: FloatArray, editLength: Long, rating: IntArray): Int
+    fun sidecar_save_v2(path: String, edit: FloatArray, editLength: Long, rating: Int): Int
+    fun export_photo_v2(path: String, output: String, edit: FloatArray, editLength: Long, format: Int): Int
 }
 
 internal val nativeImages: PreviewLibrary by lazy {
@@ -58,6 +60,14 @@ internal class DevelopedRaw(private val frame: Pointer) : PreviewImage {
     override val width: Int = nativeImages.raw_width(frame)
     override val height: Int = nativeImages.raw_height(frame)
     val hasCanonProfiles: Boolean = nativeImages.raw_has_canon_profiles(frame) != 0
+    val lens: LensInfo = run {
+        val values = FloatArray(3)
+        val available = nativeImages.raw_lens_info(frame, values)
+        LensInfo(
+            nativeImages.raw_lens_name(frame), values[0].takeIf { it > 0f },
+            (values[1]..values[2]).takeIf { it.start > 0f }, available,
+        )
+    }
     override val sourceWidth: Int get() = width
     override val sourceHeight: Int get() = height
     override val mode = 3
@@ -82,13 +92,26 @@ internal class DevelopedRaw(private val frame: Pointer) : PreviewImage {
     }
 }
 
+internal data class LensInfo(
+    val name: String,
+    val focal: Float?,
+    val range: ClosedFloatingPointRange<Float>?,
+    val available: Int,
+)
+
+internal enum class LensCorrection(val bit: Int, val label: String) {
+    Distortion(1, "Distortion"),
+    ChromaticAberration(2, "Chromatic aberration"),
+    Vignetting(4, "Vignetting"),
+}
+
 internal fun loadRecipe(path: Path): Recipe {
     val edit = FloatArray(Edit.NATIVE_LENGTH)
     val rating = IntArray(1)
-    checkNative(nativeImages.sidecar_load(path.toString(), edit, rating), "Could not read sidecar.")
+    checkNative(nativeImages.sidecar_load_v2(path.toString(), edit, Edit.NATIVE_LENGTH.toLong(), rating), "Could not read sidecar.")
     return Recipe(Edit.fromNative(edit), rating[0])
 }
 
 internal fun saveRecipe(path: Path, recipe: Recipe) {
-    checkNative(nativeImages.sidecar_save(path.toString(), recipe.edit.native(), recipe.rating), "Could not save sidecar.")
+    checkNative(nativeImages.sidecar_save_v2(path.toString(), recipe.edit.native(), Edit.NATIVE_LENGTH.toLong(), recipe.rating), "Could not save sidecar.")
 }

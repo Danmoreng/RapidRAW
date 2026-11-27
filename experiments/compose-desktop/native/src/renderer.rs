@@ -1,6 +1,8 @@
 use anyhow::{Result, ensure};
 
 use crate::decode::white_balance::{WhiteBalance, adaptation_log_gains, rgb_to_lms};
+use crate::lens::LensWarp;
+use crate::lens_profile::LensProfile;
 use crate::recipe::Edit;
 use crate::render::color_space::{
     OutputTransform, compression_uniform, wgsl_mat3, with_shader_prelude,
@@ -11,6 +13,7 @@ pub(crate) struct SourceColor {
     pub white_balance: WhiteBalance,
     pub baseline: f32,
     pub canon_r6m3: bool,
+    pub lens: Option<LensProfile>,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -27,7 +30,7 @@ pub(crate) fn photo_shader(device: &wgpu::Device) -> wgpu::ShaderModule {
     let rgb_lms = rgb_to_lms();
     let gamut = compression_uniform(&OutputTransform::srgb(true).compression);
     let source = with_shader_prelude(&format!(
-        "{}{}\nconst WB_RGB_TO_LMS = {};\nconst WB_LMS_TO_RGB = {};\nconst OUTPUT_GAMUT = vec4f({:?}, {:?}, {:?}, {:?});\n{}{}{}{}",
+        "{}{}\nconst WB_RGB_TO_LMS = {};\nconst WB_LMS_TO_RGB = {};\nconst OUTPUT_GAMUT = vec4f({:?}, {:?}, {:?}, {:?});\n{}{}{}{}{}",
         crate::render::agx::agx().shader_constants(),
         crate::render::hdr::shader_constants(),
         wgsl_mat3(rgb_lms),
@@ -39,6 +42,7 @@ pub(crate) fn photo_shader(device: &wgpu::Device) -> wgpu::ShaderModule {
         include_str!("../../../../src-tauri/src/shaders/raw_display.wgsl"),
         include_str!("../../../../src-tauri/src/shaders/detail.wgsl"),
         include_str!("canon_profiles.wgsl"),
+        include_str!("../../../../src-tauri/src/shaders/lens_warp.wgsl"),
         include_str!("preview.wgsl"),
     ));
     device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -88,7 +92,11 @@ pub(crate) struct Picture {
     pub view: wgpu::TextureView,
     bindings: wgpu::BindGroup,
     pub color: Option<SourceColor>,
+    lens: Option<LensWarp>,
 }
+
+const BASE_WORDS: usize = 36;
+const PARAMETER_WORDS: usize = BASE_WORDS + LensWarp::LENGTH;
 
 impl Renderer {
     pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat, fragment: &str) -> Self {
@@ -96,7 +104,7 @@ impl Renderer {
             pipeline: pipeline(device, format, fragment),
             parameters: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("Photo development parameters"),
-                size: 144,
+                size: (PARAMETER_WORDS * size_of::<f32>()) as u64,
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }),
@@ -150,6 +158,7 @@ impl Renderer {
             view,
             bindings,
             color,
+            lens: color.and_then(|color| color.lens).map(|profile| LensWarp::new(profile, width, height)),
         })
     }
 
@@ -200,6 +209,7 @@ impl Renderer {
             white_balance: WhiteBalance::reference(),
             baseline: 0.0,
             canon_r6m3: false,
+            lens: None,
         });
         let target = source
             .white_balance
@@ -213,7 +223,7 @@ impl Renderer {
         } else {
             edit.profile_code()
         };
-        let values = [
+        let base = [
             viewport[0] as f32,
             viewport[1] as f32,
             picture.extent.width as f32,
@@ -251,6 +261,11 @@ impl Renderer {
             f32::from(edit.quarter_turns),
             0.0,
         ];
+        let mut values = [0.0; PARAMETER_WORDS];
+        values[..BASE_WORDS].copy_from_slice(&base);
+        if let Some(lens) = &picture.lens {
+            values[BASE_WORDS..].copy_from_slice(&lens.for_edit(edit.lens_corrections));
+        }
         queue.write_buffer(&self.parameters, 0, bytemuck::cast_slice(&values));
     }
 

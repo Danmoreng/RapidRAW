@@ -369,7 +369,7 @@ internal class NativeViewport(
                         for (sample in histogramRequests) {
                             if (sample.image !== uploaded) continue
                             val counts = IntArray(PhotoHistogram.WORDS)
-                            checkNative(nativeImages.preview_start_histogram(preview, sample.edit.native(), sample.image.mode),
+                            checkNative(nativeImages.preview_start_histogram_v2(preview, sample.edit.native(), Edit.NATIVE_LENGTH.toLong(), sample.image.mode),
                                 "Could not start the histogram.")
                             var status = nativeImages.preview_poll_histogram(preview, counts)
                             while (status == 0) {
@@ -416,8 +416,8 @@ internal class NativeViewport(
                         geometry?.textureScale ?: 0f, transform.panX, transform.panY,
                         area?.left ?: 0f, area?.top ?: 0f, area?.right ?: 0f, area?.bottom ?: 0f,
                     )
-                    checkNative(nativeImages.preview_draw(
-                        preview, frame.width, frame.height, frame.surfaceWidth, frame.surfaceHeight, view.displayedEdit.native(), position,
+                    checkNative(nativeImages.preview_draw_v2(
+                        preview, frame.width, frame.height, frame.surfaceWidth, frame.surfaceHeight, view.displayedEdit.native(), Edit.NATIVE_LENGTH.toLong(), position,
                         image?.mode ?: if (view.pattern) 1 else 0,
                         (if (view.guides) 1 else 0) + (if (view.clipping) 2 else 0),
                     ), "Could not draw the Vulkan viewport.")

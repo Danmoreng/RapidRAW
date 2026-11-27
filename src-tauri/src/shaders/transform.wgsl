@@ -66,7 +66,7 @@ fn sample_channel(p: vec2<f32>, size: vec2<u32>, channel: u32) -> f32 {
 fn tca_point(c: vec2<f32>, p: vec2<f32>, k: vec3<f32>) -> vec2<f32> {
     let d = p - c;
     let r = length(d) * params.tca_scale;
-    return c + d * (k.x + r * (k.y + r * k.z));
+    return c + d * lens_tca_factor(r, k);
 }
 
 @compute @workgroup_size(8, 8, 1)
@@ -90,7 +90,7 @@ fn tf_warp(@builtin(global_invocation_id) id: vec3<u32>) {
             let d = p - c;
             let r = length(d) * params.lens_scale;
             let k = params.lens_k;
-            p = c + d * (1.0 + r * (k.x + r * (k.y + r * (k.z + r * k.w))));
+            p = c + d * lens_distortion_factor(r, k);
         }
         if ((flags & WARP_TCA) != 0u) {
             rgb = vec3<f32>(
@@ -105,7 +105,7 @@ fn tf_warp(@builtin(global_invocation_id) id: vec3<u32>) {
             let r = length(p - c) * params.vignette_scale;
             let r2 = r * r;
             let k = params.vignette_k;
-            let falloff = 1.0 + r2 * (k.x + r2 * (k.y + r2 * k.z));
+            let falloff = lens_vignette_falloff(r2, k);
             if (falloff > 1e-6) {
                 rgb *= 1.0 + (1.0 / falloff - 1.0) * params.vignette_amount;
             }

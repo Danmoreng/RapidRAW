@@ -11,6 +11,12 @@ use wgpu::CurrentSurfaceTexture;
 mod decode;
 mod export;
 mod histogram;
+mod lens;
+#[allow(dead_code)]
+#[path = "../../../../src-tauri/src/adjustments/lens_profile.rs"]
+mod lens_profile;
+#[path = "../../../../src-tauri/src/render/lens_warp.rs"]
+mod lens_warp;
 mod monitor;
 mod raw;
 mod recipe;
@@ -296,13 +302,14 @@ unsafe extern "C" fn preview_upload_raw(preview: *mut Preview, raw: *const RawFr
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn preview_draw(
+unsafe extern "C" fn preview_draw_v2(
     preview: *mut Preview,
     width: c_int,
     height: c_int,
     surface_width: c_int,
     surface_height: c_int,
     settings: *const [f32; Edit::LENGTH],
+    edit_length: usize,
     view: *const [f32; 7],
     mode: c_int,
     view_flags: c_int,
@@ -314,7 +321,7 @@ unsafe extern "C" fn preview_draw(
                 && height > 0
                 && surface_width >= width
                 && surface_height >= height
-                && !settings.is_null()
+                && !settings.is_null() && edit_length == Edit::LENGTH
                 && !view.is_null()
                 && (0..=5).contains(&mode),
             "Invalid viewport parameters."
@@ -346,14 +353,15 @@ unsafe extern "C" fn preview_draw(
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn preview_start_histogram(
+unsafe extern "C" fn preview_start_histogram_v2(
     preview: *mut Preview,
     settings: *const [f32; Edit::LENGTH],
+    edit_length: usize,
     mode: c_int,
 ) -> c_int {
     ffi_result(1, || {
         ensure!(
-            !preview.is_null() && !settings.is_null() && (2..=5).contains(&mode),
+            !preview.is_null() && !settings.is_null() && edit_length == Edit::LENGTH && (2..=5).contains(&mode),
             "Invalid histogram request."
         );
         let preview = unsafe { &mut *preview };

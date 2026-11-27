@@ -29,7 +29,7 @@ fn load_source(path: &Path) -> Result<ExportSource> {
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("cr3"))
     {
-        let (decoded, color) = develop_file(path, None)?;
+        let (decoded, color, _) = develop_file(path, None)?;
         let (width, height) = decoded.dimensions();
         let rgba = decoded
             .as_raw()
@@ -262,15 +262,16 @@ fn encode_pixels<T: Send>(
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn export_photo(
+unsafe extern "C" fn export_photo_v2(
     source: *const c_char,
     destination: *const c_char,
     edit: *const [f32; Edit::LENGTH],
+    edit_length: usize,
     format: c_int,
 ) -> c_int {
     ffi_result(1, || {
         ensure!(
-            !edit.is_null() && (0..=1).contains(&format),
+            !edit.is_null() && edit_length == Edit::LENGTH && (0..=1).contains(&format),
             "Invalid export parameters."
         );
         let source = Path::new(unsafe { ffi_string(source)? });

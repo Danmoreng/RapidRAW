@@ -127,6 +127,10 @@ enum Compare {
     Camera,
     BeforeSplit,
     CameraSplit,
+    BeforeTopBottom,
+    BeforeSideBySide,
+    CameraTopBottom,
+    CameraSideBySide,
 }
 
 impl Compare {
@@ -137,8 +141,24 @@ impl Compare {
             2 => Ok(Self::Camera),
             3 => Ok(Self::BeforeSplit),
             4 => Ok(Self::CameraSplit),
+            5 => Ok(Self::BeforeTopBottom),
+            6 => Ok(Self::BeforeSideBySide),
+            7 => Ok(Self::CameraTopBottom),
+            8 => Ok(Self::CameraSideBySide),
             _ => Err(anyhow!("Invalid comparison view.")),
         }
+    }
+
+    fn camera(self) -> bool {
+        matches!(self, Self::Camera | Self::CameraSplit | Self::CameraTopBottom | Self::CameraSideBySide)
+    }
+
+    fn horizontal(self) -> bool {
+        matches!(self, Self::BeforeTopBottom | Self::CameraTopBottom)
+    }
+
+    fn side_by_side(self) -> bool {
+        matches!(self, Self::BeforeSideBySide | Self::CameraSideBySide)
     }
 }
 
@@ -309,6 +329,7 @@ impl Preview {
             quarter_turns: edit.quarter_turns,
             agx: !camera && edit.agx,
             raw_profile: if camera { None } else { edit.raw_profile },
+            lens_corrections: if camera { 0 } else { edit.lens_corrections },
             ..Edit::default()
         }
     }
@@ -319,7 +340,7 @@ impl Preview {
         compare: Compare,
         mode: u32,
     ) -> Result<(&Picture, &wgpu::BindGroup, Edit, u32)> {
-        if matches!(compare, Compare::Camera | Compare::CameraSplit) {
+        if compare.camera() {
             let camera = self
                 .camera
                 .as_ref()
@@ -440,17 +461,30 @@ impl Preview {
         } else {
             let (reference, bindings, reference_edit, reference_mode) =
                 self.reference_picture(edit, compare, mode)?;
-            let split = if matches!(compare, Compare::BeforeSplit | Compare::CameraSplit) {
-                viewing.split.filter(|x| *x > 0 && *x < width)
+            let mut ref_viewing = viewing;
+            ref_viewing.geometry = Some([self.picture.extent.width, self.picture.extent.height]);
+            let mut pane_extent = extents;
+            let mut reference_rect = [0, 0, width, height];
+            let edit_rect = if compare.side_by_side() && width >= 4 {
+                let pane_width = (width - 2) / 2;
+                viewing.origin_x = pane_width + 2;
+                pane_extent[0] = pane_width;
+                reference_rect[2] = pane_width;
+                Some([viewing.origin_x, 0, pane_width, height])
+            } else if let Some(split) = viewing.split {
+                if viewing.split_horizontal {
+                    reference_rect[3] = split;
+                    Some([0, split, width, height - split])
+                } else {
+                    reference_rect[2] = split;
+                    Some([split, 0, width - split, height])
+                }
             } else {
                 None
             };
-            viewing.split = split;
-            let mut ref_viewing = viewing;
-            ref_viewing.geometry = Some([self.picture.extent.width, self.picture.extent.height]);
             self.reference.update(
                 &self.queue,
-                extents,
+                pane_extent,
                 reference,
                 reference_edit,
                 ref_viewing,
@@ -468,17 +502,17 @@ impl Preview {
                 &view,
                 bindings,
                 Some(clear),
-                Some([0, 0, split.unwrap_or(width), height]),
+                Some(reference_rect),
             );
-            if let Some(split) = split {
+            if let Some(rect) = edit_rect {
                 self.renderer
-                    .update(&self.queue, extents, &self.picture, edit, viewing, mode);
+                    .update(&self.queue, pane_extent, &self.picture, edit, viewing, mode);
                 self.renderer.render_layer(
                     &mut commands,
                     &view,
                     self.picture.bindings(),
                     None,
-                    Some([split, 0, width - split, height]),
+                    Some(rect),
                 );
             }
         }
@@ -504,6 +538,10 @@ impl Preview {
                     (Compare::CameraSplit, _) => "camera_raw_split",
                     (Compare::Before, _) => "before_preview",
                     (Compare::BeforeSplit, _) => "before_after_split",
+                    (Compare::BeforeTopBottom, _) => "before_after_top_bottom",
+                    (Compare::BeforeSideBySide, _) => "before_after_side_by_side",
+                    (Compare::CameraTopBottom, _) => "camera_raw_top_bottom",
+                    (Compare::CameraSideBySide, _) => "camera_raw_side_by_side",
                     (_, 3) => "developed_preview",
                     (_, 4) => "jpeg_companion",
                     _ => "preview",
@@ -677,6 +715,10 @@ unsafe extern "C" fn preview_draw_v4(
             "Viewport values must be finite."
         );
         let [zoom, x, y, left, top, right, bottom, split, x1, y1, x2, y2] = values;
+        let compare = Compare::from_code(compare)?;
+        let horizontal = compare.horizontal();
+        let wipe = horizontal || matches!(compare, Compare::BeforeSplit | Compare::CameraSplit);
+        let limit = if horizontal { height } else { width };
         let viewing = Viewing {
             zoom,
             pan: [x, y],
@@ -684,7 +726,8 @@ unsafe extern "C" fn preview_draw_v4(
             horizon: [x1, y1, x2, y2],
             guides: view_flags & 1 != 0,
             clipping: view_flags & 2 != 0,
-            split: (split > 0.0 && split < width as f32).then_some(split as u32),
+            split: (wipe && split >= 1.0 && split < limit as f32).then_some(split as u32),
+            split_horizontal: horizontal,
             ..Default::default()
         };
         unsafe { &mut *preview }.draw(
@@ -693,7 +736,7 @@ unsafe extern "C" fn preview_draw_v4(
             edit,
             viewing,
             mode as u32,
-            Compare::from_code(compare)?,
+            compare,
             None,
         )?;
         Ok(0)

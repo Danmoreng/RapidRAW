@@ -135,6 +135,8 @@ private fun openEditor(initialFolder: Path?, layout: WorkspaceLayout, pattern: B
     }
     bind("ctrl Z", action = state::undo)
     bind("ctrl Y", action = state::redo)
+    bind("released B", { !dialogs.active && !state.libraryVisible && state.cullPhotos == null && state.canCompare },
+        state::toggleBeforeAfter)
     bind("F", { !state.libraryVisible && !dialogs.active }, toggleFullscreen)
     val docksVisible = { !state.libraryVisible && state.cullPhotos == null && !dialogs.active }
     bind("released F6", docksVisible) { workspace.toggleDock(DockPanel.Filmstrip) }
@@ -280,6 +282,7 @@ internal class EditorState(
         private set
     var comparison by mutableStateOf(Comparison.Off)
         private set
+    private var lastBeforeComparison = Comparison.Before
     private var splitPosition = 0.5f
     val camera: Boolean get() = comparison == Comparison.Camera && cameraPixels != null
     val cameraLoading: Boolean get() = comparison.camera && cameraPixels == null
@@ -1135,8 +1138,13 @@ internal class EditorState(
         refreshViewport()
     }
 
+    fun toggleBeforeAfter() {
+        selectComparison(if (comparison != Comparison.Off && !comparison.camera) Comparison.Off else lastBeforeComparison)
+    }
+
     fun selectComparison(view: Comparison) {
         if (!canCompare || (view.camera && !hasCameraComparison) || comparison == view) return
+        if (view != Comparison.Off && !view.camera) lastBeforeComparison = view
         comparison = view
         pickingWhiteBalance = false
         refreshViewport()

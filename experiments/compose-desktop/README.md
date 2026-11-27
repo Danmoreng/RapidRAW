@@ -24,9 +24,11 @@ The RGB histogram samples the current edit in sRGB and stays visible above the s
 
 Use **White balance picker** on a developed RAW and click an area that should look neutral. This updates Temperature and Tint together. In **Curves**, RGB adjusts all three channels, and R, G and B adjust individual channels. Click the graph to add a point, drag to move it, or select an interior point and use **Remove point**. The **Color mixer** adjusts hue, saturation and luminance for each of eight overlapping color ranges. These adjustments are shared by the preview, histogram and export.
 
-Scroll over the photo to zoom at the pointer. Drag a zoomed photo to pan. The zoom control beside **Show grid** offers **Fit**, **25%**, **50%** and **100%**.
+Scroll over the photo to zoom at the pointer. Click a photo in **Fit** to zoom to **100%** at the clicked area, and click again to fit. Drag a zoomed photo to pan. The zoom menu offers **Fit**, **25%**, **50%**, **100%** and a custom percentage from 5 to 200.
 
-Open **Compare** above the photo to switch between the edited image and **Before** or the matching **Camera JPEG**. **Before** keeps the RAW profile and the crop geometry. The split modes put the chosen reference to the left and the edited image to the right. Drag the vertical divider to change how much each side occupies. Zoom and pan stay in place across modes. Press Escape or choose **After** to return to the edited view.
+Open **Compare** above the photo to switch between the edited image and **Before** or the matching **Camera JPEG**. Both references can fill the frame, use a draggable left/right or top/bottom divider, or appear next to the edited photo with linked zoom and pan. **Before** keeps the RAW profile, crop geometry and lens corrections. Press **B** to toggle the last Before mode, or **Escape** to return to the edited view.
+
+The row under the photo gives direct access to star ratings, Pick, Reject and the **Edits** menu for transfers, presets and virtual copies. Click an active flag again to clear it.
 
 Open **Crop** to see the full photo with a thirds grid over the crop frame. Drag a corner or edge to resize it, or drag inside the frame to move it. Reopen **Crop** to extend an existing crop. The first dropdown locks the frame to Original, a preset such as 4:5, or a custom width-to-height ratio. Turn on **Horizon** and drag along a horizon or a vertical edge to level the photo. Both **90°** buttons and the **Straighten** slider edit the same draft. **Apply** or **Enter** adds the geometry to the edit history. **Cancel** or **Esc** discards the draft.
 

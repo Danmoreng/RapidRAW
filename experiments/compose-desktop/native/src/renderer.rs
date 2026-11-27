@@ -29,6 +29,7 @@ pub(crate) struct Viewing {
     pub horizon: [f32; 4],
     pub geometry: Option<[u32; 2]>,
     pub split: Option<u32>,
+    pub split_horizontal: bool,
     pub origin_x: u32,
 }
 
@@ -308,7 +309,7 @@ impl Renderer {
             u8::from(has_curves) as f32,
             viewing.split.map_or(-1.0, |x| x as f32),
             viewing.origin_x as f32,
-            0.0,
+            u8::from(viewing.split_horizontal) as f32,
             0.0,
             viewing.horizon[0],
             viewing.horizon[1],

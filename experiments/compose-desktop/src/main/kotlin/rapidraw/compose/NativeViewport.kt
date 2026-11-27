@@ -36,10 +36,23 @@ import kotlinx.coroutines.runBlocking
 // Zoom is physical display pixels per source pixel. Zero means fit to the viewport.
 internal data class PreviewTransform(val zoom: Float = 0f, val panX: Float = 0f, val panY: Float = 0f)
 
-internal enum class Comparison(val code: Int, val label: String, val camera: Boolean = false, val split: Boolean = false) {
-    Off(0, "After"), Before(1, "Before"), Camera(2, "Camera JPEG", camera = true),
-    BeforeSplit(3, "Before | After", split = true),
-    CameraSplit(4, "Camera JPEG | RAW", camera = true, split = true),
+internal enum class CompareAxis { X, Y }
+
+internal enum class Comparison(
+    val code: Int, val label: String, val camera: Boolean = false,
+    val axis: CompareAxis? = null, val sideBySide: Boolean = false,
+) {
+    Off(0, "After"),
+    Before(1, "Before"),
+    BeforeSplit(3, "Before / After · Left and right", axis = CompareAxis.X),
+    BeforeTopBottom(5, "Before / After · Top and bottom", axis = CompareAxis.Y),
+    BeforeSideBySide(6, "Before / After · Side by side", sideBySide = true),
+    Camera(2, "Camera JPEG", camera = true),
+    CameraSplit(4, "Camera JPEG / RAW · Left and right", camera = true, axis = CompareAxis.X),
+    CameraTopBottom(7, "Camera JPEG / RAW · Top and bottom", camera = true, axis = CompareAxis.Y),
+    CameraSideBySide(8, "Camera JPEG / RAW · Side by side", camera = true, sideBySide = true);
+
+    val split: Boolean get() = axis != null
 }
 
 internal data class CullPreview(val image: DevelopedRaw, val edit: Edit)
@@ -62,6 +75,7 @@ internal data class ViewportState(
     val secondary: CullPreview? = null,
 ) {
     val displayedEdit: Edit get() = if (cropping) edit.copy(crop = Crop()) else edit
+    val hasPair: Boolean get() = secondary != null || comparison.sideBySide
 }
 
 internal class NativeViewport(
@@ -78,7 +92,9 @@ internal class NativeViewport(
         val width: Int, val height: Int, val surfaceWidth: Int, val surfaceHeight: Int,
         val state: ViewportState, val queuedAt: Long,
     )
-    private data class Point(val x: Float, val y: Float)
+    private data class Point(val x: Float, val y: Float) {
+        fun along(axis: CompareAxis): Float = if (axis == CompareAxis.X) x else y
+    }
     private data class ImagePlacement(val extent: Point, val textureScale: Float, val sourceScale: Float) {
         fun bounded(view: PreviewTransform, available: Point): PreviewTransform {
             val limitX = ((1f - available.x / extent.x) / 2f).coerceAtLeast(0f)
@@ -112,6 +128,7 @@ internal class NativeViewport(
     private var state = ViewportState()
     private var cropDrag: CropDrag? = null
     private var horizonStart: Point? = null
+    private var clickStart: Point? = null
     private var lastPan: Point? = null
     private var panRightPane = false
     private var draggingSplit = false
@@ -158,10 +175,15 @@ internal class NativeViewport(
                 } else if (state.comparison.split && overSplit(event)) {
                     draggingSplit = true
                     syncCursor()
-                } else if (state.transform.zoom > 0f) {
+                } else {
                     val point = physicalPoint(event)
-                    lastPan = point
-                    panRightPane = isRightPane(state, viewportSize(), point)
+                    if (displayedPoint(event)?.let { it.x in 0f..1f && it.y in 0f..1f } == true) {
+                        clickStart = point
+                    }
+                    if (state.transform.zoom > 0f) {
+                        lastPan = point
+                        panRightPane = isRightPane(state, viewportSize(), point)
+                    }
                 }
             }
 
@@ -172,9 +194,10 @@ internal class NativeViewport(
                 }
                 if (draggingSplit) {
                     val viewport = viewportSize()
+                    val axis = state.comparison.axis ?: return
                     val frame = placement(state, viewport) ?: return
-                    val bounds = splitBounds(state, frame, viewport) ?: return
-                    onSplitChange(((physicalPoint(event).x - bounds.start) / (bounds.endInclusive - bounds.start))
+                    val bounds = splitBounds(state, frame, viewport, axis) ?: return
+                    onSplitChange(((physicalPoint(event).along(axis) - bounds.start) / (bounds.endInclusive - bounds.start))
                         .coerceIn(0.02f, 0.98f))
                     return
                 }
@@ -203,11 +226,15 @@ internal class NativeViewport(
                     onCrop(updated.unrotated(state.edit.quarterTurns))
                     return
                 }
+                val point = physicalPoint(event)
+                clickStart?.let { start ->
+                    if (withinClickDistance(event, start, point)) return
+                    clickStart = null
+                }
                 val previous = lastPan ?: return
                 val available = viewportSize()
                 val pane = pane(state, available, panRightPane)
                 val placement = placement(pane.view, pane.available) ?: return
-                val point = physicalPoint(event)
                 lastPan = point
                 val transform = bounded(state, available, state.transform)
                 onViewChange(bounded(state, available, transform.copy(
@@ -224,6 +251,14 @@ internal class NativeViewport(
                 cropDrag = null
                 lastPan = null
                 draggingSplit = false
+                val point = physicalPoint(event)
+                val tap = event.button == MouseEvent.BUTTON1 &&
+                    clickStart?.let { withinClickDistance(event, it, point) } == true
+                clickStart = null
+                if (tap) {
+                    if (state.transform.zoom == 0f) zoomAt(point, 1f)
+                    else onViewChange(PreviewTransform())
+                }
                 mouseMoved(event)
             }
 
@@ -245,17 +280,10 @@ internal class NativeViewport(
                 val fit = placement(pane.view.copy(transform = PreviewTransform()), pane.available) ?: return
                 val zoom = (current.sourceScale * exp(-event.preciseWheelRotation * 0.14).toFloat())
                     .coerceIn(min(0.05f, fit.sourceScale), max(2f, fit.sourceScale))
-                if (zoom == current.sourceScale) return
-                val next = placement(pane.view.copy(transform = PreviewTransform(zoom)), pane.available) ?: return
-                val old = bounded(state, available, state.transform)
-                val x = point.x - pane.x - pane.available.x / 2f
-                val y = point.y - pane.available.y / 2f
-                onViewChange(bounded(state, available, PreviewTransform(
-                    zoom,
-                    old.panX + x / next.extent.x - x / current.extent.x,
-                    old.panY + y / next.extent.y - y / current.extent.y,
-                )))
-                event.consume()
+                if (zoom != current.sourceScale) {
+                    zoomAt(point, zoom)
+                    event.consume()
+                }
             }
         }
         addMouseListener(pointer)
@@ -306,21 +334,25 @@ internal class NativeViewport(
     private fun leftPaneWidth(available: Point): Float = ((available.x.toInt() - 2) / 2).toFloat()
 
     private fun isRightPane(view: ViewportState, available: Point, point: Point): Boolean =
-        view.secondary != null && point.x > leftPaneWidth(available) + 1f
+        view.hasPair && point.x >= leftPaneWidth(available) + 2f
 
     private fun pane(view: ViewportState, available: Point, right: Boolean): PhotoPane {
-        val second = view.secondary ?: return PhotoPane(view, available, 0f)
+        if (!view.hasPair) return PhotoPane(view, available, 0f)
         val leftWidth = leftPaneWidth(available)
         if (!right) return PhotoPane(view, Point(leftWidth, available.y), 0f)
         val x = leftWidth + 2f
-        return PhotoPane(view.copy(image = second.image, edit = second.edit), Point(available.x - x, available.y), x)
+        val second = view.secondary
+        val rightView = if (second == null) view else view.copy(image = second.image, edit = second.edit)
+        val rightWidth = if (view.comparison.sideBySide) leftWidth else available.x - x
+        return PhotoPane(rightView, Point(rightWidth, available.y), x)
     }
 
     private fun bounded(view: ViewportState, available: Point, transform: PreviewTransform): PreviewTransform {
-        val left = pane(view, available, right = false)
+        val updated = view.copy(transform = transform)
+        val left = pane(updated, available, right = false)
         val first = placement(left.view, left.available)?.bounded(transform, left.available) ?: transform
-        if (view.secondary == null) return first
-        val right = pane(view, available, right = true)
+        if (!view.hasPair) return first
+        val right = pane(updated, available, right = true)
         return placement(right.view, right.available)?.bounded(first, right.available) ?: first
     }
 
@@ -332,6 +364,26 @@ internal class NativeViewport(
     private fun physicalPoint(event: MouseEvent): Point {
         val scale = event.component.graphicsConfiguration.defaultTransform
         return Point((event.x * scale.scaleX).toFloat(), (event.y * scale.scaleY).toFloat())
+    }
+
+    private fun withinClickDistance(event: MouseEvent, start: Point, end: Point): Boolean {
+        val scale = event.component.graphicsConfiguration.defaultTransform
+        return abs(end.x - start.x) <= 4 * scale.scaleX && abs(end.y - start.y) <= 4 * scale.scaleY
+    }
+
+    private fun zoomAt(point: Point, zoom: Float) {
+        val available = viewportSize()
+        val pane = pane(state, available, isRightPane(state, available, point))
+        val current = placement(pane.view, pane.available) ?: return
+        val next = placement(pane.view.copy(transform = PreviewTransform(zoom)), pane.available) ?: return
+        val old = bounded(state, available, state.transform)
+        val x = point.x - pane.x - pane.available.x / 2f
+        val y = point.y - pane.available.y / 2f
+        onViewChange(bounded(state, available, PreviewTransform(
+            zoom,
+            old.panX + x / next.extent.x - x / current.extent.x,
+            old.panY + y / next.extent.y - y / current.extent.y,
+        )))
     }
 
     fun place(bounds: Rect) {
@@ -373,35 +425,43 @@ internal class NativeViewport(
 
     private fun displayedPoint(event: MouseEvent): Point? {
         val available = viewportSize()
-        val geometry = placement(state, available) ?: return null
-        val (width, height) = geometry.extent
-        val view = geometry.bounded(state.transform, available)
         val point = physicalPoint(event)
+        val pane = pane(state, available, isRightPane(state, available, point))
+        val x = point.x - pane.x
+        if (x < 0f || x >= pane.available.x) return null
+        val geometry = placement(pane.view, pane.available) ?: return null
+        val (width, height) = geometry.extent
+        val view = bounded(state, available, state.transform)
         return Point(
-            (point.x - (available.x - width) / 2f) / width - view.panX,
-            (point.y - (available.y - height) / 2f) / height - view.panY,
+            (x - (pane.available.x - width) / 2f) / width - view.panX,
+            (point.y - (pane.available.y - height) / 2f) / height - view.panY,
         )
     }
 
-    private fun splitBounds(view: ViewportState, geometry: ImagePlacement, available: Point): ClosedFloatingPointRange<Float>? {
+    private fun splitBounds(
+        view: ViewportState, geometry: ImagePlacement, available: Point, axis: CompareAxis,
+    ): ClosedFloatingPointRange<Float>? {
         val pan = geometry.bounded(view.transform, available)
-        val width = geometry.extent.x
-        val start = (available.x - width) / 2f + pan.panX * width
-        val left = start.coerceAtLeast(0f)
-        val right = (start + width).coerceAtMost(available.x)
-        return (left..right).takeIf { right - left >= 2f }
+        val extent = geometry.extent.along(axis)
+        val limit = available.along(axis)
+        val offset = if (axis == CompareAxis.X) pan.panX else pan.panY
+        val origin = (limit - extent) / 2f + offset * extent
+        val start = origin.coerceAtLeast(0f)
+        val end = (origin + extent).coerceAtMost(limit)
+        return (start..end).takeIf { end - start >= 2f }
     }
 
     private fun overSplit(event: MouseEvent): Boolean {
-        if (!state.comparison.split) return false
+        val axis = state.comparison.axis ?: return false
         val point = displayedPoint(event) ?: return false
-        if (point.y !in 0f..1f) return false
+        if (point.x !in 0f..1f || point.y !in 0f..1f) return false
         val available = viewportSize()
         val geometry = placement(state, available) ?: return false
-        val bounds = splitBounds(state, geometry, available) ?: return false
-        val x = bounds.start + state.splitPosition * (bounds.endInclusive - bounds.start)
-        val scale = event.component.graphicsConfiguration.defaultTransform.scaleX.toFloat()
-        return abs(physicalPoint(event).x - x) <= 12f * scale
+        val bounds = splitBounds(state, geometry, available, axis) ?: return false
+        val split = bounds.start + state.splitPosition * (bounds.endInclusive - bounds.start)
+        val transform = event.component.graphicsConfiguration.defaultTransform
+        val scale = if (axis == CompareAxis.X) transform.scaleX else transform.scaleY
+        return abs(physicalPoint(event).along(axis) - split) <= 12f * scale
     }
 
     private fun cropHandle(event: MouseEvent, point: Point, crop: Crop): CropHandle? {
@@ -423,7 +483,7 @@ internal class NativeViewport(
             state.drawingHorizon -> Cursor.CROSSHAIR_CURSOR
             state.cropping -> handle?.cursor ?: Cursor.DEFAULT_CURSOR
             state.pickingWhiteBalance -> Cursor.CROSSHAIR_CURSOR
-            draggingSplit || nearSplit -> Cursor.E_RESIZE_CURSOR
+            draggingSplit || nearSplit -> if (state.comparison.axis == CompareAxis.Y) Cursor.N_RESIZE_CURSOR else Cursor.E_RESIZE_CURSOR
             state.transform.zoom > 0f -> Cursor.MOVE_CURSOR
             else -> Cursor.DEFAULT_CURSOR
         })
@@ -437,7 +497,9 @@ internal class NativeViewport(
             horizonStart = null
         }
         if (viewport.transform.zoom == 0f || viewport.image !== state.image) lastPan = null
-        if (!viewport.comparison.split || viewport.image !== state.image) draggingSplit = false
+        if (viewport.image !== state.image || viewport.comparison != state.comparison || viewport.cropping ||
+            viewport.pickingWhiteBalance) clickStart = null
+        if (viewport.comparison != state.comparison || viewport.image !== state.image) draggingSplit = false
         state = viewport
         syncCursor()
         publish()
@@ -613,9 +675,12 @@ internal class NativeViewport(
                         continue
                     }
                     val area = view.edit.crop.oriented(view.edit.quarterTurns).takeIf { view.cropping }
-                    val geometry = placement(view, available)
-                    val transform = geometry?.bounded(view.transform, available) ?: view.transform
-                    val bounds = if (view.comparison.split && geometry != null) splitBounds(view, geometry, available) else null
+                    val left = pane(view, available, right = false)
+                    val geometry = placement(left.view, left.available)
+                    val transform = bounded(view, available, view.transform)
+                    val bounds = view.comparison.axis?.let { axis ->
+                        geometry?.let { splitBounds(view, it, available, axis) }
+                    }
                     val split = bounds?.let { it.start + view.splitPosition * (it.endInclusive - it.start) } ?: -1f
                     val horizon = view.horizon
                     val position = floatArrayOf(

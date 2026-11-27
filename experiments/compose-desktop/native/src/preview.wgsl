@@ -9,7 +9,7 @@ struct Parameters {
     draft_crop: vec4f,
     finish: vec4f, // blacks, saturation, clipping warning, mixer active
     detail: vec4f, // sharpening, luma noise reduction, clockwise quarter-turns, curves active
-    compare: vec4f, // split position (negative when hidden), pane x offset in physical viewport pixels
+    compare: vec4f, // split position, pane x offset, horizontal divider flag
     horizon: vec4f, // start and end in normalized oriented image coordinates
     tone_extra: vec4f, // whites, brightness, vibrance
     presence: vec4f, // clarity, structure, dehaze
@@ -361,13 +361,15 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4f {
     }
     let displayed = display_color(color);
     if settings.compare.x >= 0.0 {
-        let x = abs(position.x - settings.compare.x);
-        let mid_y = (max(origin.y, 0.0) + min(origin.y + extent.y, settings.viewport.y)) * 0.5;
-        let y = abs(position.y - mid_y);
-        if x <= 0.6 || (x <= 7.0 && y <= 1.0) {
+        let horizontal = settings.compare.z > 0.0;
+        let at = select(position, position.yx, horizontal);
+        let mid = (max(origin, vec2f(0.0)) + min(origin + extent, settings.viewport)) * 0.5;
+        let edge = abs(at.x - settings.compare.x);
+        let grip = abs(at.y - select(mid.y, mid.x, horizontal));
+        if edge <= 0.6 || (edge <= 7.0 && grip <= 1.0) {
             return vec4f(0.92, 0.92, 0.92, 1.0);
         }
-        if x <= 1.8 || (x <= 8.0 && y <= 2.5) {
+        if edge <= 1.8 || (edge <= 8.0 && grip <= 2.5) {
             return vec4f(0.025, 0.025, 0.025, 1.0);
         }
     }

@@ -536,6 +536,43 @@ private fun PreviewPanel(
             Modifier.weight(1f).fillMaxWidth().padding(horizontal = 3.dp).background(matte)
                 .onGloballyPositioned { viewport.place(it.boundsInRoot()) },
         )
+        if (photo != null && crop == null) PhotoActions(state, photo, viewport.component)
+    }
+}
+
+@Composable
+private fun PhotoActions(state: EditorState, photo: Photo, viewport: Container) {
+    FlowRow(
+        Modifier.fillMaxWidth().padding(horizontal = 3.dp, vertical = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        val rating = state.ratingOf(photo)
+        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            for (number in 1..5) {
+                Action(
+                    if (number <= rating) "★" else "☆",
+                    { state.rate(if (rating == number) 0 else number) },
+                    enabled = state.session != null,
+                    selected = number <= rating,
+                    description = "Rate $number stars",
+                    horizontalPadding = 4.dp,
+                )
+            }
+        }
+        val flag = state.flagOf(photo)
+        for (choice in listOf(PhotoFlag.Pick, PhotoFlag.Reject)) {
+            val active = flag == choice
+            val label = if (choice == PhotoFlag.Pick) "Pick" else "Reject"
+            Action(
+                label,
+                { state.flagPhotos(listOf(photo.id), if (active) PhotoFlag.None else choice) },
+                enabled = state.canApplyEdits,
+                selected = active,
+                description = if (active) "Clear ${label.lowercase(Locale.ROOT)} flag" else label,
+            )
+        }
+        EditMenu(state, viewport)
     }
 }
 
@@ -607,7 +644,8 @@ private fun CustomCropAspectDialog(initial: CropAspect, close: () -> Unit, selec
 private fun ComparisonMenu(state: EditorState, photoViewport: Container) {
     var expanded by remember(state.selected?.id) { mutableStateOf(false) }
     Box {
-        Action("Compare ▾", { expanded = !expanded }, selected = state.comparison != Comparison.Off)
+        Action("Compare ▾", { expanded = !expanded }, selected = state.comparison != Comparison.Off,
+            description = "Comparison modes. Press B to toggle Before and After.")
         EditorDropdown(expanded, { expanded = false }, photoViewport, Modifier) {
             for (option in Comparison.entries) {
                 if (option.camera && !state.hasCameraComparison) continue
@@ -622,18 +660,55 @@ private fun ComparisonMenu(state: EditorState, photoViewport: Container) {
 
 @Composable
 private fun ZoomMenu(zoom: Float, photoViewport: Container, setZoom: (Float) -> Unit) {
-    val label = if (zoom == 0f) "Fit" else "${(zoom * 100).roundToInt()}%"
+    val percent = String.format(Locale.ROOT, "%.1f", zoom * 100f).removeSuffix(".0")
+    val label = if (zoom == 0f) "Fit" else "$percent%"
     var expanded by remember { mutableStateOf(false) }
+    var custom by remember { mutableStateOf(false) }
     Box {
         Action("$label ▾", { expanded = true }, selected = expanded, description = "Zoom presets, current $label")
-        EditorDropdown(expanded, { expanded = false }, photoViewport, Modifier.width(76.dp)) {
+        EditorDropdown(expanded, { expanded = false }, photoViewport, Modifier.width(98.dp)) {
             for ((name, scale) in listOf("Fit" to 0f, "25%" to 0.25f, "50%" to 0.5f, "100%" to 1f)) {
                 EditorDropdownItem(name, selected = zoom == scale) {
                     setZoom(scale)
                     expanded = false
                 }
             }
+            EditorDropdownItem("Custom…", selected = false) {
+                expanded = false
+                custom = true
+            }
         }
+    }
+    if (custom) {
+        var input by remember { mutableStateOf(percent.takeIf { zoom > 0f }.orEmpty()) }
+        val value = input.trim().removeSuffix("%").trim().replace(',', '.').toFloatOrNull()
+            ?.takeIf { it in 5f..200f }
+        val focus = remember { FocusRequester() }
+        val accept = {
+            value?.let {
+                setZoom(it / 100f)
+                custom = false
+            }
+            Unit
+        }
+        AlertDialog(
+            onDismissRequest = { custom = false },
+            title = { PanelTitle("Custom zoom") },
+            text = {
+                OutlinedTextField(input, { input = it }, Modifier.fillMaxWidth().focusRequester(focus)
+                    .onPreviewKeyEvent {
+                        if (it.type == KeyEventType.KeyDown && it.key == Key.Enter && value != null) {
+                            accept()
+                            true
+                        } else false
+                    },
+                    label = { Text("Zoom (%)") }, supportingText = { Text("5–200%") }, singleLine = true)
+                LaunchedEffect(Unit) { focus.requestFocus() }
+            },
+            confirmButton = { Action("Set zoom", accept, enabled = value != null, primary = true) },
+            dismissButton = { Action("Cancel", { custom = false }) },
+            containerColor = MaterialTheme.colorScheme.surface,
+        )
     }
 }
 
@@ -753,20 +828,6 @@ private fun AdjustmentPanel(
                             if (capture.settings.isNotEmpty()) Detail(capture.settings)
                             capture.captured?.let { FileDetail("Captured", it.toString().replace('T', ' ')) }
                         }
-                        val rating = state.session?.current?.rating
-                        if (rating != null) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                                for (number in 1..5) {
-                                    Action(
-                                        if (number <= rating) "★" else "☆",
-                                        { state.rate(if (rating == number) 0 else number) },
-                                        selected = number <= rating,
-                                        description = "Rate $number stars",
-                                        horizontalPadding = 4.dp,
-                                    )
-                                }
-                            }
-                        }
                     }
                 }
             }
@@ -782,7 +843,6 @@ private fun AdjustmentPanel(
         }
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            EditMenu(state, viewport.component)
             Action("Save", state::save, enabled = state.canSave)
             Action("Export…", showExport, enabled = state.canExport)
         }

@@ -1290,12 +1290,16 @@ internal fun EditorDropdown(
 @Composable
 internal fun EditorDropdownItem(
     label: String, selected: Boolean, enabled: Boolean = true,
-    leading: (@Composable () -> Unit)? = null, onClick: () -> Unit,
+    leading: (@Composable () -> Unit)? = null, onHighlight: ((Boolean) -> Unit)? = null, onClick: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val interactions = remember { MutableInteractionSource() }
     val hovered by interactions.collectIsHoveredAsState()
     val focused by interactions.collectIsFocusedAsState()
+    if (onHighlight != null) {
+        val update by rememberUpdatedState(onHighlight)
+        LaunchedEffect(hovered, focused, enabled) { update(enabled && (hovered || focused)) }
+    }
     Box(
         Modifier.fillMaxWidth().height(30.dp).clip(RoundedCornerShape(4.dp))
             .background(if (enabled && (hovered || focused)) colors.primary.copy(alpha = 0.12f) else Color.Transparent)

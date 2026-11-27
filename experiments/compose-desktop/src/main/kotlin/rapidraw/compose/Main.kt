@@ -350,6 +350,7 @@ internal class EditorState(
         private set
     var copiedEdits by mutableStateOf<EditSelection?>(null)
         private set
+    private var presetPreview: Pair<PhotoId, EditSelection>? = null
     private var patternExposure by mutableFloatStateOf(0f)
 
     val canAdjust: Boolean get() = gpuError == null && (pixels != null || pattern) && !camera
@@ -364,6 +365,8 @@ internal class EditorState(
     val canCopyEdits: Boolean get() = session != null && canAdjust && !cropping
     val canApplyEdits: Boolean get() = (selected != null || marked.isNotEmpty()) &&
         !applyingEdits && !changingCopies && !cropping && cullPhotos == null
+    val canPreviewPreset: Boolean get() = canApplyEdits && canCopyEdits && !libraryVisible &&
+        !healingBrush && !pickingWhiteBalance
     val canCreateCopy: Boolean get() = selected != null && !changingCopies && !applyingEdits && !cropping && cullPhotos == null
     val canRemoveCopy: Boolean get() = canCreateCopy && (selected?.id?.copy ?: 0) > 0 &&
         !saving && !applyingEdits && exportProgress == null
@@ -395,6 +398,7 @@ internal class EditorState(
 
     private fun invalidateImage(): Long {
         val generation = ++imageGeneration
+        presetPreview = null
         exitHealing()
         raw.update(generation)
         previewJob?.cancel()
@@ -1149,6 +1153,42 @@ internal class EditorState(
         notice = "Edits copied."
     }
 
+    fun previewPreset(photo: PhotoId, selection: EditSelection?) {
+        val next = if (selection == null) {
+            if (presetPreview?.first != photo) return
+            null
+        } else {
+            if (!canPreviewPreset || selected?.id != photo) return
+            photo to selection
+        }
+        if (presetPreview != next) {
+            presetPreview = next
+            refreshViewport()
+        }
+    }
+
+    fun applyPreset(photo: PhotoId, name: String, selection: EditSelection) {
+        val currentPhoto = selected?.takeIf { it.id == photo } ?: return
+        val active = session ?: return
+        if (!canPreviewPreset) return
+        presetPreview = null
+        applyEditSelection(currentPhoto, active, selection, "Preset · $name")
+        refreshViewport()
+    }
+
+    private fun applyEditSelection(photo: Photo, active: EditSession, selection: EditSelection, label: String): Boolean {
+        val current = active.current
+        val next = selection.applyTo(current.edit, raw = photo.format == PhotoFormat.Raw)
+        if (next == current.edit) return false
+        active.replace(current.copy(edit = next), label)
+        if (photo.id == selected?.id) {
+            session = active
+            if (AdjustmentGroup.Geometry in selection.groups) viewTransform = PreviewTransform()
+            if (comparison == Comparison.Before) comparison = Comparison.Off
+        }
+        return true
+    }
+
     fun applyEdits(selection: EditSelection, toMarked: Boolean) {
         if (!canApplyEdits || selection.groups.isEmpty()) return
         val targets = if (toMarked) folderPhotos.filter { it.id in marked } else listOfNotNull(selected)
@@ -1181,16 +1221,7 @@ internal class EditorState(
                     for ((photo, diskRecipe) in loaded) {
                         // Selection and edits can change while the recipes are read.
                         val active = sessionFor(photo.id, diskRecipe)
-                        val current = active.current
-                        val next = selection.applyTo(current.edit, raw = photo.format == PhotoFormat.Raw)
-                        if (next == current.edit) continue
-                        active.replace(current.copy(edit = next), "Apply settings")
-                        changed++
-                        if (photo.id == selected?.id) {
-                            session = active
-                            if (AdjustmentGroup.Geometry in selection.groups) viewTransform = PreviewTransform()
-                            if (comparison == Comparison.Before) comparison = Comparison.Off
-                        }
+                        if (applyEditSelection(photo, active, selection, "Apply settings")) changed++
                     }
                     if (changed > 0) refreshViewport()
                     notice = when (changed) {
@@ -1589,10 +1620,13 @@ internal class EditorState(
             viewport.update(ViewportState(transform = viewTransform, cull = CullView(imageGeneration, previews, focusedCull)))
             return
         }
-        val recipe = edit
+        val photo = selected
+        val preset = presetPreview?.takeIf { it.first == photo?.id && canPreviewPreset }?.second
+        val recipe = preset?.applyTo(edit, raw = photo?.format == PhotoFormat.Raw) ?: edit
         val draft = cropDraft
         val active = if (draft == null) recipe else draft.applyTo(recipe)
-        val shownComparison = comparison.takeUnless { cameraLoading || draft != null } ?: Comparison.Off
+        val shownComparison = comparison.takeUnless { cameraLoading || draft != null || preset != null } ?: Comparison.Off
+        val fitPreview = draft != null || preset?.groups?.contains(AdjustmentGroup.Geometry) == true
         viewport.update(ViewportState(
             image = pixels,
             photo = selected?.id,
@@ -1603,7 +1637,7 @@ internal class EditorState(
             findingHealingSource = findingHealingSource,
             guides = guides,
             clipping = clipping,
-            transform = if (draft == null) viewTransform else PreviewTransform(),
+            transform = if (fitPreview) PreviewTransform() else viewTransform,
             cropping = draft != null,
             cropRatio = draft?.let {
                 val ratio = imageAspect(it.turns) ?: return@let null

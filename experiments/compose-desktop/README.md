@@ -50,6 +50,8 @@ Open **Compare** above the photo to switch between the edited image and **Before
 
 The row under the photo gives direct access to star ratings, Pick, Reject and the **Edits** menu for transfers, presets and virtual copies. Click an active flag again to clear it.
 
+In the editor, open **Edits → Apply preset…**. Hover a preset or highlight it with the arrow keys to preview it on the photo. Click or press Enter to apply it as one edit. Escape restores the prior view. **Choose adjustment groups…** opens selective and batch application.
+
 Open **Crop** to see the full photo with a thirds grid over the crop frame. Drag a corner or edge to resize it, or drag inside the frame to move it. Reopen **Crop** to extend an existing crop. The first dropdown locks the frame to Original, a preset such as 4:5, or a custom width-to-height ratio. **Auto straighten** proposes a correction of up to 10° from horizontal and vertical lines. It keeps the crop ratio and fits the frame inside the rotated photo. Turn on **Horizon** and drag along an edge to set the angle manually. Both **90°** buttons and the **Straighten** slider edit the same draft. **Apply** or **Enter** adds the geometry to the edit history. **Cancel** or **Esc** discards the draft.
 
 In **Crop → Guided**, draw at least two guides along edges that should be vertical or horizontal. Use up to two guides per direction. **Preview correction** fits the current crop inside the corrected image and resets fine rotation so the guides can establish the axes. You can then fine-tune the angle. Use **Apply** to save it. Reopen **Guided** to replace a guide, **Remove last**, or **Clear guides** and preview again. The selected crop aspect is preserved.

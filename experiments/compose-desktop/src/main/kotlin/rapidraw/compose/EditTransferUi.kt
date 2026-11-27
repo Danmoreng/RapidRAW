@@ -17,6 +17,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -39,11 +40,15 @@ private enum class EditDialog(val label: String) {
 @Composable
 internal fun EditMenu(state: EditorState, photoViewport: Container) {
     var open by remember { mutableStateOf(false) }
+    val currentPhoto = state.selected?.id
+    var browsePresets by remember(currentPhoto) { mutableStateOf(false) }
     var dialog by remember { mutableStateOf<EditDialog?>(null) }
     var removeCopy by remember { mutableStateOf<PhotoId?>(null) }
     val enabled = state.canCopyEdits || state.canApplyEdits || state.canSaveAll || state.canCreateCopy
     Box {
-        Action("Edits ▾", { open = !open }, enabled = enabled, description = "Edit transfer and presets")
+        Action("Edits ▾", {
+            if (browsePresets) browsePresets = false else open = !open
+        }, enabled = enabled, description = "Edit transfer and presets")
         EditorDropdown(open, { open = false }, photoViewport, Modifier) {
             for (item in EditDialog.entries) {
                 val canOpen = when (item) {
@@ -53,7 +58,11 @@ internal fun EditMenu(state: EditorState, photoViewport: Container) {
                 }
                 EditorDropdownItem("${item.label}…", selected = false, enabled = canOpen) {
                     open = false
-                    dialog = item
+                    if (item == EditDialog.ApplyPreset && state.canPreviewPreset) {
+                        browsePresets = true
+                    } else {
+                        dialog = item
+                    }
                 }
             }
             EditorDropdownItem("Save all edits", selected = false, enabled = state.canSaveAll) {
@@ -70,6 +79,12 @@ internal fun EditMenu(state: EditorState, photoViewport: Container) {
                     open = false
                     removeCopy = current
                 }
+            }
+        }
+        if (browsePresets && currentPhoto != null && state.canPreviewPreset) {
+            PresetBrowser(state, currentPhoto, photoViewport, { browsePresets = false }) {
+                browsePresets = false
+                dialog = EditDialog.ApplyPreset
             }
         }
     }
@@ -89,6 +104,64 @@ internal fun EditMenu(state: EditorState, photoViewport: Container) {
                 })
             },
         )
+    }
+}
+
+@Composable
+private fun PresetBrowser(
+    state: EditorState,
+    photo: PhotoId,
+    photoViewport: Container,
+    dismiss: () -> Unit,
+    chooseGroups: () -> Unit,
+) {
+    var presets by remember { mutableStateOf<List<Pair<String, Result<EditSelection>>>?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var highlighted by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(Unit) {
+        runCatching {
+            withContext(Dispatchers.IO) {
+                Presets.names().map { name -> name to runCatching { Presets.load(name) } }
+            }
+        }.onSuccess { presets = it }
+            .onFailure { error = it.message ?: "Could not list presets." }
+    }
+    DisposableEffect(state, photo) {
+        onDispose { state.previewPreset(photo, null) }
+    }
+    EditorDropdown(true, dismiss, photoViewport, Modifier) {
+        val entries = presets
+        val status = error ?: when {
+            entries == null -> "Loading presets…"
+            entries.isEmpty() -> "No saved presets."
+            else -> null
+        }
+        if (status != null) EditorDropdownItem(status, selected = false, enabled = false) {}
+        for ((name, loaded) in entries.orEmpty()) {
+            val selection = loaded.getOrNull()
+            EditorDropdownItem(name, selected = false, onHighlight = { active ->
+                if (active && selection != null) {
+                    highlighted = name
+                    state.previewPreset(photo, selection)
+                } else if (highlighted == name) {
+                    highlighted = null
+                    state.previewPreset(photo, null)
+                }
+            }) {
+                loaded.onSuccess {
+                    state.applyPreset(photo, name, it)
+                    dismiss()
+                }.onFailure { state.showNotice(it.message ?: "Could not load preset $name.") }
+            }
+        }
+        if (!entries.isNullOrEmpty()) {
+            EditorDropdownItem("Choose adjustment groups…", selected = false, onHighlight = { active ->
+                if (active) {
+                    highlighted = null
+                    state.previewPreset(photo, null)
+                }
+            }, onClick = chooseGroups)
+        }
     }
 }
 

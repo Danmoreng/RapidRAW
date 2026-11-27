@@ -115,7 +115,8 @@ private fun openEditor(initialFolder: Path?, layout: WorkspaceLayout, pattern: B
         })
     }
     bind("ctrl O", action = chooseFolder)
-    bind("ctrl S", action = state::save)
+    bind("ctrl S") { if (state.libraryVisible) state.saveAll() else state.save() }
+    bind("ctrl G", { !state.cropping }) { state.showLibrary(!state.libraryVisible) }
     bind("ctrl Z", action = state::undo)
     bind("ctrl Y", action = state::redo)
     bind("ESCAPE", { state.cropping || state.pickingWhiteBalance || state.comparison != Comparison.Off }) {
@@ -202,6 +203,11 @@ internal class EditorState(
     val folderPhotoCount get() = folderPhotos.size
     var minimumRating by mutableStateOf(0)
         private set
+    var flagFilter by mutableStateOf(FlagFilter.All)
+        private set
+    var libraryVisible by mutableStateOf(false)
+        private set
+    private var selectionAnchor: Path? = null
     var photos by mutableStateOf(emptyList<Photo>())
         private set
     var selectedIndex by mutableStateOf(-1)
@@ -310,6 +316,7 @@ internal class EditorState(
         folderPhotos = emptyList()
         photos = emptyList()
         marked = emptySet()
+        selectionAnchor = null
         selectedIndex = -1
         pattern = false
         message = "Reading folder…"
@@ -319,7 +326,8 @@ internal class EditorState(
             val result = runCatching {
                 scanPhotos(directory).map { photo ->
                     ensureActive()
-                    photo.copy(storedRating = runCatching { loadRecipe(photo.path).rating }.getOrDefault(0))
+                    val recipe = runCatching { loadRecipe(photo.path) }.getOrNull()
+                    photo.copy(storedRating = recipe?.rating ?: 0, storedFlag = recipe?.flag ?: PhotoFlag.None)
                 }
             }
             ensureActive()
@@ -336,6 +344,78 @@ internal class EditorState(
 
     fun ratingOf(photo: Photo): Int = sessions[photo.path]?.current?.rating ?: photo.storedRating
 
+    fun flagOf(photo: Photo): PhotoFlag = sessions[photo.path]?.current?.flag ?: photo.storedFlag
+
+    fun filterByFlag(filter: FlagFilter) {
+        if (flagFilter == filter) return
+        flagFilter = filter
+        if (folderPhotos.isNotEmpty()) updateFilteredPhotos()
+    }
+
+    fun showLibrary(show: Boolean) {
+        if (show == libraryVisible || cropping) return
+        libraryVisible = show
+        viewport.component.isVisible = !show
+        if (!show && pixels == null && previewJob?.isActive != true) selected?.let(::loadSelection)
+        focusPhoto()
+    }
+
+    fun selectInGrid(index: Int, extend: Boolean = false, toggle: Boolean = false) {
+        val photo = photos.getOrNull(index) ?: return
+        val previous = selected?.path
+        val anchor = photos.indexOfFirst { it.path == (selectionAnchor ?: previous) }
+        marked = when {
+            extend && anchor >= 0 -> {
+                val range = (minOf(anchor, index)..maxOf(anchor, index)).mapTo(linkedSetOf()) { photos[it].path }
+                if (toggle) marked + range else range
+            }
+            toggle -> {
+                val current = if (marked.isEmpty() && previous != null) setOf(previous) else marked
+                if (photo.path in current) current - photo.path else current + photo.path
+            }
+            else -> emptySet()
+        }
+        if (!extend || anchor < 0) selectionAnchor = photo.path
+        select(index)
+    }
+
+    fun selectAllInGrid() {
+        marked = photos.mapTo(linkedSetOf()) { it.path }
+    }
+
+    fun flagSelected(flag: PhotoFlag) {
+        if (!canApplyEdits) return
+        val paths = if (marked.isEmpty()) listOfNotNull(selected?.path) else marked.toList()
+        val missing = paths.filterNot(sessions::containsKey)
+        val generation = folderGeneration
+        applyingEdits = true
+        io.launch {
+            val recipes = missing.associateWith { path ->
+                ensureActive()
+                runCatching { loadRecipe(path) }
+            }
+            EventQueue.invokeLater {
+                if (closed) return@invokeLater
+                applyingEdits = false
+                if (generation != folderGeneration) return@invokeLater
+                var unreadable = 0
+                for (path in paths) {
+                    val active = sessions[path] ?: recipes[path]?.getOrNull()?.let {
+                        EditSession(it).also { created -> sessions[path] = created }
+                    }
+                    if (active == null) {
+                        unreadable++
+                        continue
+                    }
+                    active.replace(active.current.copy(flag = flag))
+                    if (path == selected?.path) session = active
+                }
+                if (flagFilter != FlagFilter.All) updateFilteredPhotos()
+                notice = if (unreadable > 0) "Could not read edits for $unreadable photos." else null
+            }
+        }
+    }
+
     fun filterByRating(rating: Int) {
         if (minimumRating == rating) return
         minimumRating = rating
@@ -345,7 +425,7 @@ internal class EditorState(
     private fun updateFilteredPhotos(preferredPhoto: String? = null) {
         val selectedPath = selected?.path
         val priorIndex = selectedIndex
-        photos = folderPhotos.filter { ratingOf(it) >= minimumRating }
+        photos = folderPhotos.filter { ratingOf(it) >= minimumRating && flagFilter.accepts(flagOf(it)) }
         selectedIndex = photos.indexOfFirst { it.path == selectedPath }
         if (selectedIndex >= 0) return
         if (photos.isNotEmpty()) {
@@ -353,7 +433,7 @@ internal class EditorState(
             select(if (remembered >= 0) remembered else priorIndex.coerceIn(0, photos.lastIndex))
         } else {
             invalidateImage()
-            message = "No photos match the rating filter."
+            message = "No photos match the filters."
             clearImage()
         }
     }
@@ -365,14 +445,26 @@ internal class EditorState(
     }
 
     fun step(delta: Int) {
-        if (canStep(delta)) select(selectedIndex + delta)
+        if (!canStep(delta)) return
+        if (libraryVisible) selectInGrid(selectedIndex + delta) else select(selectedIndex + delta)
     }
 
     fun select(index: Int) {
         val photo = photos.getOrNull(index) ?: return
         if (index == selectedIndex) return
-        val generation = invalidateImage()
         selectedIndex = index
+        if (libraryVisible) {
+            invalidateImage()
+            clearImage()
+            session = sessions[photo.path]
+            message = null
+        } else {
+            loadSelection(photo)
+        }
+    }
+
+    private fun loadSelection(photo: Photo) {
+        val generation = invalidateImage()
         message = if (photo.format == PhotoFormat.Raw) "Developing RAW…" else "Loading preview…"
         clearImage()
         session = sessions[photo.path]
@@ -479,18 +571,25 @@ internal class EditorState(
 
     fun undo() {
         if (cropping) return
-        val rating = session?.current?.rating
+        val before = session?.current
         session?.undo()
-        if (rating != session?.current?.rating && minimumRating > 0) updateFilteredPhotos()
+        updateAfterRecipeChange(before)
         refreshViewport()
     }
 
     fun redo() {
         if (cropping) return
-        val rating = session?.current?.rating
+        val before = session?.current
         session?.redo()
-        if (rating != session?.current?.rating && minimumRating > 0) updateFilteredPhotos()
+        updateAfterRecipeChange(before)
         refreshViewport()
+    }
+
+    private fun updateAfterRecipeChange(before: Recipe?) {
+        val after = session?.current
+        if ((minimumRating > 0 && before?.rating != after?.rating) ||
+            (flagFilter != FlagFilter.All && before?.flag != after?.flag)
+        ) updateFilteredPhotos()
     }
 
     fun rate(stars: Int) {

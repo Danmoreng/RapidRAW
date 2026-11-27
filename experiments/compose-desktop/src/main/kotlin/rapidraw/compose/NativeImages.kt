@@ -29,8 +29,9 @@ interface PreviewLibrary : Library {
     fun raw_lens_info(frame: Pointer, values: FloatArray): Int
     fun raw_pick_white_balance(frame: Pointer, u: Float, v: Float, edit: FloatArray, editLength: Long, values: FloatArray): Int
     fun raw_release(frame: Pointer)
-    fun sidecar_load_v2(path: String, edit: FloatArray, editLength: Long, rating: IntArray): Int
-    fun sidecar_save_v2(path: String, edit: FloatArray, editLength: Long, rating: Int): Int
+    fun sidecar_load_v3(path: String, edit: FloatArray, editLength: Long, metadata: IntArray): Int
+    fun sidecar_save_v3(path: String, edit: FloatArray, editLength: Long, rating: Int, flag: Int): Int
+    fun raw_thumbnail(path: String, pixels: ByteArray, length: Long, dimensions: IntArray): Int
     fun preset_load(path: String, edit: FloatArray, editLength: Long, groups: IntArray): Int
     fun preset_save(path: String, edit: FloatArray, editLength: Long, groups: Int): Int
     fun export_photo_configured(path: String, output: String, edit: FloatArray, editLength: Long,
@@ -123,11 +124,14 @@ internal enum class LensCorrection(val bit: Int, val label: String) {
 
 internal fun loadRecipe(path: Path): Recipe {
     val edit = FloatArray(Edit.NATIVE_LENGTH)
-    val rating = IntArray(1)
-    checkNative(nativeImages.sidecar_load_v2(path.toString(), edit, Edit.NATIVE_LENGTH.toLong(), rating), "Could not read sidecar.")
-    return Recipe(Edit.fromNative(edit), rating[0])
+    val metadata = IntArray(2)
+    checkNative(nativeImages.sidecar_load_v3(path.toString(), edit, Edit.NATIVE_LENGTH.toLong(), metadata), "Could not read sidecar.")
+    return Recipe(Edit.fromNative(edit), metadata[0], PhotoFlag.entries[metadata[1]])
 }
 
 internal fun saveRecipe(path: Path, recipe: Recipe) {
-    checkNative(nativeImages.sidecar_save_v2(path.toString(), recipe.edit.native(), Edit.NATIVE_LENGTH.toLong(), recipe.rating), "Could not save sidecar.")
+    checkNative(
+        nativeImages.sidecar_save_v3(path.toString(), recipe.edit.native(), Edit.NATIVE_LENGTH.toLong(), recipe.rating, recipe.flag.ordinal),
+        "Could not save sidecar.",
+    )
 }

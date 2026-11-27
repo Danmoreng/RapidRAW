@@ -155,6 +155,7 @@ internal fun EditorScreen(
                         state.cropping && key == Key.Escape -> state.cancelCrop()
                         state.pickingWhiteBalance && key == Key.Escape -> state.toggleWhiteBalancePicker()
                         state.cropping && key == Key.Enter -> state.applyCrop()
+                        !showExport && state.libraryVisible && key == Key.A && it.isCtrlPressed -> state.selectAllInGrid()
                         !showExport && state.comparison != Comparison.Off && key == Key.Escape -> state.selectComparison(Comparison.Off)
                         !showExport && key == Key.PageUp && state.canStep(-1) -> state.step(-1)
                         !showExport && key == Key.PageDown && state.canStep(1) -> state.step(1)
@@ -184,16 +185,24 @@ internal fun EditorScreen(
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
                     PanelTitle("RapidRAW")
+                    Action(if (state.libraryVisible) "Editor" else "Library",
+                        { state.showLibrary(!state.libraryVisible) }, enabled = !state.cropping)
                     Spacer(Modifier.weight(1f))
                     Action("↶", state::undo, enabled = !state.cropping && state.session?.canUndo == true, description = "Undo")
                     Action("↷", state::redo, enabled = !state.cropping && state.session?.canRedo == true, description = "Redo")
                     EditMenu(state, viewport.component)
-                    Action("Save", state::save, enabled = state.canSave)
+                    if (state.libraryVisible) {
+                        Action("Save all", state::saveAll, enabled = state.canSaveAll)
+                    } else {
+                        Action("Save", state::save, enabled = state.canSave)
+                    }
                     Action("Export…", { showExport = true }, enabled = state.canExport)
                     Action("Open folder…", chooseFolder, primary = true)
                 }
             }
-            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+            if (state.libraryVisible) {
+                PhotoGrid(state, viewport.component, Modifier.weight(1f).fillMaxWidth())
+            } else BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
                 val maxFilmstripHeight = (maxHeight * 0.45f)
                     .coerceIn(filmstripHeightRange.start.dp, filmstripHeightRange.endInclusive.dp)
                 Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -418,6 +427,7 @@ private fun LibraryPanel(state: EditorState, photoViewport: Container, modifier:
                         photo.name, modifier = Modifier.weight(1f), color = colors.onSurface,
                         style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
+                    FlagBadge(state.flagOf(photo))
                     val rating = state.ratingOf(photo)
                     if (rating > 0) Detail("$rating★", numeric = true)
                     Text(photo.format.label, style = MaterialTheme.typography.labelMedium,
@@ -429,7 +439,7 @@ private fun LibraryPanel(state: EditorState, photoViewport: Container, modifier:
 }
 
 @Composable
-private fun RatingFilter(state: EditorState, photoViewport: Container) {
+internal fun RatingFilter(state: EditorState, photoViewport: Container) {
     var expanded by remember { mutableStateOf(false) }
     Box {
         val minimum = state.minimumRating
@@ -995,8 +1005,11 @@ private fun Filmstrip(state: EditorState, height: Dp) {
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     itemsIndexed(state.photos, key = { _, photo -> photo.path.toString() }) { index, photo ->
-                        Thumbnail(photo, state.ratingOf(photo), index == state.selectedIndex,
-                            Modifier.width(thumbnailWidth).fillMaxHeight(), onSelect = { state.select(index) })
+                        Thumbnail(
+                            photo, state.ratingOf(photo), state.flagOf(photo), index == state.selectedIndex,
+                            Modifier.width(thumbnailWidth).fillMaxHeight(),
+                            onSelect = { state.select(index) },
+                        )
                     }
                 }
                 Box(Modifier.fillMaxWidth().height(15.dp), contentAlignment = Alignment.Center) {
@@ -1049,16 +1062,20 @@ private fun FilmstripStep(state: EditorState, direction: Int, modifier: Modifier
 }
 
 @Composable
-private fun Thumbnail(photo: Photo, rating: Int, selected: Boolean, modifier: Modifier, onSelect: () -> Unit) {
-    val raster = photo.raster
-    val bitmap by produceState<ImageBitmap?>(null, raster) {
-        value = raster?.let {
-            withContext(thumbnailDispatcher) {
-                try {
-                    loadThumbnail(it).toComposeImageBitmap()
-                } catch (_: Exception) {
-                    null
-                }
+internal fun Thumbnail(
+    photo: Photo,
+    rating: Int,
+    flag: PhotoFlag,
+    selected: Boolean,
+    modifier: Modifier,
+    onSelect: () -> Unit,
+) {
+    val bitmap by produceState<ImageBitmap?>(null, photo.path, photo.raster) {
+        value = withContext(thumbnailDispatcher) {
+            try {
+                loadThumbnail(photo).toComposeImageBitmap()
+            } catch (_: Exception) {
+                null
             }
         }
     }
@@ -1090,9 +1107,21 @@ private fun Thumbnail(photo: Photo, rating: Int, selected: Boolean, modifier: Mo
                 color = colors.onSurface, style = MaterialTheme.typography.bodySmall, maxLines = 1,
                 overflow = TextOverflow.MiddleEllipsis,
             )
+            FlagBadge(flag)
             if (rating > 0) Detail("$rating★", numeric = true)
         }
     }
+}
+
+@Composable
+private fun FlagBadge(flag: PhotoFlag) {
+    if (flag == PhotoFlag.None) return
+    val colors = MaterialTheme.colorScheme
+    Text(
+        flag.badge, Modifier.semantics { contentDescription = flag.label },
+        color = if (flag == PhotoFlag.Reject) colors.error else colors.primary,
+        style = MaterialTheme.typography.bodySmall,
+    )
 }
 
 @Composable

@@ -4,8 +4,11 @@ import com.drew.imaging.ImageMetadataReader
 import com.drew.metadata.exif.ExifIFD0Directory
 import java.awt.geom.AffineTransform
 import java.awt.image.BufferedImage
+import java.awt.image.DataBufferByte
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.attribute.BasicFileAttributes
+import java.nio.file.attribute.FileTime
 import java.util.Locale
 import javax.imageio.ImageIO
 import javax.imageio.stream.FileImageInputStream
@@ -21,7 +24,25 @@ internal enum class PhotoFormat(val label: String) {
     Png("PNG"),
 }
 
-internal data class Photo(val path: Path, val format: PhotoFormat, val raster: Path?, val storedRating: Int = 0) {
+internal enum class PhotoFlag(val label: String, val badge: String) {
+    None("Unflagged", ""), Pick("Picked", "⚑"), Reject("Rejected", "×"),
+}
+
+internal enum class FlagFilter(val label: String) {
+    All("All flags"), Picks("Picked"), HideRejected("Hide rejected"), Rejected("Rejected");
+
+    fun accepts(flag: PhotoFlag): Boolean = when (this) {
+        All -> true
+        Picks -> flag == PhotoFlag.Pick
+        HideRejected -> flag != PhotoFlag.Reject
+        Rejected -> flag == PhotoFlag.Reject
+    }
+}
+
+internal data class Photo(
+    val path: Path, val format: PhotoFormat, val raster: Path?,
+    val storedRating: Int = 0, val storedFlag: PhotoFlag = PhotoFlag.None,
+) {
     val name: String get() = path.name
 
     val previewLabel: String
@@ -98,7 +119,32 @@ internal fun loadPreview(path: Path): PreviewPixels {
     return PreviewPixels(image.width, image.height, sourceWidth, sourceHeight, rgba)
 }
 
-internal fun loadThumbnail(path: Path): BufferedImage = readRaster(path, 224).image
+private const val thumbnailEdge = 320
+private data class ThumbnailKey(val source: Path, val modified: FileTime, val bytes: Long)
+private val thumbnails = object : LinkedHashMap<ThumbnailKey, BufferedImage>(96, 0.75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<ThumbnailKey, BufferedImage>?): Boolean = size > 96
+}
+
+internal fun loadThumbnail(photo: Photo): BufferedImage {
+    val path = photo.raster ?: photo.path
+    val attrs = Files.readAttributes(path, BasicFileAttributes::class.java)
+    val key = ThumbnailKey(path, attrs.lastModifiedTime(), attrs.size())
+    synchronized(thumbnails) { thumbnails[key]?.let { return it } }
+    val image = if (photo.raster != null) {
+        readRaster(photo.raster, thumbnailEdge).image
+    } else {
+        val pixels = ByteArray(thumbnailEdge * thumbnailEdge * 3)
+        val dimensions = IntArray(2)
+        checkNative(nativeImages.raw_thumbnail(path.toString(), pixels, pixels.size.toLong(), dimensions),
+            "Could not load embedded RAW thumbnail.")
+        BufferedImage(dimensions[0], dimensions[1], BufferedImage.TYPE_3BYTE_BGR).apply {
+            val target = (raster.dataBuffer as DataBufferByte).data
+            pixels.copyInto(target, endIndex = target.size)
+        }
+    }
+    synchronized(thumbnails) { thumbnails[key] = image }
+    return image
+}
 
 private data class Raster(val image: BufferedImage, val width: Int, val height: Int)
 

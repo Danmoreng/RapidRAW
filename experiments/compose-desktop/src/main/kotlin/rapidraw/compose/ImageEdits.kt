@@ -125,7 +125,7 @@ internal data class Edit(
     }
 }
 
-internal data class Recipe(val edit: Edit = Edit(), val rating: Int = 0)
+internal data class Recipe(val edit: Edit = Edit(), val rating: Int = 0, val flag: PhotoFlag = PhotoFlag.None)
 
 internal class EditSession(initial: Recipe) {
     var current by mutableStateOf(initial)

@@ -10,14 +10,16 @@ use std::sync::{
 };
 use std::time::Instant;
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, ensure};
 use half::f16;
+use rawler::decoders::{Orientation, RawDecodeParams};
 use rawler::rawsource::RawSource;
 use rayon::prelude::*;
 
 use crate::decode::as_shot_metadata::AsShot;
 use crate::decode::baseline_exposure::BaselineOptions;
-use crate::decode::raw_processing::{develop_raw_image, read_as_shot};
+use crate::decode::orientation::apply_orientation;
+use crate::decode::raw_processing::{develop_raw_image, extract_embedded_preview, read_as_shot};
 use crate::lens::{LensInspection, canon_level_focal};
 use crate::renderer::SourceColor;
 
@@ -61,6 +63,47 @@ pub(crate) struct RawFrame {
 }
 
 pub(crate) type DecodeRequest = Arc<AtomicUsize>;
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn raw_thumbnail(
+    path: *const c_char,
+    pixels: *mut u8,
+    length: usize,
+    dimensions: *mut [u32; 2],
+) -> c_int {
+    ffi_result(1, || {
+        const EDGE: u32 = 320;
+        ensure!(
+            !pixels.is_null() && !dimensions.is_null() && length >= (EDGE * EDGE * 3) as usize,
+            "Invalid RAW thumbnail buffer."
+        );
+        let bytes = fs::read(Path::new(unsafe { ffi_string(path)? }))
+            .context("Could not read RAW thumbnail source.")?;
+        let source = RawSource::new_from_shared_vec(Arc::new(bytes));
+        let reduced = catch_unwind(AssertUnwindSafe(|| {
+            let decoder = rawler::get_decoder(&source).ok()?;
+            let params = RawDecodeParams::default();
+            let image = decoder.preview_image(&source, &params).ok()??;
+            let orientation = decoder.raw_metadata(&source, &params).ok()?.exif.orientation
+                .map(Orientation::from_u16).unwrap_or(Orientation::Normal);
+            Some(apply_orientation(image, orientation))
+        })).ok().flatten();
+        let embedded = reduced.or_else(|| extract_embedded_preview(source.buf()))
+            .context("No embedded RAW preview.")?;
+        let image = embedded.thumbnail(EDGE, EDGE).into_rgb8();
+        let (width, height) = image.dimensions();
+        let mut data = image.into_raw();
+        // BufferedImage.TYPE_3BYTE_BGR on the JVM consumes this layout directly.
+        for pixel in data.chunks_exact_mut(3) {
+            pixel.swap(0, 2);
+        }
+        unsafe {
+            ptr::copy_nonoverlapping(data.as_ptr(), pixels, data.len());
+            *dimensions = [width, height];
+        }
+        Ok(0)
+    })
+}
 
 pub(crate) fn develop_file(
     path: &Path,

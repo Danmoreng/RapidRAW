@@ -117,6 +117,10 @@ private fun openEditor(initialFolder: Path?, layout: WorkspaceLayout, pattern: B
             state.openFolder(folder)
         }
     }
+    val chooseLut = {
+        val target = state.selected?.id
+        if (target != null) dialogs.chooseLut(state.folder) { state.importLut(target, it) }
+    }
     val exportFolder: (ExportOptions) -> Unit = { options ->
         EventQueue.invokeLater {
             dialogs.chooseFolder("Choose export folder", state.folder, "_Choose") { state.export(it, options) }
@@ -124,7 +128,9 @@ private fun openEditor(initialFolder: Path?, layout: WorkspaceLayout, pattern: B
     }
     val compose = ComposePanel().apply {
         background = windowBackground
-        setContent { EditorScreen(state, viewport, workspace, chooseFolder, exportFolder, fullscreen, toggleFullscreen) }
+        setContent {
+            EditorScreen(state, viewport, workspace, chooseFolder, chooseLut, exportFolder, fullscreen, toggleFullscreen)
+        }
     }
     window.contentPane = object : JLayeredPane() {
         override fun doLayout() {
@@ -253,6 +259,7 @@ internal class EditorState(
     private var cameraJob: Job? = null
     private var folderGeneration = 0L
     private var imageGeneration = 0L
+    private var lutRequest = 0L
     private var closed = false
 
     var folder by mutableStateOf<Path?>(null)
@@ -261,6 +268,8 @@ internal class EditorState(
         private set
     private var folderPhotos by mutableStateOf(emptyList<Photo>())
     private var photoMetadata by mutableStateOf(emptyMap<Path, PhotoMetadata>())
+    var lutLibraryRevision by mutableIntStateOf(0)
+        private set
     var cameraDefaults by mutableStateOf(defaults)
         private set
     val currentCamera: String? get() = selected?.let(::metadataOf)?.camera
@@ -409,6 +418,7 @@ internal class EditorState(
 
     private fun invalidateImage(): Long {
         val generation = ++imageGeneration
+        ++lutRequest
         presetPreview = null
         exitHealing()
         raw.update(generation)
@@ -965,6 +975,46 @@ internal class EditorState(
             changeEdit(edit.copy(temperature = temperature, tint = tint))
             finishEdit()
         }.onFailure { notice = it.message ?: "Could not sample the developed RAW." }
+    }
+
+    fun importLut(photo: PhotoId, path: Path) {
+        val request = ++lutRequest
+        io.launch {
+            val result = runCatching { Luts.importFile(path) }
+            EventQueue.invokeLater {
+                if (closed) return@invokeLater
+                result.onSuccess { id ->
+                    lutLibraryRevision++
+                    if (request == lutRequest && selected?.id == photo && canCopyEdits) applyLut(id)
+                }.onFailure {
+                    notice = it.message ?: "Could not import LUT."
+                }
+            }
+        }
+    }
+
+    fun selectLut(id: LutId?) {
+        val photo = selected?.id ?: return
+        if (!canCopyEdits) return
+        val request = ++lutRequest
+        if (id == null) {
+            applyLut(null)
+            return
+        }
+        io.launch {
+            val result = runCatching { Luts.prepare(id) }
+            EventQueue.invokeLater {
+                if (closed || request != lutRequest || selected?.id != photo || !canCopyEdits) return@invokeLater
+                result.onSuccess { applyLut(id) }
+                    .onFailure { notice = it.message ?: "The selected LUT is unavailable." }
+            }
+        }
+    }
+
+    private fun applyLut(id: LutId?) {
+        val lut = if (id == null) ColorLut() else edit.lut.copy(asset = id)
+        changeEdit(edit.copy(lut = lut))
+        finishEdit()
     }
 
     fun setRawProfile(profile: RawProfile) {

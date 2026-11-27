@@ -10,7 +10,7 @@ import java.nio.file.Path
 import java.util.concurrent.atomic.AtomicInteger
 
 interface PreviewLibrary : Library {
-    fun preview_create(window: Pointer, clipWindow: Pointer): Pointer?
+    fun preview_create_v2(window: Pointer, clipWindow: Pointer, luts: Pointer): Pointer?
     fun preview_upload(preview: Pointer, width: Int, height: Int, rgba: ByteArray, length: Int): Int
     fun preview_upload_camera(preview: Pointer, width: Int, height: Int, rgba: ByteArray, length: Int): Int
     fun preview_upload_raw(preview: Pointer, raw: Pointer): Int
@@ -27,6 +27,7 @@ interface PreviewLibrary : Library {
     fun preview_destroy(preview: Pointer)
     fun windows_choose_folder(owner: Pointer, title: String, initial: String?, accept: String,
         output: PointerByReference): Int
+    fun windows_choose_lut(owner: Pointer, initial: String?, output: PointerByReference): Int
     fun windows_free_folder(path: Pointer)
     fun windows_confirm_discard(owner: Pointer): Int
     fun image_error(): String?
@@ -62,7 +63,7 @@ interface PreviewLibrary : Library {
     fun sidecar_free_tags(tags: Pointer)
     fun sidecar_free_healing(healing: Pointer)
     fun raw_thumbnail(path: String, pixels: ByteArray, length: Long, dimensions: IntArray): Int
-    fun thumbnail_renderer_create(): Pointer?
+    fun thumbnail_renderer_create_v2(luts: Pointer): Pointer?
     fun thumbnail_renderer_destroy(renderer: Pointer)
     fun thumbnail_renderer_render_v2(
         renderer: Pointer, path: String, sourceKey: String, frame: Pointer?,
@@ -72,8 +73,12 @@ interface PreviewLibrary : Library {
     fun preset_save(path: String, edit: FloatArray, editLength: Long, groups: Int): Int
     fun export_capture_time(source: String, timestamp: ByteArray): Int
     fun raw_photo_metadata_v2(source: String, timestamp: ByteArray, values: DoubleArray, camera: ByteArray): Int
-    fun export_photo_configured_v3(path: String, output: String, edit: FloatArray, editLength: Long,
-        settings: IntArray, healing: String, request: Pointer): Int
+    fun export_photo_configured_v4(path: String, output: String, edit: FloatArray, editLength: Long,
+        settings: IntArray, healing: String, request: Pointer, luts: Pointer): Int
+    fun lut_store_create(directory: String): Pointer?
+    fun lut_import(store: Pointer, path: String, id: ShortArray): Int
+    fun lut_prepare(store: Pointer, id: String): Int
+    fun lut_name(store: Pointer, id: String, name: ByteArray): Int
 }
 
 internal val nativeImages: PreviewLibrary by lazy {

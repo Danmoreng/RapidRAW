@@ -46,6 +46,8 @@ val buildPreview = tasks.register<Exec>("buildPreview") {
         upstream.file("src/render/monochrome.rs"),
         upstream.file("src/shaders/hue_ranges.wgsl"),
         upstream.file("src/shaders/monochrome.wgsl"),
+        upstream.file("src/render/lut_table.rs"),
+        upstream.file("src/shaders/lut_table.wgsl"),
         upstream.file("src/render/hdr.rs"),
         upstream.file("src/shaders/raw_display.wgsl"),
         upstream.file("src/shaders/detail.wgsl"),

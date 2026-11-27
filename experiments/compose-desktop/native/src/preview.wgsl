@@ -31,6 +31,8 @@ struct Parameters {
     monochrome_mix: array<vec4f, 2>,
     monochrome_tint: vec4f, // shadow ab, highlight ab
     monochrome_controls: vec4f, // toning balance
+    lut_min_strength: vec4f, // domain minimum and normalized strength
+    lut_scale_mode: vec4f, // inverse domain range and scene-referred flag
 }
 
 @group(0) @binding(0) var<uniform> settings: Parameters;
@@ -39,7 +41,8 @@ struct Parameters {
 @group(0) @binding(3) var monitor_lut: texture_3d<f32>;
 const HISTOGRAM_BINS: u32 = 128u;
 const HISTOGRAM_SIDE: u32 = 128u;
-@group(1) @binding(0) var<storage, read_write> histogram: array<atomic<u32>, 387>;
+@group(1) @binding(0) var creative_lut: texture_3d<f32>;
+@group(2) @binding(0) var<storage, read_write> histogram: array<atomic<u32>, 387>;
 
 struct VertexOutput {
     @builtin(position) position: vec4f,
@@ -265,8 +268,7 @@ fn display_lightness(scene_lightness: f32) -> f32 {
     return signed_cbrt(get_luma(clamp(gray, vec3f(0.0), vec3f(1.0))));
 }
 
-fn finish_color(linear_srgb: vec3f) -> vec3f {
-    let curved = apply_curves(linear_srgb);
+fn apply_monochrome_finish(curved: vec3f) -> vec3f {
     if settings.monochrome_weights.w == 0.0 {
         return curved;
     }
@@ -278,6 +280,25 @@ fn finish_color(linear_srgb: vec3f) -> vec3f {
     }
     let toned = monochrome_tone(gray, shadow, highlight, settings.monochrome_controls.x);
     return clamp(fit_gamut(WORKING_TO_SRGB * toned, 0.0, vec3f(0.0)), vec3f(0.0), vec3f(1.0));
+}
+
+fn sample_creative_lut(encoded: vec3f) -> vec3f {
+    let coordinate = (encoded - settings.lut_min_strength.xyz) * settings.lut_scale_mode.xyz;
+    return sample_lut_tetrahedral(creative_lut, coordinate);
+}
+
+fn blend_lut(linear: vec3f, lut_input: vec3f) -> vec3f {
+    let encoded = linear_to_srgb(clamp(linear, vec3f(0.0), vec3f(1.0)));
+    let graded = sample_creative_lut(lut_input);
+    return srgb_to_linear(clamp(mix(encoded, graded, settings.lut_min_strength.w), vec3f(0.0), vec3f(1.0)));
+}
+
+fn finish_color(linear_srgb: vec3f) -> vec3f {
+    let color = apply_monochrome_finish(apply_curves(linear_srgb));
+    if settings.lut_min_strength.w > 0.0 && settings.lut_scale_mode.w == 0.0 {
+        return blend_lut(color, linear_to_srgb(color));
+    }
+    return color;
 }
 
 fn edited_pixel(uv: vec2f) -> vec4f {
@@ -327,17 +348,24 @@ fn edited_pixel(uv: vec2f) -> vec4f {
     if raw {
         display_linear = raw_display_linear(adjusted);
     }
-    if raw && settings.flags.w >= 2.0 {
+    let canon = raw && settings.flags.w >= 2.0;
+    let compression = select(vec3f(0.0), OUTPUT_GAMUT.xyz, raw);
+    let knee = select(0.0, OUTPUT_GAMUT.w, raw);
+    if settings.lut_min_strength.w > 0.0 && settings.lut_scale_mode.w != 0.0 {
+        var base = fit_gamut(WORKING_TO_SRGB * display_linear, knee, compression);
+        if canon {
+            base = canon_display_linear(display_linear);
+        }
+        let vlog = linear_to_vlog(WORKING_TO_SRGB * adjusted);
+        let scene_grade = blend_lut(base, vlog);
+        return vec4f(finish_color(finish_sdr(scene_grade, SRGB_LUMA_COEFF, true)), source.a);
+    }
+    if canon {
         let profile = canon_display_linear(display_linear);
         return vec4f(finish_color(finish_sdr(profile, SRGB_LUMA_COEFF, true)), source.a);
     }
     let adjusted_display = finish_sdr(display_linear, LUMA_COEFF, false);
-    let srgb = fit_gamut(
-        WORKING_TO_SRGB * adjusted_display,
-        select(0.0, OUTPUT_GAMUT.w, raw),
-        select(vec3f(0.0), OUTPUT_GAMUT.xyz, raw),
-    );
-    return vec4f(finish_color(srgb), source.a);
+    return vec4f(finish_color(fit_gamut(WORKING_TO_SRGB * adjusted_display, knee, compression)), source.a);
 }
 
 fn clipping(pixel: vec3f) -> vec2<bool> {

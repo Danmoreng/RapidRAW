@@ -44,6 +44,8 @@ In **Color grading**, select Shadows, Midtones, Highlights or Global. Drag the w
 
 Open **Black & white** to switch to monochrome and choose a film response or color filter. The **Black & white mixer** adjusts how each of eight source hues contributes to the result. Use **Toning** for looks such as Sepia, Cyanotype and Split tone, or set the shadow and highlight colors by hand. Switching back to Color restores your color mixer and grading settings.
 
+Open **LUT → Import…** to use a 3D Cube, Discreet 3DL or HALD image. Set **Display sRGB** for display-referred looks or **Scene V-Log** for a LUT designed for V-Log input. Use **Intensity** to blend the result. Photos and Color presets reference the imported LUT in the local library. To move those recipes to another installation, copy the library or import the same LUT there.
+
 Scroll over the photo to zoom at the pointer. Click a photo in **Fit** to zoom to **100%** at the clicked area, and click again to fit. Drag a zoomed photo to pan. The zoom menu offers **Fit**, **25%**, **50%**, **100%** and a custom percentage from 5 to 200.
 
 Open **Compare** above the photo to switch between the edited image and **Before** or the matching **Camera JPEG**. Both references can fill the frame, use a draggable left/right or top/bottom divider, or appear next to the edited photo with linked zoom and pan. **Before** keeps the RAW profile, crop geometry and lens corrections. Press **B** to toggle the last Before mode, or **Escape** to return to the edited view.

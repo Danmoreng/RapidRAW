@@ -97,6 +97,7 @@ internal data class Edit(
     val sharpeningThreshold: Float = 15f,
     val grading: ColorGrading = ColorGrading(),
     val monochrome: Monochrome = Monochrome(),
+    val lut: ColorLut = ColorLut(),
 ) {
     val turnsSideways: Boolean get() = quarterTurns % 2 == 1
 
@@ -144,6 +145,7 @@ internal data class Edit(
         values[GRADING_CONTROLS] = grading.blending
         values[GRADING_CONTROLS + 1] = grading.balance
         monochrome.writeNative(values, MONOCHROME_OFFSET)
+        lut.writeNative(values, LUT_OFFSET)
         return values
     }
 
@@ -158,7 +160,8 @@ internal data class Edit(
         private const val GRADING_OFFSET = PERSPECTIVE_OFFSET + perspectiveGuideWords
         private const val GRADING_CONTROLS = GRADING_OFFSET + 12
         private const val MONOCHROME_OFFSET = GRADING_CONTROLS + 2
-        const val NATIVE_LENGTH = MONOCHROME_OFFSET + monochromeWords
+        private const val LUT_OFFSET = MONOCHROME_OFFSET + monochromeWords
+        const val NATIVE_LENGTH = LUT_OFFSET + lutWords
 
         fun fromNative(v: FloatArray): Edit = Edit(
             v[0], v[1], v[2], v[3], v[4], v[5], v[6], Crop(v[7], v[8], v[9], v[10]),
@@ -194,6 +197,7 @@ internal data class Edit(
                 balance = v[GRADING_CONTROLS + 1],
             ),
             monochrome = readMonochrome(v, MONOCHROME_OFFSET),
+            lut = readColorLut(v, LUT_OFFSET),
         )
     }
 }
@@ -320,6 +324,8 @@ private fun describeChange(before: Recipe, after: Recipe): String {
     if (a.monochrome.filterHue != b.monochrome.filterHue || a.monochrome.filterStrength != b.monochrome.filterStrength) {
         changes += "Black & white filter"
     }
+    if (a.lut.asset != b.lut.asset || a.lut.sceneReferred != b.lut.sceneReferred) changes += "Color LUT"
+    else number("LUT intensity", a.lut.intensity, b.lut.intensity)
     if (a.crop != b.crop || a.cropAspect != b.cropAspect) changes += "Crop"
     if (a.perspective != b.perspective) changes += "Guided perspective"
     if (before.healing != after.healing) changes += "Healing brush"

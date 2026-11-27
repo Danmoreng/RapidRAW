@@ -1,3 +1,5 @@
+use std::{cell::{Cell, RefCell}, sync::Arc};
+
 use anyhow::{Result, ensure};
 
 use crate::color_edits::{COLOR_RANGES, CURVE_SAMPLES, curves_default, mixer_default};
@@ -6,6 +8,7 @@ use crate::global_adjustments::estimate_airlight;
 use crate::healing::PreparedHealing;
 use crate::lens::LensWarp;
 use crate::lens_profile::LensProfile;
+use crate::lut::{ColorLut, LutAsset, LutDomain, LutId, SharedLuts};
 use crate::recipe::Edit;
 use crate::render::color_grading::grade_components;
 use crate::render::color_space::{
@@ -53,7 +56,7 @@ pub(crate) fn photo_shader(device: &wgpu::Device) -> wgpu::ShaderModule {
     let rgb_lms = rgb_to_lms();
     let gamut = compression_uniform(&OutputTransform::srgb(true).compression);
     let source = with_shader_prelude(&format!(
-        "{}{}\nconst WB_RGB_TO_LMS = {};\nconst WB_LMS_TO_RGB = {};\nconst OUTPUT_GAMUT = vec4f({:?}, {:?}, {:?}, {:?});\nconst CURVE_SAMPLES = {}u;\n{}{}{}{}{}{}{}{}{}{}",
+        "{}{}\nconst WB_RGB_TO_LMS = {};\nconst WB_LMS_TO_RGB = {};\nconst OUTPUT_GAMUT = vec4f({:?}, {:?}, {:?}, {:?});\nconst CURVE_SAMPLES = {}u;\n{}{}{}{}{}{}{}{}{}{}{}",
         crate::render::agx::agx().shader_constants(),
         crate::render::hdr::shader_constants(),
         wgsl_mat3(rgb_lms),
@@ -72,6 +75,7 @@ pub(crate) fn photo_shader(device: &wgpu::Device) -> wgpu::ShaderModule {
         include_str!("color_mixer.wgsl"),
         include_str!("global_adjustments.wgsl"),
         include_str!("../../../../src-tauri/src/shaders/color_grading.wgsl"),
+        include_str!("../../../../src-tauri/src/shaders/lut_table.wgsl"),
         include_str!("preview.wgsl"),
     ));
     device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -110,9 +114,44 @@ fn pipeline(
 }
 
 pub(crate) struct Renderer {
+    device: wgpu::Device,
     pipeline: wgpu::RenderPipeline,
     parameters: wgpu::Buffer,
     sampler: wgpu::Sampler,
+    luts: Option<SharedLuts>,
+    lut: RefCell<GpuLut>,
+    missing_lut: Cell<Option<LutId>>,
+    empty_lut: wgpu::TextureView,
+}
+
+struct GpuLut {
+    asset: Option<(LutId, Arc<LutAsset>)>,
+    texture: wgpu::TextureView,
+    bindings: wgpu::BindGroup,
+}
+
+fn create_lut_texture(device: &wgpu::Device, edge: u32) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("Creative photo LUT"),
+        size: wgpu::Extent3d { width: edge, height: edge, depth_or_array_layers: edge },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D3,
+        format: wgpu::TextureFormat::Rgba16Float,
+        usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    })
+}
+
+fn lut_group(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, texture: &wgpu::TextureView) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("Creative photo LUT"),
+        layout,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: wgpu::BindingResource::TextureView(texture),
+        }],
+    })
 }
 
 pub(crate) struct Picture {
@@ -141,7 +180,8 @@ const GUIDE_KINDS_START: usize = GUIDE_POINTS_START + 16;
 const GRADING_START: usize = GUIDE_KINDS_START + 4;
 const GRADING_CONTROLS: usize = GRADING_START + 16;
 const MONOCHROME_START: usize = GRADING_CONTROLS + 4;
-const PARAMETER_WORDS: usize = MONOCHROME_START + crate::monochrome::Monochrome::GPU_WORDS;
+const LUT_START: usize = MONOCHROME_START + crate::monochrome::Monochrome::GPU_WORDS;
+const PARAMETER_WORDS: usize = LUT_START + 8;
 
 impl Renderer {
     fn parameter_buffer(device: &wgpu::Device) -> wgpu::Buffer {
@@ -153,9 +193,25 @@ impl Renderer {
         })
     }
 
-    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat, fragment: &str) -> Self {
+    pub fn new(
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        fragment: &str,
+        luts: Option<SharedLuts>,
+    ) -> Self {
+        let pipeline = pipeline(device, format, fragment);
+        let empty_lut = create_lut_texture(device, 1).create_view(&Default::default());
         Self {
-            pipeline: pipeline(device, format, fragment),
+            device: device.clone(),
+            missing_lut: Cell::new(None),
+            lut: RefCell::new(GpuLut {
+                asset: None,
+                bindings: lut_group(device, &pipeline.get_bind_group_layout(1), &empty_lut),
+                texture: empty_lut.clone(),
+            }),
+            pipeline,
+            luts,
+            empty_lut,
             parameters: Self::parameter_buffer(device),
             sampler: device.create_sampler(&wgpu::SamplerDescriptor {
                 mag_filter: wgpu::FilterMode::Linear,
@@ -167,10 +223,70 @@ impl Renderer {
 
     pub fn with_separate_parameters(&self, device: &wgpu::Device) -> Self {
         Self {
+            device: device.clone(),
             pipeline: self.pipeline.clone(),
             parameters: Self::parameter_buffer(device),
             sampler: self.sampler.clone(),
+            luts: self.luts.clone(),
+            empty_lut: self.empty_lut.clone(),
+            missing_lut: Cell::new(None),
+            lut: RefCell::new(GpuLut {
+                asset: None,
+                bindings: lut_group(device, &self.pipeline.get_bind_group_layout(1), &self.empty_lut),
+                texture: self.empty_lut.clone(),
+            }),
         }
+    }
+
+    pub fn prepare_preview_lut(&self, edit: ColorLut) -> Option<Arc<LutAsset>> {
+        let id = edit.active()?;
+        if self.lut.borrow().asset.as_ref().is_some_and(|(key, _)| *key == id) {
+            return None;
+        }
+        let store = self.luts.as_ref()?;
+        if self.missing_lut.get() == Some(id) {
+            return store.lookup(id);
+        }
+        match store.prepare(id) {
+            Ok(asset) => Some(asset),
+            Err(error) => {
+                self.missing_lut.set(Some(id));
+                eprintln!("RapidRAW LUT {id}: {error}");
+                None
+            }
+        }
+    }
+
+    fn update_lut(&self, queue: &wgpu::Queue, edit: ColorLut) -> Option<LutDomain> {
+        let id = edit.active()?;
+        let mut current = self.lut.borrow_mut();
+        if let Some((_, asset)) = current.asset.as_ref().filter(|(key, _)| *key == id) {
+            return Some(asset.domain);
+        }
+        let asset = self.luts.as_ref()?.lookup(id)?;
+        let texture = create_lut_texture(&self.device, asset.edge);
+        queue.write_texture(
+            texture.as_image_copy(),
+            bytemuck::cast_slice(&asset.rgba),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(asset.edge * 8),
+                rows_per_image: Some(asset.edge),
+            },
+            texture.size(),
+        );
+        let view = texture.create_view(&Default::default());
+        let domain = asset.domain;
+        *current = GpuLut {
+            asset: Some((id, asset)),
+            bindings: lut_group(&self.device, &self.pipeline.get_bind_group_layout(1), &view),
+            texture: view,
+        };
+        Some(domain)
+    }
+
+    pub fn histogram_lut_group(&self, layout: &wgpu::BindGroupLayout) -> wgpu::BindGroup {
+        lut_group(&self.device, layout, &self.lut.borrow().texture)
     }
 
     pub fn bind_picture(
@@ -455,7 +571,13 @@ impl Renderer {
         values[GRADING_CONTROLS] = edit.color_grading.blending / 100.0;
         values[GRADING_CONTROLS + 1] = edit.color_grading.balance / 100.0;
         if edit.monochrome.enabled {
-            values[MONOCHROME_START..].copy_from_slice(&edit.monochrome.parameters());
+            values[MONOCHROME_START..LUT_START].copy_from_slice(&edit.monochrome.parameters());
+        }
+        if let Some(domain) = self.update_lut(queue, edit.lut) {
+            values[LUT_START..LUT_START + 3].copy_from_slice(&domain.min);
+            values[LUT_START + 3] = edit.lut.intensity / 100.0;
+            values[LUT_START + 4..LUT_START + 7].copy_from_slice(&domain.inverse_range);
+            values[LUT_START + 7] = f32::from(u8::from(edit.lut.scene_referred));
         }
         queue.write_buffer(&self.parameters, 0, bytemuck::cast_slice(&values));
     }
@@ -489,6 +611,7 @@ impl Renderer {
         clear: Option<wgpu::Color>,
         scissor: Option<[u32; 4]>,
     ) {
+        let lut = self.lut.borrow();
         let mut pass = commands.begin_render_pass(&wgpu::RenderPassDescriptor {
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: destination,
@@ -503,6 +626,7 @@ impl Renderer {
         });
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, bindings, &[]);
+        pass.set_bind_group(1, &lut.bindings, &[]);
         if let Some([x, y, width, height]) = scissor {
             pass.set_scissor_rect(x, y, width, height);
         }

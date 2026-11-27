@@ -1,5 +1,6 @@
 use std::ffi::{c_char, c_int};
 use std::path::Path;
+use std::ptr;
 use std::sync::{Arc, atomic::Ordering, mpsc};
 use std::time::Duration;
 
@@ -18,6 +19,7 @@ use little_exif::ifd::ExifTagGroup;
 
 use crate::export_metadata::{ExportMetadata, is_cr3};
 use crate::healing::{HealingStroke, apply_healing, parse_healing};
+use crate::lut::{SharedLuts, clone_luts};
 use crate::raw::{DecodeRequest, develop_file, ffi_result, ffi_string};
 use crate::recipe::Edit;
 use crate::render::color_space::{OutputColorSpace, srgb_decode, srgb_encode};
@@ -125,6 +127,7 @@ fn export(
     options: Options,
     healing: &[HealingStroke],
     cancel: Option<(DecodeRequest, usize)>,
+    luts: Option<SharedLuts>,
 ) -> Result<()> {
     let check_cancel = || -> Result<()> {
         ensure!(
@@ -137,6 +140,7 @@ fn export(
     };
     check_cancel()?;
     ensure!(!destination.exists(), "The output file already exists.");
+    let _ready_lut = edit.lut.prepare(luts.as_ref())?;
     let source_path = source;
     let mut source =
         load_source(source_path, cancel.clone()).context("Could not load the export source.")?;
@@ -176,7 +180,7 @@ fn export(
         },
         ..Default::default()
     }))?;
-    let renderer = Renderer::new(&device, wgpu::TextureFormat::Rgba32Float, "export_main");
+    let renderer = Renderer::new(&device, wgpu::TextureFormat::Rgba32Float, "export_main", luts);
     let mut picture = renderer.picture(
         &device,
         source.width,
@@ -397,6 +401,7 @@ unsafe extern "C" fn export_photo_v2(
             },
             &[],
             None,
+            None,
         )?;
         Ok(0)
     })
@@ -421,6 +426,7 @@ unsafe extern "C" fn export_photo_configured(
         settings,
         std::ptr::null(),
         request,
+        None,
     )
 }
 
@@ -441,6 +447,7 @@ unsafe extern "C" fn export_photo_configured_v2(
         unsafe { settings.as_ref().copied() },
         std::ptr::null(),
         request,
+        None,
     )
 }
 
@@ -454,6 +461,20 @@ unsafe extern "C" fn export_photo_configured_v3(
     healing: *const c_char,
     request: *const DecodeRequest,
 ) -> c_int {
+    unsafe { export_photo_configured_v4(source, destination, edit, edit_length, settings, healing, request, ptr::null()) }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn export_photo_configured_v4(
+    source: *const c_char,
+    destination: *const c_char,
+    edit: *const f32,
+    edit_length: usize,
+    settings: *const [c_int; 4],
+    healing: *const c_char,
+    request: *const DecodeRequest,
+    luts: *const SharedLuts,
+) -> c_int {
     configured_export(
         source,
         destination,
@@ -462,6 +483,7 @@ unsafe extern "C" fn export_photo_configured_v3(
         unsafe { settings.as_ref().copied() },
         healing,
         request,
+        unsafe { clone_luts(luts) },
     )
 }
 
@@ -473,6 +495,7 @@ fn configured_export(
     settings: Option<[c_int; 4]>,
     healing: *const c_char,
     request: *const DecodeRequest,
+    luts: Option<SharedLuts>,
 ) -> c_int {
     ffi_result(1, || {
         ensure!(
@@ -503,6 +526,7 @@ fn configured_export(
             },
             &healing,
             cancel,
+            luts,
         )?;
         Ok(0)
     })

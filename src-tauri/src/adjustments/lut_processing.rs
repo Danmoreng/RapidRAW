@@ -4,11 +4,11 @@ use crate::platform::android::{
     get_android_cached_lut_path, read_android_content_uri, resolve_android_content_uri_name,
 };
 use anyhow::anyhow;
-use image::{DynamicImage, GenericImageView, Rgb, Rgb32FImage};
+use image::{DynamicImage, Rgb, Rgb32FImage};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs::{File, copy, create_dir_all, read_dir};
-use std::io::{BufRead, BufReader, Cursor};
+use std::io::{BufReader, Cursor};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -26,16 +26,12 @@ use crate::render::adjustment_utils::mark_baseline_exposure;
 use crate::render::gpu::context::GpuContext;
 use crate::render::gpu::output::process_and_get_dynamic_image;
 use crate::render::gpu::processor::RenderRequest;
+pub use crate::render::lut_table::Lut;
+use crate::render::lut_table::{parse_3dl, parse_cube, parse_hald};
 use crate::render::options::{RenderOptions, resolve_render_options_from_handle};
 use crate::render::preview::prepare_preview_source;
 use crate::render::source::RenderSource;
 use crate::render::uniforms::{AllAdjustments, get_all_adjustments_from_json};
-
-#[derive(Debug, Clone)]
-pub struct Lut {
-    pub size: u32,
-    pub data: Vec<f32>,
-}
 
 impl Lut {
     fn byte_size(&self) -> usize {
@@ -398,173 +394,6 @@ fn import_android_lut(source: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn parse_cube(reader: impl BufRead) -> anyhow::Result<Lut> {
-    let mut size: Option<u32> = None;
-    let mut data: Vec<f32> = Vec::new();
-    let mut line_num = 0;
-
-    for line in reader.lines() {
-        line_num += 1;
-        let line = line?;
-        let trimmed = line.trim();
-
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-
-        let parts: Vec<&str> = trimmed.split_whitespace().collect();
-        if parts.is_empty() {
-            continue;
-        }
-
-        match parts[0].to_uppercase().as_str() {
-            "TITLE" | "DOMAIN_MIN" | "DOMAIN_MAX" => continue,
-
-            "LUT_3D_SIZE" => {
-                if parts.len() < 2 {
-                    return Err(anyhow!(
-                        "Malformed LUT_3D_SIZE on line {}: '{}'",
-                        line_num,
-                        line
-                    ));
-                }
-                size = Some(parts[1].parse().map_err(|e| {
-                    anyhow!(
-                        "Failed to parse LUT_3D_SIZE on line {}: '{}'. Error: {}",
-                        line_num,
-                        line,
-                        e
-                    )
-                })?);
-            }
-            _ => {
-                if size.is_some() {
-                    if parts.len() < 3 {
-                        return Err(anyhow!(
-                            "Invalid data line on line {}: '{}'. Expected 3 float values, found {}",
-                            line_num,
-                            line,
-                            parts.len()
-                        ));
-                    }
-                    let r: f32 = parts[0].parse().map_err(|e| {
-                        anyhow!(
-                            "Failed to parse R value on line {}: '{}'. Error: {}",
-                            line_num,
-                            line,
-                            e
-                        )
-                    })?;
-                    let g: f32 = parts[1].parse().map_err(|e| {
-                        anyhow!(
-                            "Failed to parse G value on line {}: '{}'. Error: {}",
-                            line_num,
-                            line,
-                            e
-                        )
-                    })?;
-                    let b: f32 = parts[2].parse().map_err(|e| {
-                        anyhow!(
-                            "Failed to parse B value on line {}: '{}'. Error: {}",
-                            line_num,
-                            line,
-                            e
-                        )
-                    })?;
-                    data.push(r);
-                    data.push(g);
-                    data.push(b);
-                }
-            }
-        }
-    }
-
-    let lut_size = size.ok_or(anyhow!("LUT_3D_SIZE not found in .cube file"))?;
-    let expected_len = (lut_size * lut_size * lut_size * 3) as usize;
-    if data.len() != expected_len {
-        return Err(anyhow!(
-            "LUT data size mismatch. Expected {} float values (for size {}), but found {}. The file may be corrupt or incomplete.",
-            expected_len,
-            lut_size,
-            data.len()
-        ));
-    }
-
-    Ok(Lut {
-        size: lut_size,
-        data,
-    })
-}
-
-fn parse_3dl(reader: impl BufRead) -> anyhow::Result<Lut> {
-    let mut data: Vec<f32> = Vec::new();
-
-    for line in reader.lines() {
-        let line = line?;
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        let parts: Vec<&str> = trimmed.split_whitespace().collect();
-        if parts.len() == 3 {
-            let r: f32 = parts[0].parse()?;
-            let g: f32 = parts[1].parse()?;
-            let b: f32 = parts[2].parse()?;
-            data.push(r);
-            data.push(g);
-            data.push(b);
-        }
-    }
-
-    let total_values = data.len();
-    if total_values == 0 {
-        return Err(anyhow!("No data found in 3DL file"));
-    }
-    let num_entries = total_values / 3;
-    let size = (num_entries as f64).cbrt().round() as u32;
-
-    if size * size * size != num_entries as u32 {
-        return Err(anyhow!(
-            "Invalid 3DL LUT data size: the number of entries ({}) is not a perfect cube.",
-            num_entries
-        ));
-    }
-
-    Ok(Lut { size, data })
-}
-
-fn parse_hald(image: DynamicImage) -> anyhow::Result<Lut> {
-    let (width, height) = image.dimensions();
-    if width != height {
-        return Err(anyhow!(
-            "HALD image must be square, but dimensions are {}x{}",
-            width,
-            height
-        ));
-    }
-
-    let total_pixels = width * height;
-    let size = (total_pixels as f64).cbrt().round() as u32;
-
-    if size * size * size != total_pixels {
-        return Err(anyhow!(
-            "Invalid HALD image dimensions: total pixels ({}) is not a perfect cube.",
-            total_pixels
-        ));
-    }
-
-    let mut data = Vec::with_capacity((total_pixels * 3) as usize);
-    let rgb_image = image.to_rgb8();
-
-    for pixel in rgb_image.pixels() {
-        data.push(pixel[0] as f32 / 255.0);
-        data.push(pixel[1] as f32 / 255.0);
-        data.push(pixel[2] as f32 / 255.0);
-    }
-
-    Ok(Lut { size, data })
-}
-
 pub fn parse_lut_file(path_str: &str) -> anyhow::Result<Lut> {
     let normalized_path_str = path_str.strip_prefix(r"\\?\").unwrap_or(path_str);
 
@@ -621,10 +450,10 @@ pub fn parse_lut_file(path_str: &str) -> anyhow::Result<Lut> {
     match extension.as_str() {
         "cube" => {
             if let Some(b) = bytes {
-                parse_cube(BufReader::new(Cursor::new(b)))
+                parse_cube(BufReader::new(Cursor::new(b)), false)
             } else {
                 let file = File::open(path_str)?;
-                parse_cube(BufReader::new(file))
+                parse_cube(BufReader::new(file), false)
             }
         }
         "3dl" => {

@@ -149,6 +149,7 @@ internal fun EditorScreen(
     viewport: NativeViewport,
     workspace: WorkspaceUi,
     chooseFolder: () -> Unit,
+    chooseLut: () -> Unit,
     chooseExportFolder: (ExportOptions) -> Unit,
     fullscreen: Boolean,
     toggleFullscreen: () -> Unit,
@@ -211,7 +212,7 @@ internal fun EditorScreen(
                 PhotoGrid(state, workspace, viewport.component, Modifier.weight(1f).fillMaxWidth(), chooseFolder) { showExport = true }
             } else {
                 EditorPanels(state, viewport, workspace, Modifier.weight(1f).fillMaxWidth(),
-                    chooseFolder, { showExport = true }, fullscreen, toggleFullscreen)
+                    chooseFolder, chooseLut, { showExport = true }, fullscreen, toggleFullscreen)
             }
             state.exportProgress?.let { progress -> ExportStatus(progress, state.exportCancelling, state::cancelExport) }
             state.notice?.let { Detail(it) }
@@ -231,7 +232,7 @@ internal fun EditorScreen(
 @Composable
 private fun EditorPanels(
     state: EditorState, viewport: NativeViewport, workspace: WorkspaceUi, modifier: Modifier,
-    chooseFolder: () -> Unit, showExport: () -> Unit, fullscreen: Boolean, toggleFullscreen: () -> Unit,
+    chooseFolder: () -> Unit, chooseLut: () -> Unit, showExport: () -> Unit, fullscreen: Boolean, toggleFullscreen: () -> Unit,
 ) {
     val libraryOpen = DockPanel.Library !in workspace.layout.hiddenDocks
     val adjustmentsOpen = DockPanel.Adjustments !in workspace.layout.hiddenDocks
@@ -283,7 +284,7 @@ private fun EditorPanels(
                 workspace.update { copy(adjustmentWidth = width.value) }
             }
             if (adjustmentsOpen) {
-                AdjustmentPanel(state, viewport, workspace, Modifier.width(adjustmentWidth).fillMaxHeight(), showExport)
+                AdjustmentPanel(state, viewport, workspace, Modifier.width(adjustmentWidth).fillMaxHeight(), chooseLut, showExport)
             }
         }
     }
@@ -831,7 +832,7 @@ private fun CullPanel(
 @Composable
 private fun AdjustmentPanel(
     state: EditorState, viewport: NativeViewport, workspace: WorkspaceUi, modifier: Modifier,
-    showExport: () -> Unit,
+    chooseLut: () -> Unit, showExport: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     Island(modifier, padding = 8.dp, spacing = 6.dp) {
@@ -864,6 +865,7 @@ private fun AdjustmentPanel(
                     ToolPanel(ToolSection.Basic, workspace) { BasicAdjustments(state, viewport.component, developed) }
                     if (!state.pattern) {
                         ColorTools(state, workspace, viewport.component)
+                        ToolPanel(ToolSection.Lut, workspace) { LutPanel(state, viewport.component, chooseLut) }
                         ToolPanel(ToolSection.Detail, workspace) {
                             SignedSlider("Clarity", edit.clarity, state::finishEdit) {
                                 state.changeEdit(state.edit.copy(clarity = it))

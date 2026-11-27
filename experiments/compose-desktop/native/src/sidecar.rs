@@ -106,6 +106,7 @@ const PERSPECTIVE_VERSION: u32 = 10;
 const HEALING_VERSION: u32 = 11;
 const GRADING_VERSION: u32 = 12;
 const MONOCHROME_VERSION: u32 = 13;
+const LUT_VERSION: u32 = 14;
 
 fn sibling(source: &Path, suffix: &str) -> PathBuf {
     let mut path = source.as_os_str().to_owned();
@@ -125,7 +126,8 @@ fn from_compose(bytes: &[u8]) -> Result<Sidecar> {
     let mut sidecar: Sidecar =
         serde_json::from_slice(bytes).context("Compose sidecar is damaged.")?;
     ensure!(
-        (BASE_VERSION..=MONOCHROME_VERSION).contains(&sidecar.version)
+        (BASE_VERSION..=LUT_VERSION).contains(&sidecar.version)
+            && (sidecar.version >= LUT_VERSION || sidecar.edit.lut.is_default())
             && (sidecar.version >= MONOCHROME_VERSION || sidecar.edit.monochrome.is_default())
             && (sidecar.version >= GRADING_VERSION || sidecar.edit.color_grading.is_default())
             && (sidecar.version >= HEALING_VERSION || sidecar.healing.is_empty())
@@ -251,8 +253,11 @@ fn save(
         if edit_length < Edit::MONOCHROME_OFFSET {
             edit.color_grading = sidecar.edit.color_grading;
         }
-        if edit_length < Edit::LENGTH {
+        if edit_length < Edit::LUT_OFFSET {
             edit.monochrome = sidecar.edit.monochrome;
+        }
+        if edit_length < Edit::LENGTH {
+            edit.lut = sidecar.edit.lut;
         }
     }
     let (base_organization, base_healing) = existing
@@ -261,7 +266,9 @@ fn save(
     let organization = organization.unwrap_or(base_organization);
     let healing = healing.unwrap_or(base_healing);
     let sidecar = Sidecar {
-        version: if !edit.monochrome.is_default() {
+        version: if !edit.lut.is_default() {
+            LUT_VERSION
+        } else if !edit.monochrome.is_default() {
             MONOCHROME_VERSION
         } else if !edit.color_grading.is_default() {
             GRADING_VERSION

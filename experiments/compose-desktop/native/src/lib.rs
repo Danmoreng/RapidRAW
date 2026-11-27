@@ -25,6 +25,7 @@ mod guided_perspective_math;
 mod healing;
 mod histogram;
 mod lens;
+mod lut;
 #[allow(dead_code)]
 #[path = "../../../../src-tauri/src/adjustments/lens_profile.rs"]
 mod lens_profile;
@@ -57,6 +58,7 @@ mod white_balance_picker;
 
 use healing::PreparedHealing;
 use histogram::Histogram;
+use lut::{SharedLuts, clone_luts};
 use monitor::MonitorLut;
 use platform::PreviewWindow;
 use raw::{RawFrame, ffi_result};
@@ -163,7 +165,12 @@ impl Compare {
 }
 
 impl Preview {
-    fn new(window: *mut c_void, clip_window: *mut c_void, trace_vulkan_calls: bool) -> Result<Self> {
+    fn new(
+        window: *mut c_void,
+        clip_window: *mut c_void,
+        trace_vulkan_calls: bool,
+        luts: Option<SharedLuts>,
+    ) -> Result<Self> {
         let instance = vulkan_instance();
         let window = PreviewWindow::new(window, clip_window)?;
         // The window connection and AWT Canvas peer remain alive until preview_destroy.
@@ -201,7 +208,7 @@ impl Preview {
             }
         });
         let monitor = MonitorLut::new(&window, &device, &queue);
-        let renderer = Renderer::new(&device, config.format, "fragment_main");
+        let renderer = Renderer::new(&device, config.format, "fragment_main", luts);
         let reference = renderer.with_separate_parameters(&device);
         let histogram = Histogram::new(&device);
         let picture = renderer.picture(
@@ -365,6 +372,11 @@ impl Preview {
         cull: &[CullPane],
     ) -> Result<()> {
         self.check_device()?;
+        // Fetch new LUT assets before acquiring a presentation texture.
+        let _ready_lut = self.renderer.prepare_preview_lut(edit.lut);
+        let _ready_cull_luts: Vec<_> = cull.iter().zip(&self.cull).filter_map(|(pane, picture)| {
+            picture.as_ref()?.renderer.prepare_preview_lut(pane.edit.lut)
+        }).collect();
         let start = Instant::now();
         let [width, height] = extents;
         let [surface_width, surface_height] = surface_size;
@@ -565,10 +577,20 @@ impl Preview {
 
 #[unsafe(no_mangle)]
 extern "C" fn preview_create(window: *mut c_void, clip_window: *mut c_void) -> *mut Preview {
+    unsafe { preview_create_v2(window, clip_window, ptr::null()) }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn preview_create_v2(
+    window: *mut c_void,
+    clip_window: *mut c_void,
+    luts: *const SharedLuts,
+) -> *mut Preview {
+    let luts = unsafe { clone_luts(luts) };
     ffi_result(ptr::null_mut(), || {
         let trace = std::env::var_os("RAPIDRAW_VULKAN_DIAGNOSTICS").is_some_and(|v| v == "1");
         let preview = trace_vulkan(trace, "preview.create", || {
-            Preview::new(window, clip_window, trace)
+            Preview::new(window, clip_window, trace, luts)
         })?;
         Ok(Box::into_raw(Box::new(preview)))
     })
@@ -889,6 +911,7 @@ unsafe extern "C" fn preview_start_histogram_v3(
             ),
             _ => (&preview.picture, edit, mode as u32),
         };
+        let _ready_lut = preview.renderer.prepare_preview_lut(edit.lut);
         preview.renderer.update(
             &preview.queue,
             [1, 1],

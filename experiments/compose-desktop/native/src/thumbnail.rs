@@ -10,6 +10,7 @@ use rayon::prelude::*;
 use crate::export::{fit_longest_edge, load_raster_source};
 use crate::export_metadata::is_cr3;
 use crate::healing::{HealingStroke, PreparedHealing, parse_healing};
+use crate::lut::{SharedLuts, clone_luts};
 use crate::raw::{RawFrame, develop_file, ffi_result, ffi_string};
 use crate::recipe::Edit;
 use crate::renderer::{Picture, Renderer, SourceColor, Viewing, vulkan_instance};
@@ -31,11 +32,12 @@ struct ThumbnailRenderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
     renderer: Renderer,
+    luts: Option<SharedLuts>,
     source: Option<ThumbnailSource>,
 }
 
 impl ThumbnailRenderer {
-    fn new() -> Result<Self> {
+    fn new(luts: Option<SharedLuts>) -> Result<Self> {
         let adapter = pollster::block_on(vulkan_instance().request_adapter(
             &wgpu::RequestAdapterOptions {
                 power_preference: wgpu::PowerPreference::HighPerformance,
@@ -43,13 +45,14 @@ impl ThumbnailRenderer {
             },
         ))?;
         let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
-        let renderer = Renderer::new(&device, TARGET_FORMAT, "export_main");
+        let renderer = Renderer::new(&device, TARGET_FORMAT, "export_main", luts.clone());
         let decoding = rayon::ThreadPoolBuilder::new().num_threads(2).build()?;
         Ok(Self {
             decoding,
             device,
             queue,
             renderer,
+            luts,
             source: None,
         })
     }
@@ -269,8 +272,14 @@ impl ThumbnailRenderer {
 
 #[unsafe(no_mangle)]
 extern "C" fn thumbnail_renderer_create() -> *mut ThumbnailRenderer {
+    unsafe { thumbnail_renderer_create_v2(std::ptr::null()) }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn thumbnail_renderer_create_v2(luts: *const SharedLuts) -> *mut ThumbnailRenderer {
+    let luts = unsafe { clone_luts(luts) };
     ffi_result(std::ptr::null_mut(), || {
-        Ok(Box::into_raw(Box::new(ThumbnailRenderer::new()?)))
+        Ok(Box::into_raw(Box::new(ThumbnailRenderer::new(luts)?)))
     })
 }
 
@@ -336,6 +345,7 @@ unsafe extern "C" fn thumbnail_renderer_render_v2(
         let path = Path::new(unsafe { ffi_string(path)? });
         let key = unsafe { ffi_string(source_key)? };
         let edit = unsafe { Edit::read_wire(edit, edit_len)? };
+        let _ready_lut = edit.lut.prepare(renderer.luts.as_ref())?;
         renderer.load(path, key, unsafe { frame.as_ref() })?;
         let strokes = if healing.is_null() {
             Vec::new()

@@ -8,7 +8,8 @@ use windows::Win32::System::Com::{
     CoInitializeEx, CoTaskMemFree, CoUninitialize,
 };
 use windows::Win32::UI::Shell::{
-    FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, FileOpenDialog,
+    Common::COMDLG_FILTERSPEC, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR,
+    FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, FileOpenDialog,
     IFileOpenDialog, IShellItem, SHCreateItemFromParsingName, SIGDN_FILESYSPATH,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -37,23 +38,27 @@ fn wide(value: &str) -> Vec<u16> {
     value.encode_utf16().chain([0]).collect()
 }
 
-fn choose_folder(
+fn choose_path(
     owner: HWND,
     title: &str,
     initial: Option<&str>,
     accept: &str,
+    folder: bool,
 ) -> Result<Option<CString>> {
     let _com = Apartment::open()?;
     unsafe {
         let dialog: IFileOpenDialog =
             CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+        let kind = if folder { FOS_PICKFOLDERS } else { FOS_FILEMUSTEXIST };
         dialog.SetOptions(
-            dialog.GetOptions()?
-                | FOS_PICKFOLDERS
-                | FOS_FORCEFILESYSTEM
-                | FOS_PATHMUSTEXIST
-                | FOS_NOCHANGEDIR,
+            dialog.GetOptions()? | kind | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR,
         )?;
+        if !folder {
+            dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
+                pszName: w!("Color LUTs"),
+                pszSpec: w!("*.cube;*.3dl;*.png;*.jpg;*.jpeg;*.tif;*.tiff"),
+            }])?;
+        }
         dialog.SetTitle(PCWSTR(wide(title).as_ptr()))?;
         dialog.SetOkButtonLabel(PCWSTR(wide(accept).as_ptr()))?;
         if let Some(initial) = initial {
@@ -94,12 +99,30 @@ unsafe extern "C" fn windows_choose_folder(
         let initial = (!initial.is_null())
             .then(|| unsafe { ffi_string(initial) })
             .transpose()?;
-        let selected = choose_folder(
+        let selected = choose_path(
             HWND(owner),
             unsafe { ffi_string(title)? },
             initial,
             unsafe { ffi_string(accept)? },
+            true,
         )?;
+        unsafe { *output = selected.map_or(ptr::null_mut(), CString::into_raw) };
+        Ok(0)
+    })
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn windows_choose_lut(
+    owner: *mut c_void,
+    initial: *const c_char,
+    output: *mut *mut c_char,
+) -> c_int {
+    ffi_result(1, || {
+        ensure!(!owner.is_null() && !output.is_null(), "The LUT chooser has no owner.");
+        let initial = (!initial.is_null())
+            .then(|| unsafe { ffi_string(initial) })
+            .transpose()?;
+        let selected = choose_path(HWND(owner), "Import LUT", initial, "Import", false)?;
         unsafe { *output = selected.map_or(ptr::null_mut(), CString::into_raw) };
         Ok(0)
     })

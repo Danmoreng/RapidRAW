@@ -6,7 +6,7 @@ import kotlin.io.path.name
 
 internal enum class AdjustmentGroup(val bit: Int, val label: String) {
     Light(1, "Light and RAW profile"),
-    Color(2, "White balance, color and curves"),
+    Color(2, "White balance and color tools"),
     Detail(4, "Sharpening and noise reduction"),
     Geometry(8, "Crop, straighten and rotation"),
     Lens(16, "Lens corrections");
@@ -38,6 +38,7 @@ internal data class EditSelection(val edit: Edit, val groups: Set<AdjustmentGrou
             mixer = edit.mixer,
             grading = edit.grading,
             monochrome = edit.monochrome,
+            lut = edit.lut,
         )
         if (AdjustmentGroup.Detail in groups) result = result.copy(
             sharpening = edit.sharpening,

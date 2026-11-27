@@ -11,6 +11,10 @@ internal interface GtkDialogApi : Library {
     fun gtk_file_chooser_dialog_new(title: String, parent: Pointer?, action: Int, firstButton: String?): Pointer?
     fun gtk_file_chooser_set_current_folder(chooser: Pointer, folder: String): Int
     fun gtk_file_chooser_get_filename(chooser: Pointer): Pointer?
+    fun gtk_file_filter_new(): Pointer
+    fun gtk_file_filter_set_name(filter: Pointer, name: String)
+    fun gtk_file_filter_add_pattern(filter: Pointer, pattern: String)
+    fun gtk_file_chooser_add_filter(chooser: Pointer, filter: Pointer)
     fun gtk_message_dialog_new(parent: Pointer?, flags: Int, type: Int, buttons: Int, format: String,
         vararg arguments: Any): Pointer?
     fun gtk_window_set_title(window: Pointer, title: String)
@@ -52,16 +56,34 @@ internal class GtkDialogs : PlatformDialogs {
         }
     }
 
-    override fun chooseFolder(owner: Pointer, title: String, initial: Path?, accept: String): Path? {
+    override fun chooseFolder(owner: Pointer, title: String, initial: Path?, accept: String): Path? =
+        choosePath(owner, title, initial, accept, selectFolder)
+
+    override fun chooseLut(owner: Pointer, initial: Path?): Path? =
+        choosePath(owner, "Import LUT", initial, "_Import", openFile)
+
+    private fun choosePath(owner: Pointer, title: String, initial: Path?, accept: String, action: Int): Path? {
         val parent = NativeLong(Pointer.nativeValue(owner))
-        val dialog = checkNotNull(gtk.gtk_file_chooser_dialog_new(title, null, selectFolder, null))
+        val dialog = checkNotNull(gtk.gtk_file_chooser_dialog_new(title, null, action, null))
         try {
             initial?.let { gtk.gtk_file_chooser_set_current_folder(dialog, it.toString()) }
+            if (action == openFile) {
+                val filter = gtk.gtk_file_filter_new()
+                gtk.gtk_file_filter_set_name(filter, "Color LUTs")
+                for (extension in listOf("cube", "3dl", "png", "jpg", "jpeg", "tif", "tiff")) {
+                    val patterns = extension.fold(listOf("*.")) { prefixes, char ->
+                        val variants = listOf(char, char.uppercaseChar()).distinct()
+                        prefixes.flatMap { prefix -> variants.map { prefix + it } }
+                    }
+                    patterns.forEach { gtk.gtk_file_filter_add_pattern(filter, it) }
+                }
+                gtk.gtk_file_chooser_add_filter(dialog, filter)
+            }
             gtk.gtk_dialog_add_button(dialog, "_Cancel", cancelResponse)
             gtk.gtk_dialog_add_button(dialog, accept, acceptResponse)
             gtk.gtk_dialog_set_default_response(dialog, acceptResponse)
             if (show(dialog, parent) != acceptResponse) return null
-            val filename = checkNotNull(gtk.gtk_file_chooser_get_filename(dialog)) { "No folder was selected." }
+            val filename = checkNotNull(gtk.gtk_file_chooser_get_filename(dialog)) { "No path was selected." }
             return try {
                 Path.of(filename.getString(0, "UTF-8"))
             } finally {
@@ -111,6 +133,7 @@ internal class GtkDialogs : PlatformDialogs {
     }
 
     private companion object {
+        const val openFile = 0
         const val selectFolder = 2
         const val warningMessage = 1
         const val noButtons = 0

@@ -83,7 +83,7 @@ internal class EditedThumbnails {
             return cached.toComposeImageBitmap().also { memory[key] = it }
         }
 
-        val context = renderer ?: (nativeImages.thumbnail_renderer_create()
+        val context = renderer ?: (nativeImages.thumbnail_renderer_create_v2(Luts.handle)
             ?: error(nativeImages.image_error() ?: "Could not start the thumbnail renderer."))
             .also { renderer = it }
         val bytes = ByteArray(thumbnailEdge * thumbnailEdge * 4)

@@ -5,12 +5,15 @@ import com.sun.jna.ptr.PointerByReference
 import java.nio.file.Path
 
 internal class WindowsDialogs : PlatformDialogs {
-    override fun chooseFolder(owner: Pointer, title: String, initial: Path?, accept: String): Path? {
+    override fun chooseFolder(owner: Pointer, title: String, initial: Path?, accept: String): Path? =
+        selectPath { nativeImages.windows_choose_folder(owner, title, initial?.toString(), accept.removePrefix("_"), it) }
+
+    override fun chooseLut(owner: Pointer, initial: Path?): Path? =
+        selectPath { nativeImages.windows_choose_lut(owner, initial?.toString(), it) }
+
+    private fun selectPath(choose: (PointerByReference) -> Int): Path? {
         val result = PointerByReference()
-        checkNative(
-            nativeImages.windows_choose_folder(owner, title, initial?.toString(), accept.removePrefix("_"), result),
-            "Could not open the Windows folder chooser.",
-        )
+        checkNative(choose(result), "Could not open the Windows file chooser.")
         val path = result.value ?: return null
         try {
             return Path.of(path.getString(0, "UTF-8"))

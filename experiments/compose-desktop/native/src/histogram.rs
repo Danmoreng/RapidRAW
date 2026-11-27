@@ -39,7 +39,7 @@ impl Histogram {
         });
         let output = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Histogram counts"),
-            layout: &pipeline.get_bind_group_layout(1),
+            layout: &pipeline.get_bind_group_layout(2),
             entries: &[wgpu::BindGroupEntry {
                 binding: 0,
                 resource: counts.as_entire_binding(),
@@ -78,13 +78,15 @@ impl Histogram {
             picture.sampled_view(original),
             None,
         );
+        let lut = renderer.histogram_lut_group(&self.pipeline.get_bind_group_layout(1));
         let mut commands = device.create_command_encoder(&Default::default());
         commands.clear_buffer(&self.counts, 0, None);
         {
             let mut pass = commands.begin_compute_pass(&Default::default());
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &source, &[]);
-            pass.set_bind_group(1, &self.output, &[]);
+            pass.set_bind_group(1, &lut, &[]);
+            pass.set_bind_group(2, &self.output, &[]);
             pass.dispatch_workgroups(GROUPS, GROUPS, 1);
         }
         commands.copy_buffer_to_buffer(&self.counts, 0, &self.readback, 0, BYTES);

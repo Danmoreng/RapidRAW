@@ -748,7 +748,7 @@ internal class NativeViewport(
     }
 
     private fun runViewport(window: Pointer, clipWindow: Pointer) {
-        val preview = nativeCall { nativeImages.preview_create(window, clipWindow) }
+        val preview = nativeCall { nativeImages.preview_create_v2(window, clipWindow, Luts.handle) }
             ?: error(nativeImages.image_error()?.takeIf { it.isNotBlank() } ?: "Could not initialize the Vulkan viewport.")
         val trace = System.getenv("RAPIDRAW_COMPOSE_TRACE") != null
         try {

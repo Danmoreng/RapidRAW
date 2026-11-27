@@ -73,6 +73,7 @@ internal data class Photo(
     val id: PhotoId, val format: PhotoFormat, val raster: Path?,
     val storedRating: Int = 0, val storedFlag: PhotoFlag = PhotoFlag.None,
     val storedEdit: Edit? = null,
+    val storedFromSidecar: Boolean = false,
     val storedHealing: HealingRecipe = HealingRecipe.Empty,
     val storedOrganization: PhotoOrganization = PhotoOrganization(),
 ) {
@@ -127,7 +128,7 @@ internal data class PhotoSort(val column: PhotoColumn, val descending: Boolean =
 
 internal data class PhotoMetadata(
     val captured: LocalDateTime?, val seconds: Double?, val aperture: Double?,
-    val iso: Int?, val focalLength: Double?,
+    val iso: Int?, val focalLength: Double?, val camera: String?,
 ) {
     val shutterLabel: String? get() = seconds?.let {
         if (it >= 1.0) "${decimal(it)} s"
@@ -148,10 +149,14 @@ internal fun readPhotoMetadata(photo: Photo): PhotoMetadata {
     if (photo.format == PhotoFormat.Raw) {
         val timestamp = ByteArray(20)
         val values = DoubleArray(4)
-        checkNative(nativeImages.raw_photo_metadata(photo.path.toString(), timestamp, values), "Could not read RAW metadata.")
+        val identity = ByteArray(256)
+        checkNative(nativeImages.raw_photo_metadata_v2(photo.path.toString(), timestamp, values, identity),
+            "Could not read RAW metadata.")
+        val camera = identity.toString(Charsets.UTF_8).substringBefore('\u0000').split('\n', limit = 2)
         return PhotoMetadata(
             parseExifTime(timestamp.toString(Charsets.US_ASCII).trimEnd('\u0000')),
             values[0].positive(), values[1].positive(), values[2].positive()?.roundToInt(), values[3].positive(),
+            cameraLabel(camera.firstOrNull(), camera.getOrNull(1)),
         )
     }
     val metadata = ImageMetadataReader.readMetadata(photo.path.toFile())
@@ -165,10 +170,11 @@ internal fun readPhotoMetadata(photo: Photo): PhotoMetadata {
         exif?.getDoubleObject(ExifSubIFDDirectory.TAG_FNUMBER)?.positive(),
         exif?.getInteger(ExifSubIFDDirectory.TAG_ISO_EQUIVALENT)?.takeIf { it > 0 },
         exif?.getDoubleObject(ExifSubIFDDirectory.TAG_FOCAL_LENGTH)?.positive(),
+        cameraLabel(ifd0?.getString(ExifIFD0Directory.TAG_MAKE), ifd0?.getString(ExifIFD0Directory.TAG_MODEL)),
     )
 }
 
-private fun photoFormat(path: Path): PhotoFormat? = when (path.extension.lowercase(Locale.ROOT)) {
+internal fun photoFormat(path: Path): PhotoFormat? = when (path.extension.lowercase(Locale.ROOT)) {
     "cr3" -> PhotoFormat.Raw
     "jpg", "jpeg" -> PhotoFormat.Jpeg
     "png" -> PhotoFormat.Png

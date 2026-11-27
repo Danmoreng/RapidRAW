@@ -3,6 +3,7 @@ package rapidraw.compose
 import com.sun.jna.Library
 import com.sun.jna.Native
 import com.sun.jna.Pointer
+import com.sun.jna.ptr.IntByReference
 import com.sun.jna.ptr.PointerByReference
 import java.nio.file.Files
 import java.nio.file.Path
@@ -50,9 +51,9 @@ interface PreviewLibrary : Library {
     fun heal_prepare_raw(raw: Pointer, recipe: String): Pointer?
     fun heal_prepare_raster(rgba: ByteArray, length: Long, width: Int, height: Int, recipe: String): Pointer?
     fun heal_release_patch(patch: Pointer)
-    fun sidecar_load_for_photo_v3(
+    fun sidecar_load_for_photo_v4(
         path: String, copy: Int, edit: FloatArray, editLength: Long, metadata: IntArray, tags: PointerByReference,
-        healing: PointerByReference,
+        healing: PointerByReference, hasSavedRecipe: IntByReference,
     ): Int
     fun sidecar_save_for_photo_v3(
         path: String, copy: Int, create: Int, edit: FloatArray, editLength: Long, rating: Int,
@@ -70,7 +71,7 @@ interface PreviewLibrary : Library {
     fun preset_load(path: String, edit: FloatArray, editLength: Long, groups: IntArray): Int
     fun preset_save(path: String, edit: FloatArray, editLength: Long, groups: Int): Int
     fun export_capture_time(source: String, timestamp: ByteArray): Int
-    fun raw_photo_metadata(source: String, timestamp: ByteArray, values: DoubleArray): Int
+    fun raw_photo_metadata_v2(source: String, timestamp: ByteArray, values: DoubleArray, camera: ByteArray): Int
     fun export_photo_configured_v3(path: String, output: String, edit: FloatArray, editLength: Long,
         settings: IntArray, healing: String, request: Pointer): Int
 }
@@ -193,14 +194,18 @@ internal fun guidedPerspectiveCrop(guides: List<PerspectiveGuide>, width: Int, h
     return Crop(crop[0], crop[1], crop[2], crop[3])
 }
 
-internal fun loadRecipe(photo: PhotoId): Recipe {
+internal data class SavedRecipe(val recipe: Recipe, val exists: Boolean)
+
+internal fun loadSavedRecipe(photo: PhotoId): SavedRecipe {
     val edit = FloatArray(Edit.NATIVE_LENGTH)
     val metadata = IntArray(3)
     val tagBuffer = PointerByReference()
     val healingBuffer = PointerByReference()
+    val hasSavedRecipe = IntByReference()
     checkNative(
-        nativeImages.sidecar_load_for_photo_v3(
+        nativeImages.sidecar_load_for_photo_v4(
             photo.source.toString(), photo.copy, edit, edit.size.toLong(), metadata, tagBuffer, healingBuffer,
+            hasSavedRecipe,
         ),
         "Could not read sidecar.",
     )
@@ -210,7 +215,8 @@ internal fun loadRecipe(photo: PhotoId): Recipe {
         val tags = tagPointer?.getString(0, "UTF-8")?.split('\n').orEmpty()
         val healing = healingPointer?.getString(0, "UTF-8")?.let(::HealingRecipe) ?: HealingRecipe.Empty
         val organization = PhotoOrganization(PhotoColorLabel.entries[metadata[2]], tags)
-        return Recipe(Edit.fromNative(edit), metadata[0], PhotoFlag.entries[metadata[1]], organization, healing)
+        val recipe = Recipe(Edit.fromNative(edit), metadata[0], PhotoFlag.entries[metadata[1]], organization, healing)
+        return SavedRecipe(recipe, hasSavedRecipe.value != 0)
     } finally {
         tagPointer?.let(nativeImages::sidecar_free_tags)
         healingPointer?.let(nativeImages::sidecar_free_healing)

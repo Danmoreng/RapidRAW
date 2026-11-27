@@ -58,7 +58,13 @@ fun main(args: Array<String>) {
     val saved = if (pattern) WorkspaceLayout() else WorkspaceLayout.load()
     val layout = initialFolder?.let(saved::withSource) ?: saved
     val folder = initialFolder?.toAbsolutePath()?.normalize() ?: layout.folder?.takeIf { Files.isDirectory(it) }
-    EventQueue.invokeLater { openEditor(folder, layout, pattern) }
+    val defaults = if (pattern) CameraDefaults(CameraDefaultSettings()) else runCatching {
+        CameraDefaults(CameraDefaultsStore.load())
+    }.getOrElse { problem ->
+        System.err.println("Could not load camera defaults: ${problem.message}")
+        CameraDefaults(CameraDefaultSettings())
+    }
+    EventQueue.invokeLater { openEditor(folder, layout, pattern, defaults) }
 }
 
 internal enum class ExportFormat(val extension: String, val code: Int) {
@@ -66,7 +72,7 @@ internal enum class ExportFormat(val extension: String, val code: Int) {
     Tiff("tiff", 1),
 }
 
-private fun openEditor(initialFolder: Path?, layout: WorkspaceLayout, pattern: Boolean) {
+private fun openEditor(initialFolder: Path?, layout: WorkspaceLayout, pattern: Boolean, defaults: CameraDefaults) {
     val windowBackground = Color(windowBackgroundRgb)
     val window = JFrame("RapidRAW Compose Desktop").apply {
         background = windowBackground
@@ -87,7 +93,7 @@ private fun openEditor(initialFolder: Path?, layout: WorkspaceLayout, pattern: B
         onHealingStroke = { points, radius, displayed -> state.paintHealingStroke(points, radius, displayed) },
         onHealingFailure = { state.showNotice(it) },
     )
-    state = EditorState(viewport, pattern)
+    state = EditorState(viewport, pattern, defaults)
     val workspace = WorkspaceUi(layout)
     var fullscreen by mutableStateOf(false)
     var fullscreenDevice: java.awt.GraphicsDevice? = null
@@ -231,6 +237,7 @@ private fun openEditor(initialFolder: Path?, layout: WorkspaceLayout, pattern: B
 internal class EditorState(
     private val viewport: NativeViewport,
     testPattern: Boolean,
+    defaults: CameraDefaults,
 ) {
     private val io = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(2))
     private val sidecarIo = Dispatchers.IO.limitedParallelism(1)
@@ -254,6 +261,10 @@ internal class EditorState(
         private set
     private var folderPhotos by mutableStateOf(emptyList<Photo>())
     private var photoMetadata by mutableStateOf(emptyMap<Path, PhotoMetadata>())
+    var cameraDefaults by mutableStateOf(defaults)
+        private set
+    val currentCamera: String? get() = selected?.let(::metadataOf)?.camera
+    val knownCameras: List<String> get() = photoMetadata.values.mapNotNull { it.camera }.distinct().sorted()
     val folderPhotoCount get() = folderPhotos.size
     var photoSearch by mutableStateOf("")
         private set
@@ -445,10 +456,11 @@ internal class EditorState(
             val result = runCatching {
                 scanPhotos(directory).map { photo ->
                     ensureActive()
-                    val recipe = runCatching { loadRecipe(photo.id) }.getOrNull()
+                    val saved = runCatching { loadSavedRecipe(photo.id) }.getOrNull()
+                    val recipe = saved?.recipe
                     photo.copy(
                         storedRating = recipe?.rating ?: 0, storedFlag = recipe?.flag ?: PhotoFlag.None,
-                        storedEdit = recipe?.edit,
+                        storedEdit = recipe?.edit, storedFromSidecar = saved?.exists != false,
                         storedHealing = recipe?.healing ?: HealingRecipe.Empty,
                         storedOrganization = recipe?.organization ?: PhotoOrganization(),
                     )
@@ -480,6 +492,25 @@ internal class EditorState(
 
     fun metadataOf(photo: Photo): PhotoMetadata? = photoMetadata[photo.path]
 
+    fun updateCameraDefaults(defaults: CameraDefaults) {
+        cameraDefaults = defaults
+    }
+
+    private fun loadPhotoRecipe(id: PhotoId): Recipe {
+        val saved = loadSavedRecipe(id)
+        if (saved.exists) return saved.recipe
+        val format = photoFormat(id.source) ?: return saved.recipe
+        val defaults = cameraDefaults
+        if (!defaults.appliesTo(format)) return saved.recipe
+        val camera = if (defaults.usesCameraMetadata) {
+            photoMetadata[id.source]?.camera ?: runCatching {
+                readPhotoMetadata(Photo(id, format, null)).camera
+            }.getOrNull()
+        } else null
+        val edit = defaults.initialEdit(format, camera) ?: return saved.recipe
+        return saved.recipe.copy(edit = edit)
+    }
+
     fun searchPhotos(query: String) {
         if (photoSearch == query) return
         photoSearch = query
@@ -501,7 +532,9 @@ internal class EditorState(
 
     fun thumbnailEditOf(photo: Photo): ThumbnailEdits? {
         val committed = sessions[photo.id]?.committed
-        val edit = committed?.edit ?: photo.storedEdit ?: return null
+        val edit = committed?.edit ?: if (photo.storedFromSidecar) photo.storedEdit
+            else cameraDefaults.initialEdit(photo.format, metadataOf(photo)?.camera)
+        if (edit == null) return null
         val healing = committed?.healing ?: photo.storedHealing
         return ThumbnailEdits(edit, healing).takeUnless { edit == uneditedThumbnail && healing == HealingRecipe.Empty }
     }
@@ -604,7 +637,7 @@ internal class EditorState(
         io.launch {
             val recipes = missing.associateWith { path ->
                 ensureActive()
-                runCatching { loadRecipe(path) }
+                runCatching { loadPhotoRecipe(path) }
             }
             EventQueue.invokeLater {
                 if (closed) return@invokeLater
@@ -645,7 +678,7 @@ internal class EditorState(
             // Each source is developed once, even when several virtual copies are compared.
             for ((source, variants) in compare.groupBy { it.path }) {
                 ensureActive()
-                val recipes = variants.associate { it.id to runCatching { loadRecipe(it.id) } }
+                val recipes = variants.associate { it.id to runCatching { loadPhotoRecipe(it.id) } }
                 val loaded = runCatching { loadPhotoPreview(variants.first(), generation) }
                 loaded.exceptionOrNull()?.let { if (it is CancellationException) throw it }
                 EventQueue.invokeLater {
@@ -810,7 +843,7 @@ internal class EditorState(
         session = sessions[photo.id]
         val readRecipe = session == null
         previewJob = io.launch {
-            val recipe = if (readRecipe) runCatching { loadRecipe(photo.id) } else null
+            val recipe = if (readRecipe) runCatching { loadPhotoRecipe(photo.id) } else null
             var developed: PreviewImage? = null
             try {
                 ensureActive()
@@ -1015,7 +1048,7 @@ internal class EditorState(
         io.launch(sidecarIo) {
             val result = runCatching {
                 check(Files.isRegularFile(photo.path)) { "Photo file is missing." }
-                val recipe = snapshot ?: loadRecipe(photo.id)
+                val recipe = snapshot ?: loadPhotoRecipe(photo.id)
                 var id = PhotoId(photo.path, Math.incrementExact(lastCopy))
                 while (Files.exists(id.sidecar, LinkOption.NOFOLLOW_LINKS)) {
                     id = id.copy(copy = Math.incrementExact(id.copy))
@@ -1029,8 +1062,11 @@ internal class EditorState(
                 if (generation == folderGeneration) {
                     result.onSuccess { (id, recipe) ->
                         sessionFor(id, recipe)
-                        folderPhotos = folderPhotos + photo.copy(id = id, storedRating = recipe.rating,
-                            storedFlag = recipe.flag, storedOrganization = recipe.organization)
+                        folderPhotos = folderPhotos + photo.copy(
+                            id = id, storedRating = recipe.rating, storedFlag = recipe.flag,
+                            storedEdit = recipe.edit, storedFromSidecar = true, storedHealing = recipe.healing,
+                            storedOrganization = recipe.organization,
+                        )
                         updateFilteredPhotos()
                         if (selected?.id == photo.id) {
                             val index = photos.indexOfFirst { it.id == id }
@@ -1202,7 +1238,7 @@ internal class EditorState(
                     ensureActive()
                     try {
                         check(Files.isRegularFile(photo.path)) { "Photo file is missing." }
-                        loadRecipe(photo.id)
+                        loadPhotoRecipe(photo.id)
                     } catch (failure: Exception) {
                         throw IllegalStateException("${photo.name} — ${failure.message ?: "Could not read edits."}", failure)
                     }
@@ -1259,7 +1295,7 @@ internal class EditorState(
                     if (request.cancelled) break
                     val progress = ExportProgress(completed, snapshots.size, id.name)
                     EventQueue.invokeLater { if (!closed && exportRequest === request) exportProgress = progress }
-                    val effective = cached ?: loadRecipe(id)
+                    val effective = cached ?: loadPhotoRecipe(id)
                     val time = if (template.needsCaptureTime) exportCaptureTime(source) else null
                     val stem = template.stem(id.exportStem, index + 1, snapshots.size, time)
                     val format = options.format

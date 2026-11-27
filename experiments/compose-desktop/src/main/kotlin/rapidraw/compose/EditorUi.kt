@@ -1586,7 +1586,7 @@ private fun PanelTitle(
 }
 
 @Composable
-private fun Detail(text: String, error: Boolean = false, numeric: Boolean = false) {
+internal fun Detail(text: String, error: Boolean = false, numeric: Boolean = false) {
     Text(
         text,
         color = if (error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,

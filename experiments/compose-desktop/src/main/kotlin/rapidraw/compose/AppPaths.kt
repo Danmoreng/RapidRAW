@@ -1,7 +1,11 @@
 package rapidraw.compose
 
 import com.sun.jna.Platform
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.StandardCopyOption
+import java.util.Properties
 
 private fun environmentPath(name: String): Path? = System.getenv(name)?.takeIf(String::isNotBlank)?.let(Path::of)
 
@@ -16,3 +20,18 @@ internal val composeConfigDirectory: Path
 internal val composeCacheDirectory: Path
     get() = if (Platform.isWindows()) windowsData.resolve("Cache") else
         (environmentPath("XDG_CACHE_HOME") ?: userHome.resolve(".cache")).resolve("rapidraw-compose")
+
+internal fun writeProperties(destination: Path, values: Properties, title: String) {
+    Files.createDirectories(destination.parent)
+    val temporary = Files.createTempFile(destination.parent, destination.fileName.toString(), ".tmp")
+    try {
+        Files.newOutputStream(temporary).use { values.store(it, title) }
+        try {
+            Files.move(temporary, destination, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        } catch (_: AtomicMoveNotSupportedException) {
+            Files.move(temporary, destination, StandardCopyOption.REPLACE_EXISTING)
+        }
+    } finally {
+        Files.deleteIfExists(temporary)
+    }
+}

@@ -151,16 +151,9 @@ fn from_compose(bytes: &[u8]) -> Result<Sidecar> {
     Ok(sidecar)
 }
 
-fn legacy(path: &Path) -> Result<Sidecar> {
+fn legacy(path: &Path) -> Result<Option<Sidecar>> {
     let Some(bytes) = read_optional(&sibling(path, ".rrdata"))? else {
-        return Ok(Sidecar {
-            version: BASE_VERSION,
-            edit: Edit::default(),
-            rating: 0,
-            flag: None,
-            organization: Organization::default(),
-            healing: Vec::new(),
-        });
+        return Ok(None);
     };
     let data: Value = serde_json::from_slice(&bytes).context("RapidRAW sidecar is damaged.")?;
     let floats = &data["adjustments"];
@@ -182,7 +175,7 @@ fn legacy(path: &Path) -> Result<Sidecar> {
         .clone()
         .filter_map(|tag| tag.strip_prefix("color:"))
         .find_map(|name| ColorLabel::deserialize(Value::String(name.to_owned())).ok());
-    Ok(Sidecar {
+    Ok(Some(Sidecar {
         version: BASE_VERSION,
         edit: Edit::from_values(edit.values())?,
         rating: data["rating"].as_u64().unwrap_or(0).min(5) as u8,
@@ -196,7 +189,7 @@ fn legacy(path: &Path) -> Result<Sidecar> {
             tags: clean_tags(tags.filter_map(|tag| tag.strip_prefix("user:"))),
         },
         healing: Vec::new(),
-    })
+    }))
 }
 
 fn compose_sidecar(source: &Path, copy: u32) -> PathBuf {
@@ -207,12 +200,25 @@ fn compose_sidecar(source: &Path, copy: u32) -> PathBuf {
     }
 }
 
-fn load(source: &Path, copy: u32) -> Result<Sidecar> {
-    match read_optional(&compose_sidecar(source, copy))? {
-        Some(bytes) => from_compose(&bytes),
-        None if copy == 0 => legacy(source),
-        None => anyhow::bail!("The virtual copy sidecar is missing."),
+fn load(source: &Path, copy: u32) -> Result<(Sidecar, bool)> {
+    if let Some(bytes) = read_optional(&compose_sidecar(source, copy))? {
+        return Ok((from_compose(&bytes)?, true));
     }
+    ensure!(copy == 0, "The virtual copy sidecar is missing.");
+    if let Some(sidecar) = legacy(source)? {
+        return Ok((sidecar, true));
+    }
+    Ok((
+        Sidecar {
+            version: BASE_VERSION,
+            edit: Edit::default(),
+            rating: 0,
+            flag: None,
+            organization: Organization::default(),
+            healing: Vec::new(),
+        },
+        false,
+    ))
 }
 
 fn save(
@@ -235,7 +241,7 @@ fn save(
         } else {
             ensure!(copy == 0, "The virtual copy sidecar is missing.");
             if organization.is_none() {
-                legacy(source).ok()
+                legacy(source).ok().flatten()
             } else {
                 None
             }
@@ -337,7 +343,7 @@ unsafe extern "C" fn sidecar_load_for_photo(
             !edit.is_null() && Edit::accepts_length(edit_length) && !metadata.is_null(),
             "Invalid sidecar output."
         );
-        let sidecar = load(Path::new(unsafe { ffi_string(source)? }), copy)?;
+        let (sidecar, _) = load(Path::new(unsafe { ffi_string(source)? }), copy)?;
         unsafe {
             sidecar.edit.write_wire(edit, edit_length);
             *metadata = [i32::from(sidecar.rating), Flag::code(sidecar.flag)];
@@ -378,6 +384,22 @@ unsafe extern "C" fn sidecar_load_for_photo_v3(
     tags: *mut *mut c_char,
     healing: *mut *mut c_char,
 ) -> c_int {
+    unsafe {
+        sidecar_load_for_photo_v4(source, copy, edit, edit_length, metadata, tags, healing, ptr::null_mut())
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn sidecar_load_for_photo_v4(
+    source: *const c_char,
+    copy: u32,
+    edit: *mut f32,
+    edit_length: usize,
+    metadata: *mut [c_int; 3],
+    tags: *mut *mut c_char,
+    healing: *mut *mut c_char,
+    has_saved_recipe: *mut c_int,
+) -> c_int {
     ffi_result(1, || {
         ensure!(
             !edit.is_null()
@@ -386,7 +408,7 @@ unsafe extern "C" fn sidecar_load_for_photo_v3(
                 && !tags.is_null(),
             "Invalid sidecar output."
         );
-        let sidecar = load(Path::new(unsafe { ffi_string(source)? }), copy)?;
+        let (sidecar, saved) = load(Path::new(unsafe { ffi_string(source)? }), copy)?;
         let tag_string = (!sidecar.organization.tags.is_empty())
             .then(|| CString::new(sidecar.organization.tags.join("\n")))
             .transpose()?;
@@ -408,6 +430,9 @@ unsafe extern "C" fn sidecar_load_for_photo_v3(
             *tags = tag_string.map_or(ptr::null_mut(), CString::into_raw);
             if !healing.is_null() {
                 *healing = healing_string.map_or(ptr::null_mut(), CString::into_raw);
+            }
+            if !has_saved_recipe.is_null() {
+                *has_saved_recipe = c_int::from(saved);
             }
         }
         Ok(0)

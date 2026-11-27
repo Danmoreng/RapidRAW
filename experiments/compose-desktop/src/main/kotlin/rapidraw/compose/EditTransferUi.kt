@@ -44,6 +44,7 @@ internal fun EditMenu(state: EditorState, photoViewport: Container) {
     var browsePresets by remember(currentPhoto) { mutableStateOf(false) }
     var dialog by remember { mutableStateOf<EditDialog?>(null) }
     var removeCopy by remember { mutableStateOf<PhotoId?>(null) }
+    var cameraDefaults by remember { mutableStateOf(false) }
     val enabled = state.canCopyEdits || state.canApplyEdits || state.canSaveAll || state.canCreateCopy
     Box {
         Action("Edits ▾", {
@@ -64,6 +65,10 @@ internal fun EditMenu(state: EditorState, photoViewport: Container) {
                         dialog = item
                     }
                 }
+            }
+            EditorDropdownItem("Camera defaults…", selected = false) {
+                open = false
+                cameraDefaults = true
             }
             EditorDropdownItem("Save all edits", selected = false, enabled = state.canSaveAll) {
                 open = false
@@ -91,6 +96,7 @@ internal fun EditMenu(state: EditorState, photoViewport: Container) {
     dialog?.let { mode ->
         TransferDialog(state, mode, close = { dialog = null })
     }
+    if (cameraDefaults) CameraDefaultsDialog(state, photoViewport, close = { cameraDefaults = false })
     removeCopy?.let { copy ->
         AlertDialog(
             onDismissRequest = { removeCopy = null },

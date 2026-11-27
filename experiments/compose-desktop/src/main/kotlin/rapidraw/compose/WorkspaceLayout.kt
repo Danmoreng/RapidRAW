@@ -3,10 +3,8 @@ package rapidraw.compose
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.StandardCopyOption
 import java.util.Properties
 
 internal enum class ToolSection(val label: String) {
@@ -103,18 +101,7 @@ internal data class WorkspaceLayout(
             for ((index, source) in sources.withIndex()) setProperty("source.$index", source.toString())
             setProperty("photoTable", photoTable.toString())
         }
-        Files.createDirectories(destination.parent)
-        val temporary = Files.createTempFile(destination.parent, "workspace-", ".tmp")
-        try {
-            Files.newOutputStream(temporary).use { values.store(it, "RapidRAW Compose workspace") }
-            try {
-                Files.move(temporary, destination, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
-            } catch (_: AtomicMoveNotSupportedException) {
-                Files.move(temporary, destination, StandardCopyOption.REPLACE_EXISTING)
-            }
-        } finally {
-            Files.deleteIfExists(temporary)
-        }
+        writeProperties(destination, values, "RapidRAW Compose workspace")
     }
 }
 

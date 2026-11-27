@@ -1,6 +1,7 @@
 use std::ffi::{c_char, c_int};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
+use std::ptr;
 
 use anyhow::{Result, ensure};
 use little_exif::exif_tag::ExifTag;
@@ -120,10 +121,29 @@ unsafe extern "C" fn raw_photo_metadata(
     date: *mut [u8; 20],
     values: *mut [f64; 4],
 ) -> c_int {
+    unsafe { raw_photo_metadata_v2(path, date, values, ptr::null_mut()) }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn raw_photo_metadata_v2(
+    path: *const c_char,
+    date: *mut [u8; 20],
+    values: *mut [f64; 4],
+    camera: *mut [u8; 256],
+) -> c_int {
     ffi_result(1, || {
         ensure!(!date.is_null() && !values.is_null(), "Missing photo metadata output.");
         let path = Path::new(unsafe { ffi_string(path)? });
+        if !camera.is_null() {
+            unsafe { *camera = [0; 256] };
+        }
         if let Some(metadata) = read_cr3_metadata(path) {
+            if !camera.is_null() {
+                let key = format!("{}\n{}", metadata.make.trim(), metadata.model.trim());
+                if key.len() < 256 {
+                    unsafe { (&mut *camera)[..key.len()].copy_from_slice(key.as_bytes()) };
+                }
+            }
             let exif = metadata.exif;
             let ratio = |value: Option<Rational>| {
                 value.filter(|r| r.d != 0).map_or(0.0, |r| f64::from(r.n) / f64::from(r.d))

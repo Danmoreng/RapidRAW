@@ -135,6 +135,10 @@ private fun openEditor(initialFolder: Path?, layout: WorkspaceLayout, pattern: B
     bind("ctrl Z", action = state::undo)
     bind("ctrl Y", action = state::redo)
     bind("F", { !state.libraryVisible && !dialogs.active }, toggleFullscreen)
+    val docksVisible = { !state.libraryVisible && state.cullPhotos == null && !dialogs.active }
+    bind("released F6", docksVisible) { workspace.toggleDock(DockPanel.Filmstrip) }
+    bind("released F7", docksVisible) { workspace.toggleDock(DockPanel.Library) }
+    bind("released F8", docksVisible) { workspace.toggleDock(DockPanel.Adjustments) }
     bind("ESCAPE", {
         state.cropping || state.pickingWhiteBalance || state.comparison != Comparison.Off || state.cullPhotos != null ||
             fullscreen || (!state.libraryVisible && !state.pattern && state.folder != null)

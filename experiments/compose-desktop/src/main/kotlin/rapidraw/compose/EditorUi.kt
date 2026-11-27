@@ -16,6 +16,7 @@ import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.gestures.scrollBy
@@ -38,7 +39,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -101,8 +101,10 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -136,6 +138,7 @@ import kotlinx.coroutines.withContext
 
 private val matte = Color(photoMatteChannel, photoMatteChannel, photoMatteChannel)
 private val dockHandleSize = 14.dp
+private val dockCollapseOvershoot = 12.dp
 private val minimumLibraryWidth = 132.dp
 private val minimumAdjustmentWidth = 146.dp
 private val minimumPreviewWidth = 300.dp
@@ -255,13 +258,9 @@ private fun EditorPanels(
 
         Row(Modifier.fillMaxSize()) {
             if (libraryOpen) LibraryPanel(state, viewport.component, Modifier.width(libraryWidth).fillMaxHeight(), chooseFolder)
-            DockHandle(DockPanel.Library, workspace, handle, startResize) { delta ->
-                workspace.update {
-                    val other = if (adjustmentsOpen) this.adjustmentWidth?.dp ?: defaultAdjustments else 0.dp
-                    val limit = (availablePanelsWidth - other).coerceAtLeast(minimumLibraryWidth)
-                    copy(libraryWidth = ((this.libraryWidth?.dp ?: defaultLibrary) + delta)
-                        .coerceIn(minimumLibraryWidth, limit).value)
-                }
+            val libraryLimit = (availablePanelsWidth - adjustmentWidth).coerceAtLeast(minimumLibraryWidth)
+            DockHandle(DockPanel.Library, workspace, handle, libraryWidth, minimumLibraryWidth..libraryLimit, startResize) { width ->
+                workspace.update { copy(libraryWidth = width.value) }
             }
             BoxWithConstraints(Modifier.weight(1f).fillMaxHeight()) {
                 val maxFilmstripHeight = (maxHeight * 0.45f)
@@ -271,13 +270,10 @@ private fun EditorPanels(
                     if (state.photos.isNotEmpty()) FilmstripDock(state, workspace, maxFilmstripHeight)
                 }
             }
-            DockHandle(DockPanel.Adjustments, workspace, handle, startResize) { delta ->
-                workspace.update {
-                    val other = if (libraryOpen) this.libraryWidth?.dp ?: defaultLibrary else 0.dp
-                    val limit = (availablePanelsWidth - other).coerceAtLeast(minimumAdjustmentWidth)
-                    copy(adjustmentWidth = ((this.adjustmentWidth?.dp ?: defaultAdjustments) - delta)
-                        .coerceIn(minimumAdjustmentWidth, limit).value)
-                }
+            val adjustmentLimit = (availablePanelsWidth - libraryWidth).coerceAtLeast(minimumAdjustmentWidth)
+            DockHandle(DockPanel.Adjustments, workspace, handle, adjustmentWidth,
+                minimumAdjustmentWidth..adjustmentLimit, startResize) { width ->
+                workspace.update { copy(adjustmentWidth = width.value) }
             }
             if (adjustmentsOpen) {
                 AdjustmentPanel(state, viewport, workspace, Modifier.width(adjustmentWidth).fillMaxHeight(), showExport)
@@ -289,95 +285,99 @@ private fun EditorPanels(
 @Composable
 private fun DockHandle(
     panel: DockPanel, workspace: WorkspaceUi, modifier: Modifier,
-    startResize: () -> Unit = {}, resizeBy: (Dp) -> Unit,
+    size: Dp, sizeRange: ClosedRange<Dp>, startResize: () -> Unit = {}, resizeTo: (Dp) -> Unit,
 ) {
     val hidden = panel in workspace.layout.hiddenDocks
     val bottom = panel == DockPanel.Filmstrip
-    val colors = MaterialTheme.colorScheme
-
-    Box(modifier.background(colors.background)) {
-        if (!hidden) {
-            val interactions = remember { MutableInteractionSource() }
-            val hovered by interactions.collectIsHoveredAsState()
-            val dragged by interactions.collectIsDraggedAsState()
-            val focused by interactions.collectIsFocusedAsState()
-            val density = LocalDensity.current
-            val drag = rememberDraggableState { pixels -> resizeBy(with(density) { pixels.toDp() }) }
-            val cursor = remember(bottom) {
-                PointerIcon(Cursor.getPredefinedCursor(if (bottom) Cursor.N_RESIZE_CURSOR else Cursor.E_RESIZE_CURSOR))
-            }
-            Box(
-                modifier = Modifier.matchParentSize()
-                    .semantics { contentDescription = "Resize ${panel.label}" }
-                    .onKeyEvent {
-                        if (it.type != KeyEventType.KeyDown) return@onKeyEvent false
-                        val negative = if (bottom) Key.DirectionUp else Key.DirectionLeft
-                        val positive = if (bottom) Key.DirectionDown else Key.DirectionRight
-                        val delta = when (it.key) {
-                            negative -> (-12).dp
-                            positive -> 12.dp
-                            else -> return@onKeyEvent false
-                        }
-                        startResize()
-                        resizeBy(delta)
-                        true
-                    }
-                    .focusable(interactionSource = interactions)
-                    .pointerHoverIcon(cursor)
-                    .hoverable(interactions)
-                    .draggable(
-                        state = drag,
-                        orientation = if (bottom) Orientation.Vertical else Orientation.Horizontal,
-                        interactionSource = interactions,
-                        onDragStarted = { startResize() },
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                val grip = if (bottom) Modifier.size(35.dp, 2.dp) else Modifier.size(2.dp, 26.dp)
-                Box(grip.clip(RoundedCornerShape(1.dp))
-                    .background(if (hovered || dragged || focused) colors.primary else colors.outline))
-            }
-        }
-
-        val toggle = if (hidden) {
-            Modifier.matchParentSize()
-        } else if (bottom) {
-            Modifier.align(Alignment.Center).offset(x = 49.dp).size(38.dp, dockHandleSize)
-        } else {
-            Modifier.align(Alignment.Center).offset(y = (-36).dp).size(dockHandleSize, 36.dp)
-        }
-        DockToggle(panel, hidden, toggle) { workspace.toggleDock(panel) }
-    }
-}
-
-@Composable
-private fun DockToggle(panel: DockPanel, hidden: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    val direction = if (panel == DockPanel.Library) 1 else -1
     val colors = MaterialTheme.colorScheme
     val interactions = remember { MutableInteractionSource() }
     val hovered by interactions.collectIsHoveredAsState()
+    val dragged by interactions.collectIsDraggedAsState()
     val focused by interactions.collectIsFocusedAsState()
-    val hand = remember { PointerIcon(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR)) }
-    val label = if (hidden) "Show ${panel.label}" else "Hide ${panel.label}"
-    val bottom = panel == DockPanel.Filmstrip
-    val forward = (panel != DockPanel.Library) xor hidden
+    val focus = remember { FocusRequester() }
+    val density = LocalDensity.current
+    val cursor = remember(hidden, bottom) {
+        PointerIcon(Cursor.getPredefinedCursor(when {
+            hidden -> Cursor.HAND_CURSOR
+            bottom -> Cursor.N_RESIZE_CURSOR
+            else -> Cursor.E_RESIZE_CURSOR
+        }))
+    }
+    var sizeBeforeDrag by remember { mutableStateOf(size) }
+    var requestedSize by remember { mutableStateOf(size) }
+    val drag = rememberDraggableState { pixels ->
+        if (panel !in workspace.layout.hiddenDocks) {
+            // Retain the overshoot after the visible panel reaches its minimum.
+            requestedSize = (requestedSize + with(density) { pixels.toDp() } * direction)
+                .coerceAtMost(sizeRange.endInclusive)
+            if (requestedSize < sizeRange.start - dockCollapseOvershoot) {
+                resizeTo(sizeBeforeDrag.coerceIn(sizeRange))
+                workspace.toggleDock(panel)
+            } else {
+                resizeTo(requestedSize.coerceIn(sizeRange))
+            }
+        }
+    }
 
     Box(
-        modifier
-            .pointerHoverIcon(hand)
+        modifier.background(colors.background)
+            .semantics {
+                contentDescription = "${panel.label} divider"
+                stateDescription = if (hidden) "Collapsed" else "Expanded"
+                onClick(if (hidden) "Show ${panel.label}" else "Hide ${panel.label}") {
+                    workspace.toggleDock(panel)
+                    true
+                }
+            }
+            .onKeyEvent {
+                if (it.type != KeyEventType.KeyDown || it.isAltPressed || it.isCtrlPressed ||
+                    it.isMetaPressed || it.isShiftPressed) return@onKeyEvent false
+                if (it.key == Key.Enter || it.key == Key.Spacebar) {
+                    workspace.toggleDock(panel)
+                    return@onKeyEvent true
+                }
+                if (hidden) return@onKeyEvent false
+                val negative = if (bottom) Key.DirectionUp else Key.DirectionLeft
+                val positive = if (bottom) Key.DirectionDown else Key.DirectionRight
+                val delta = when (it.key) {
+                    negative -> (-12).dp
+                    positive -> 12.dp
+                    else -> return@onKeyEvent false
+                }
+                startResize()
+                resizeTo((size + delta * direction).coerceIn(sizeRange))
+                true
+            }
+            .focusRequester(focus)
+            .focusable(interactionSource = interactions)
+            .pointerHoverIcon(cursor)
             .hoverable(interactions)
-            .clickable(interactionSource = interactions, indication = null, role = Role.Button, onClick = onClick)
-            .semantics { contentDescription = label },
+            .pointerInput(panel, workspace) {
+                detectTapGestures(
+                    onTap = { focus.requestFocus() },
+                    onDoubleTap = {
+                        focus.requestFocus()
+                        workspace.toggleDock(panel)
+                    },
+                )
+            }
+            .draggable(
+                state = drag,
+                orientation = if (bottom) Orientation.Vertical else Orientation.Horizontal,
+                enabled = !hidden,
+                interactionSource = interactions,
+                onDragStarted = {
+                    sizeBeforeDrag = size
+                    requestedSize = size
+                    startResize()
+                },
+            ),
         contentAlignment = Alignment.Center,
     ) {
-        Canvas(Modifier.size(if (bottom) 9.dp else 5.dp, if (bottom) 5.dp else 9.dp)) {
-            val tip = if (bottom) Offset(center.x, if (forward) size.height else 0f)
-                else Offset(if (forward) size.width else 0f, center.y)
-            val start = if (bottom) Offset(0f, size.height - tip.y) else Offset(size.width - tip.x, 0f)
-            val end = if (bottom) start.copy(x = size.width) else start.copy(y = size.height)
-            val color = if (hovered || focused) colors.primary else colors.onSurfaceVariant
-            drawLine(color, start, tip, 1.4.dp.toPx(), cap = StrokeCap.Round)
-            drawLine(color, tip, end, 1.4.dp.toPx(), cap = StrokeCap.Round)
-        }
+        val grip = if (bottom) Modifier.size(35.dp, 2.dp) else Modifier.size(2.dp, 26.dp)
+        Box(grip.clip(RoundedCornerShape(1.dp))
+            .background(if (hovered || dragged || focused) colors.primary else colors.outline))
     }
 }
 
@@ -1238,11 +1238,9 @@ private fun FilmstripDock(state: EditorState, workspace: WorkspaceUi, maxHeight:
     val minHeight = filmstripHeightRange.start.dp
     val height = workspace.layout.filmstripHeight.dp.coerceIn(minHeight, maxHeight)
     Column(Modifier.fillMaxWidth()) {
-        DockHandle(DockPanel.Filmstrip, workspace, Modifier.fillMaxWidth().height(dockHandleSize)) { delta ->
-            workspace.update {
-                val currentHeight = filmstripHeight.dp.coerceIn(minHeight, maxHeight)
-                copy(filmstripHeight = (currentHeight - delta).coerceIn(minHeight, maxHeight).value)
-            }
+        DockHandle(DockPanel.Filmstrip, workspace, Modifier.fillMaxWidth().height(dockHandleSize),
+            height, minHeight..maxHeight) { newHeight ->
+            workspace.update { copy(filmstripHeight = newHeight.value) }
         }
         if (DockPanel.Filmstrip !in workspace.layout.hiddenDocks) Filmstrip(state, height)
     }

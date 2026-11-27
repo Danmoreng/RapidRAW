@@ -431,6 +431,7 @@ private fun LibraryPanel(
                         photo.path.name, modifier = Modifier.weight(1f), color = colors.onSurface,
                         style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
+                    ColorLabelDot(state.organizationOf(photo).color)
                     FlagBadge(state.flagOf(photo))
                     val rating = state.ratingOf(photo)
                     if (rating > 0) Detail("$rating★", numeric = true)
@@ -575,6 +576,11 @@ private fun PhotoActions(state: EditorState, photo: Photo, viewport: Container) 
                 selected = active,
                 description = if (active) "Clear ${label.lowercase(Locale.ROOT)} flag" else label,
             )
+        }
+        val organization = state.organizationOf(photo)
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+            ColorLabelDot(organization.color)
+            OrganizePhotosMenu(state, listOf(photo), viewport)
         }
         EditMenu(state, viewport)
     }
@@ -1218,7 +1224,10 @@ internal fun EditorDropdown(
 }
 
 @Composable
-internal fun EditorDropdownItem(label: String, selected: Boolean, enabled: Boolean = true, onClick: () -> Unit) {
+internal fun EditorDropdownItem(
+    label: String, selected: Boolean, enabled: Boolean = true,
+    leading: (@Composable () -> Unit)? = null, onClick: () -> Unit,
+) {
     val colors = MaterialTheme.colorScheme
     val interactions = remember { MutableInteractionSource() }
     val hovered by interactions.collectIsHoveredAsState()
@@ -1232,9 +1241,12 @@ internal fun EditorDropdownItem(label: String, selected: Boolean, enabled: Boole
             .padding(horizontal = 7.dp),
         contentAlignment = Alignment.CenterStart,
     ) {
-        Text(label, color = if (enabled) colors.onSurface else colors.onSurfaceVariant.copy(alpha = 0.7f),
-            style = MaterialTheme.typography.labelMedium, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-            maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            leading?.invoke()
+            Text(label, color = if (enabled) colors.onSurface else colors.onSurfaceVariant.copy(alpha = 0.7f),
+                style = MaterialTheme.typography.labelMedium, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
     }
 }
 
@@ -1467,7 +1479,9 @@ internal fun Thumbnail(
             if (image != null) Image(image, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
             else Detail(photo.format.label)
         }
-        Row(Modifier.fillMaxWidth().padding(horizontal = 3.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 3.dp), horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            ColorLabelDot(state.organizationOf(photo).color)
             Text(
                 photo.path.name, Modifier.weight(1f),
                 color = colors.onSurface, style = MaterialTheme.typography.bodySmall, maxLines = 1,

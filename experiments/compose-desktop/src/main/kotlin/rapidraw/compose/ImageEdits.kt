@@ -152,7 +152,12 @@ internal data class Edit(
     }
 }
 
-internal data class Recipe(val edit: Edit = Edit(), val rating: Int = 0, val flag: PhotoFlag = PhotoFlag.None)
+internal data class Recipe(
+    val edit: Edit = Edit(),
+    val rating: Int = 0,
+    val flag: PhotoFlag = PhotoFlag.None,
+    val organization: PhotoOrganization = PhotoOrganization(),
+)
 
 internal data class EditStep(val recipe: Recipe, val label: String)
 
@@ -250,6 +255,8 @@ private fun describeChange(before: Recipe, after: Recipe): String {
     number("Straighten", a.angle, b.angle, 1)
     if (before.rating != after.rating) changes += "Rating ${after.rating}★"
     if (before.flag != after.flag) changes += after.flag.label
+    if (before.organization.color != after.organization.color) changes += after.organization.color.label
+    if (before.organization.tags != after.organization.tags) changes += "Tags"
     return changes.take(2).joinToString(" · ") +
         if (changes.size > 2) " (+${changes.size - 2})" else ""
 }

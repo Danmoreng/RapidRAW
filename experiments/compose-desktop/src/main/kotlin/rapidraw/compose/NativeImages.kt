@@ -4,6 +4,7 @@ import com.sun.jna.Library
 import com.sun.jna.Native
 import com.sun.jna.NativeLong
 import com.sun.jna.Pointer
+import com.sun.jna.ptr.PointerByReference
 import java.nio.file.Path
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -33,8 +34,14 @@ interface PreviewLibrary : Library {
     fun raw_lens_info(frame: Pointer, values: FloatArray): Int
     fun raw_pick_white_balance(frame: Pointer, u: Float, v: Float, edit: FloatArray, editLength: Long, values: FloatArray): Int
     fun raw_release(frame: Pointer)
-    fun sidecar_load_for_photo(path: String, copy: Int, edit: FloatArray, editLength: Long, metadata: IntArray): Int
-    fun sidecar_save_for_photo(path: String, copy: Int, create: Int, edit: FloatArray, editLength: Long, rating: Int, flag: Int): Int
+    fun sidecar_load_for_photo_v2(
+        path: String, copy: Int, edit: FloatArray, editLength: Long, metadata: IntArray, tags: PointerByReference,
+    ): Int
+    fun sidecar_save_for_photo_v2(
+        path: String, copy: Int, create: Int, edit: FloatArray, editLength: Long, rating: Int,
+        flag: Int, colorLabel: Int, tags: ByteArray,
+    ): Int
+    fun sidecar_free_tags(tags: Pointer)
     fun raw_thumbnail(path: String, pixels: ByteArray, length: Long, dimensions: IntArray): Int
     fun thumbnail_renderer_create(): Pointer?
     fun thumbnail_renderer_destroy(renderer: Pointer)
@@ -143,16 +150,30 @@ internal enum class LensCorrection(val bit: Int, val label: String) {
 
 internal fun loadRecipe(photo: PhotoId): Recipe {
     val edit = FloatArray(Edit.NATIVE_LENGTH)
-    val metadata = IntArray(2)
-    checkNative(nativeImages.sidecar_load_for_photo(photo.source.toString(), photo.copy, edit, Edit.NATIVE_LENGTH.toLong(), metadata),
-        "Could not read sidecar.")
-    return Recipe(Edit.fromNative(edit), metadata[0], PhotoFlag.entries[metadata[1]])
+    val metadata = IntArray(3)
+    val tagBuffer = PointerByReference()
+    checkNative(
+        nativeImages.sidecar_load_for_photo_v2(photo.source.toString(), photo.copy, edit, edit.size.toLong(), metadata, tagBuffer),
+        "Could not read sidecar.",
+    )
+    val tags = tagBuffer.value?.let { pointer ->
+        try {
+            pointer.getString(0, "UTF-8").split('\n')
+        } finally {
+            nativeImages.sidecar_free_tags(pointer)
+        }
+    }.orEmpty()
+    val organization = PhotoOrganization(PhotoColorLabel.entries[metadata[2]], tags)
+    return Recipe(Edit.fromNative(edit), metadata[0], PhotoFlag.entries[metadata[1]], organization)
 }
 
 internal fun saveRecipe(photo: PhotoId, recipe: Recipe, create: Boolean = false) {
     checkNative(
-        nativeImages.sidecar_save_for_photo(photo.source.toString(), photo.copy, if (create) 1 else 0,
-            recipe.edit.native(), Edit.NATIVE_LENGTH.toLong(), recipe.rating, recipe.flag.ordinal),
+        nativeImages.sidecar_save_for_photo_v2(
+            photo.source.toString(), photo.copy, if (create) 1 else 0, recipe.edit.native(),
+            Edit.NATIVE_LENGTH.toLong(), recipe.rating, recipe.flag.ordinal, recipe.organization.color.ordinal,
+            recipe.organization.tags.joinToString("\n", postfix = "\u0000").encodeToByteArray(),
+        ),
         "Could not save sidecar.",
     )
 }

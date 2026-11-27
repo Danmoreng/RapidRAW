@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -76,6 +77,7 @@ internal fun PhotoGrid(
     val searchFocus = remember { FocusRequester() }
     val table = workspace.layout.photoTable
     val count = state.marked.size.takeIf { it > 0 } ?: if (state.selected != null) 1 else 0
+    val hidden = state.marked.size - state.photos.count { it.id in state.marked }
     Island(modifier.onPreviewKeyEvent {
         if (it.type == KeyEventType.KeyDown && it.key == Key.F && it.isCtrlPressed) {
             searchFocus.requestFocus()
@@ -91,8 +93,9 @@ internal fun PhotoGrid(
                 Text(state.folder?.name ?: "Library", color = colors.onSurface, style = MaterialTheme.typography.titleMedium,
                     modifier = Modifier.widthIn(max = 220.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 val total = state.photos.size
-                Text("${if (total == 1) "1 photo" else "$total photos"} · $count selected", color = colors.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodySmall)
+                val totalLabel = if (total == 1) "1 photo" else "$total photos"
+                val selection = "$count selected" + if (hidden > 0) " ($hidden hidden)" else ""
+                Text("$totalLabel · $selection", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                 Spacer(Modifier.weight(1f))
                 Action("Grid", { workspace.update { copy(photoTable = false) } }, selected = !table)
                 Action("List", { workspace.update { copy(photoTable = true) } }, selected = table)
@@ -101,16 +104,18 @@ internal fun PhotoGrid(
                 Action("Save all", state::saveAll, enabled = state.canSaveAll)
                 Action("Export…", showExport, enabled = state.canExport)
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically) {
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 PhotoSearch(state, searchFocus)
                 SortPhotosMenu(state, viewport)
                 Action("Compare RAWs", state::beginCulling, enabled = state.canCullSelection)
                 RatingFilter(state, viewport)
                 GridFlagFilter(state, viewport)
+                ColorLabelsFilter(state, viewport)
                 Action("Pick", { state.flagSelected(PhotoFlag.Pick) }, enabled = state.canApplyEdits)
                 Action("Reject", { state.flagSelected(PhotoFlag.Reject) }, enabled = state.canApplyEdits)
                 Action("Clear flag", { state.flagSelected(PhotoFlag.None) }, enabled = state.canApplyEdits)
+                OrganizePhotosMenu(state, state.markedPhotos.ifEmpty { listOfNotNull(state.selected) }, viewport)
             }
             val metadata = state.selected?.let(state::metadataOf)
             val capture = metadata?.let {
@@ -240,10 +245,11 @@ private fun PhotoTable(state: EditorState, focus: FocusRequester, modifier: Modi
                 verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 itemsIndexed(state.photos, key = { _, photo -> photo.id }) { index, photo ->
                     val metadata = state.metadataOf(photo)
+                    val organization = state.organizationOf(photo)
                     val active = photo.id in state.marked || (state.marked.isEmpty() && index == state.selectedIndex)
                     var modifiers by remember { mutableStateOf(false to false) }
                     Row(
-                        Modifier.fillMaxWidth().height(28.dp).clip(RoundedCornerShape(5.dp))
+                        Modifier.fillMaxWidth().height(if (organization.tags.isEmpty()) 28.dp else 38.dp).clip(RoundedCornerShape(5.dp))
                             .background(if (active) colors.primary.copy(alpha = 0.15f) else Color.Transparent)
                             .captureSelectionModifiers(photo.id) { modifiers = it }
                             .combinedClickable(role = Role.Tab, onClick = {
@@ -266,9 +272,23 @@ private fun PhotoTable(state: EditorState, focus: FocusRequester, modifier: Modi
                                 PhotoColumn.Shutter -> metadata?.shutterLabel
                                 PhotoColumn.FocalLength -> metadata?.focalLengthLabel
                             }
-                            Text(value ?: "—", Modifier.weight(photoColumnWeight(column)),
-                                color = if (column == PhotoColumn.Name) colors.onSurface else colors.onSurfaceVariant,
-                                style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            val cell = Modifier.weight(photoColumnWeight(column))
+                            if (column == PhotoColumn.Name) {
+                                Column(cell) {
+                                    Row(verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                        ColorLabelDot(organization.color)
+                                        Text(photo.name, color = colors.onSurface, style = MaterialTheme.typography.bodySmall,
+                                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    if (organization.tags.isNotEmpty()) Text(organization.tags.joinToString(" · "),
+                                        color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            } else {
+                                Text(value ?: "—", cell, color = colors.onSurfaceVariant,
+                                    style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
                         }
                     }
                 }
@@ -293,13 +313,13 @@ private fun PhotoSearch(state: EditorState, focus: FocusRequester) {
         state.photoSearch, state::searchPhotos,
         modifier = Modifier.width(151.dp).height(25.dp).clip(shape)
             .background(colors.surfaceVariant).border(1.dp, colors.outlineVariant, shape)
-            .focusRequester(focus).semantics { contentDescription = "Search photos by filename" },
+            .focusRequester(focus).semantics { contentDescription = "Search photos by filename or tag" },
         singleLine = true,
         textStyle = style.copy(color = colors.onSurface),
         cursorBrush = SolidColor(colors.primary),
         decorationBox = { field ->
             Box(Modifier.fillMaxSize().padding(horizontal = 8.dp), contentAlignment = Alignment.CenterStart) {
-                if (state.photoSearch.isEmpty()) Text("Find filename", color = colors.onSurfaceVariant, style = style)
+                if (state.photoSearch.isEmpty()) Text("Find filename or tag", color = colors.onSurfaceVariant, style = style)
                 field()
             }
         },

@@ -1,4 +1,5 @@
-use std::ffi::{c_char, c_int};
+use std::collections::HashSet;
+use std::ffi::{CString, c_char, c_int};
 use std::fs::{self, File};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -18,6 +19,8 @@ struct Sidecar {
     rating: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     flag: Option<Flag>,
+    #[serde(flatten)]
+    organization: Organization,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -25,6 +28,65 @@ struct Sidecar {
 enum Flag {
     Pick,
     Reject,
+}
+
+impl Flag {
+    fn code(flag: Option<Self>) -> c_int {
+        match flag {
+            None => 0,
+            Some(Self::Pick) => 1,
+            Some(Self::Reject) => 2,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+#[repr(i32)]
+enum ColorLabel {
+    Red = 1,
+    Yellow = 2,
+    Green = 3,
+    Blue = 4,
+    Purple = 5,
+}
+
+impl ColorLabel {
+    fn from_code(code: c_int) -> Result<Option<Self>> {
+        Ok(match code {
+            0 => None,
+            1 => Some(Self::Red),
+            2 => Some(Self::Yellow),
+            3 => Some(Self::Green),
+            4 => Some(Self::Blue),
+            5 => Some(Self::Purple),
+            _ => anyhow::bail!("Invalid photo color label."),
+        })
+    }
+}
+
+#[derive(Default, Deserialize, Serialize)]
+struct Organization {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    color_label: Option<ColorLabel>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    tags: Vec<String>,
+}
+
+impl Organization {
+    fn is_empty(&self) -> bool {
+        self.color_label.is_none() && self.tags.is_empty()
+    }
+}
+
+fn clean_tags<'a>(tags: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let mut seen = HashSet::new();
+    tags.into_iter()
+        .map(str::trim)
+        .filter(|tag| !tag.is_empty() && !tag.contains(['\0', '\n', '\r']))
+        .filter(|tag| seen.insert(tag.to_lowercase()))
+        .map(str::to_owned)
+        .collect()
 }
 
 const BASE_VERSION: u32 = 1;
@@ -35,6 +97,7 @@ const FLAG_VERSION: u32 = 5;
 const CROP_ASPECT_VERSION: u32 = 6;
 const GLOBAL_VERSION: u32 = 7;
 const DETAIL_VERSION: u32 = 8;
+const ORGANIZATION_VERSION: u32 = 9;
 
 fn sibling(source: &Path, suffix: &str) -> PathBuf {
     let mut path = source.as_os_str().to_owned();
@@ -54,7 +117,8 @@ fn from_compose(bytes: &[u8]) -> Result<Sidecar> {
     let mut sidecar: Sidecar =
         serde_json::from_slice(bytes).context("Compose sidecar is damaged.")?;
     ensure!(
-        (BASE_VERSION..=DETAIL_VERSION).contains(&sidecar.version)
+        (BASE_VERSION..=ORGANIZATION_VERSION).contains(&sidecar.version)
+            && (sidecar.version >= ORGANIZATION_VERSION || sidecar.organization.is_empty())
             && (sidecar.version >= DETAIL_VERSION || !sidecar.edit.has_detail_settings())
             && (sidecar.version >= GLOBAL_VERSION || sidecar.edit.global_values() == [0.0; 6])
             && (sidecar.version >= CROP_ASPECT_VERSION || sidecar.edit.crop_aspect == 0.0)
@@ -68,12 +132,19 @@ fn from_compose(bytes: &[u8]) -> Result<Sidecar> {
     );
     sidecar.edit = Edit::from_values(sidecar.edit.values())?;
     sidecar.rating = sidecar.rating.min(5);
+    sidecar.organization.tags = clean_tags(sidecar.organization.tags.iter().map(String::as_str));
     Ok(sidecar)
 }
 
-fn legacy(path: &Path) -> Result<(Edit, u8, Option<Flag>)> {
+fn legacy(path: &Path) -> Result<Sidecar> {
     let Some(bytes) = read_optional(&sibling(path, ".rrdata"))? else {
-        return Ok((Edit::default(), 0, None));
+        return Ok(Sidecar {
+            version: BASE_VERSION,
+            edit: Edit::default(),
+            rating: 0,
+            flag: None,
+            organization: Organization::default(),
+        });
     };
     let data: Value = serde_json::from_slice(&bytes).context("RapidRAW sidecar is damaged.")?;
     let floats = &data["adjustments"];
@@ -86,15 +157,29 @@ fn legacy(path: &Path) -> Result<(Edit, u8, Option<Flag>)> {
         tint: number("tint"),
         ..Edit::default()
     };
-    Ok((
-        Edit::from_values(edit.values())?,
-        data["rating"].as_u64().unwrap_or(0).min(5) as u8,
-        match data["flag"].as_str() {
+    let tags = data["tags"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str);
+    let color_label = tags
+        .clone()
+        .filter_map(|tag| tag.strip_prefix("color:"))
+        .find_map(|name| ColorLabel::deserialize(Value::String(name.to_owned())).ok());
+    Ok(Sidecar {
+        version: BASE_VERSION,
+        edit: Edit::from_values(edit.values())?,
+        rating: data["rating"].as_u64().unwrap_or(0).min(5) as u8,
+        flag: match data["flag"].as_str() {
             Some("pick") => Some(Flag::Pick),
             Some("reject") => Some(Flag::Reject),
             _ => None,
         },
-    ))
+        organization: Organization {
+            color_label,
+            tags: clean_tags(tags.filter_map(|tag| tag.strip_prefix("user:"))),
+        },
+    })
 }
 
 fn compose_sidecar(source: &Path, copy: u32) -> PathBuf {
@@ -105,28 +190,45 @@ fn compose_sidecar(source: &Path, copy: u32) -> PathBuf {
     }
 }
 
-fn load(source: &Path, copy: u32) -> Result<(Edit, u8, Option<Flag>)> {
+fn load(source: &Path, copy: u32) -> Result<Sidecar> {
     match read_optional(&compose_sidecar(source, copy))? {
-        Some(bytes) => {
-            let sidecar = from_compose(&bytes)?;
-            Ok((sidecar.edit, sidecar.rating, sidecar.flag))
-        }
+        Some(bytes) => from_compose(&bytes),
         None if copy == 0 => legacy(source),
         None => anyhow::bail!("The virtual copy sidecar is missing."),
     }
 }
 
-fn save(source: &Path, copy: u32, create: bool, edit: Edit, rating: u8, flag: Option<Flag>) -> Result<()> {
+fn save(
+    source: &Path,
+    copy: u32,
+    create: bool,
+    edit: Edit,
+    rating: u8,
+    flag: Option<Flag>,
+    organization: Option<Organization>,
+) -> Result<()> {
     let destination = compose_sidecar(source, copy);
-    if !create {
+    let existing = if create {
+        None
+    } else {
         if let Some(bytes) = read_optional(&destination)? {
-            from_compose(&bytes)?;
+            Some(from_compose(&bytes)?)
         } else {
             ensure!(copy == 0, "The virtual copy sidecar is missing.");
+            if organization.is_none() {
+                legacy(source).ok()
+            } else {
+                None
+            }
         }
-    }
+    };
+    let organization = organization
+        .or_else(|| existing.map(|sidecar| sidecar.organization))
+        .unwrap_or_default();
     let sidecar = Sidecar {
-        version: if edit.has_detail_settings() {
+        version: if !organization.is_empty() {
+            ORGANIZATION_VERSION
+        } else if edit.has_detail_settings() {
             DETAIL_VERSION
         } else if edit.global_values() != [0.0; 6] {
             GLOBAL_VERSION
@@ -146,6 +248,7 @@ fn save(source: &Path, copy: u32, create: bool, edit: Edit, rating: u8, flag: Op
         edit,
         rating,
         flag,
+        organization,
     };
     write_json(&destination, &sidecar, !create).context("Could not save the Compose sidecar.")
 }
@@ -195,20 +298,59 @@ unsafe extern "C" fn sidecar_load_for_photo(
             !edit.is_null() && Edit::accepts_length(edit_length) && !metadata.is_null(),
             "Invalid sidecar output."
         );
-        let (recipe, stars, flag) = load(Path::new(unsafe { ffi_string(source)? }), copy)?;
+        let sidecar = load(Path::new(unsafe { ffi_string(source)? }), copy)?;
         unsafe {
-            recipe.write_wire(edit, edit_length);
-            *metadata = [
-                i32::from(stars),
-                match flag {
-                    Some(Flag::Pick) => 1,
-                    Some(Flag::Reject) => 2,
-                    None => 0,
-                },
-            ];
+            sidecar.edit.write_wire(edit, edit_length);
+            *metadata = [i32::from(sidecar.rating), Flag::code(sidecar.flag)];
         }
         Ok(0)
     })
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn sidecar_load_for_photo_v2(
+    source: *const c_char,
+    copy: u32,
+    edit: *mut f32,
+    edit_length: usize,
+    metadata: *mut [c_int; 3],
+    tags: *mut *mut c_char,
+) -> c_int {
+    ffi_result(1, || {
+        ensure!(
+            !edit.is_null()
+                && Edit::accepts_length(edit_length)
+                && !metadata.is_null()
+                && !tags.is_null(),
+            "Invalid sidecar output."
+        );
+        let sidecar = load(Path::new(unsafe { ffi_string(source)? }), copy)?;
+        let tag_string = if sidecar.organization.tags.is_empty() {
+            std::ptr::null_mut()
+        } else {
+            CString::new(sidecar.organization.tags.join("\n"))?.into_raw()
+        };
+        unsafe {
+            sidecar.edit.write_wire(edit, edit_length);
+            *metadata = [
+                i32::from(sidecar.rating),
+                Flag::code(sidecar.flag),
+                sidecar
+                    .organization
+                    .color_label
+                    .map_or(0, |label| label as c_int),
+            ];
+            *tags = tag_string;
+        }
+        Ok(0)
+    })
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn sidecar_free_tags(tags: *mut c_char) {
+    if !tags.is_null() {
+        drop(unsafe { CString::from_raw(tags) });
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -233,25 +375,75 @@ unsafe extern "C" fn sidecar_save_for_photo(
     flag: c_int,
 ) -> c_int {
     ffi_result(1, || {
-        ensure!(
-            !edit.is_null() && Edit::accepts_length(edit_length) && (0..=5).contains(&rating)
-                && matches!(create, 0 | 1) && (create == 0 || copy > 0),
-            "Invalid sidecar edit."
-        );
-        let flag = match flag {
-            0 => None,
-            1 => Some(Flag::Pick),
-            2 => Some(Flag::Reject),
-            _ => anyhow::bail!("Invalid photo flag."),
-        };
-        save(
-            Path::new(unsafe { ffi_string(source)? }),
-            copy,
-            create != 0,
-            unsafe { Edit::read_wire(edit, edit_length) }?,
-            rating as u8,
-            flag,
-        )?;
+        unsafe { save_wire(source, copy, create, edit, edit_length, rating, flag, None) }?;
         Ok(0)
     })
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn sidecar_save_for_photo_v2(
+    source: *const c_char,
+    copy: u32,
+    create: c_int,
+    edit: *const f32,
+    edit_length: usize,
+    rating: c_int,
+    flag: c_int,
+    color_label: c_int,
+    tags: *const c_char,
+) -> c_int {
+    ffi_result(1, || {
+        let organization = Organization {
+            color_label: ColorLabel::from_code(color_label)?,
+            tags: clean_tags(unsafe { ffi_string(tags)? }.lines()),
+        };
+        unsafe {
+            save_wire(
+                source,
+                copy,
+                create,
+                edit,
+                edit_length,
+                rating,
+                flag,
+                Some(organization),
+            )
+        }?;
+        Ok(0)
+    })
+}
+
+unsafe fn save_wire(
+    source: *const c_char,
+    copy: u32,
+    create: c_int,
+    edit: *const f32,
+    edit_length: usize,
+    rating: c_int,
+    flag: c_int,
+    organization: Option<Organization>,
+) -> Result<()> {
+    ensure!(
+        !edit.is_null()
+            && Edit::accepts_length(edit_length)
+            && (0..=5).contains(&rating)
+            && matches!(create, 0 | 1)
+            && (create == 0 || copy > 0),
+        "Invalid sidecar edit."
+    );
+    let flag = match flag {
+        0 => None,
+        1 => Some(Flag::Pick),
+        2 => Some(Flag::Reject),
+        _ => anyhow::bail!("Invalid photo flag."),
+    };
+    save(
+        Path::new(unsafe { ffi_string(source)? }),
+        copy,
+        create != 0,
+        unsafe { Edit::read_wire(edit, edit_length) }?,
+        rating as u8,
+        flag,
+        organization,
+    )
 }

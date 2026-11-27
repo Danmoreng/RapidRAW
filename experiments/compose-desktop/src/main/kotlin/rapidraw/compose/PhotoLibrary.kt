@@ -31,6 +31,23 @@ internal enum class PhotoFlag(val label: String, val badge: String) {
     None("Unflagged", ""), Pick("Picked", "⚑"), Reject("Rejected", "×"),
 }
 
+internal enum class PhotoColorLabel(val label: String) {
+    None("No color label"), Red("Red"), Yellow("Yellow"), Green("Green"), Blue("Blue"), Purple("Purple"),
+}
+
+internal data class PhotoOrganization(
+    val color: PhotoColorLabel = PhotoColorLabel.None,
+    val tags: List<String> = emptyList(),
+)
+
+internal enum class TagChange { Replace, Add, Remove }
+
+internal fun normalizedPhotoTags(tags: Sequence<String>): List<String> = tags
+    .map(String::trim)
+    .filter { it.isNotEmpty() && '\u0000' !in it }
+    .distinctBy { it.lowercase(Locale.ROOT) }
+    .toList()
+
 internal enum class FlagFilter(val label: String) {
     All("All flags"), Picks("Picked"), HideRejected("Hide rejected"), Rejected("Rejected");
 
@@ -56,6 +73,7 @@ internal data class Photo(
     val id: PhotoId, val format: PhotoFormat, val raster: Path?,
     val storedRating: Int = 0, val storedFlag: PhotoFlag = PhotoFlag.None,
     val storedEdit: Edit? = null,
+    val storedOrganization: PhotoOrganization = PhotoOrganization(),
 ) {
     val path: Path get() = id.source
     val name: String get() = id.name

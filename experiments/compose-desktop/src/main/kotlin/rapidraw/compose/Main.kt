@@ -254,6 +254,8 @@ internal class EditorState(
         private set
     var flagFilter by mutableStateOf(FlagFilter.All)
         private set
+    var colorFilter by mutableStateOf<PhotoColorLabel?>(null)
+        private set
     var libraryVisible by mutableStateOf(false)
         private set
     private var selectionAnchor: PhotoId? = null
@@ -302,6 +304,7 @@ internal class EditorState(
         private set
     var marked by mutableStateOf(emptySet<PhotoId>())
         private set
+    val markedPhotos: List<Photo> get() = if (marked.isEmpty()) emptyList() else folderPhotos.filter { it.id in marked }
     private var exportRequest: ExportRequest? = null
     var exportProgress by mutableStateOf<ExportProgress?>(null)
         private set
@@ -329,7 +332,7 @@ internal class EditorState(
     val canCopyEdits: Boolean get() = session != null && canAdjust && !cropping
     val canApplyEdits: Boolean get() = (selected != null || marked.isNotEmpty()) &&
         !applyingEdits && !changingCopies && !cropping && cullPhotos == null
-    val canCreateCopy: Boolean get() = selected != null && !changingCopies && !cropping && cullPhotos == null
+    val canCreateCopy: Boolean get() = selected != null && !changingCopies && !applyingEdits && !cropping && cullPhotos == null
     val canRemoveCopy: Boolean get() = canCreateCopy && (selected?.id?.copy ?: 0) > 0 &&
         !saving && !applyingEdits && exportProgress == null
     val canSaveAll: Boolean get() = !saving && !cropping && folderPhotos.any { photo ->
@@ -409,6 +412,7 @@ internal class EditorState(
                     photo.copy(
                         storedRating = recipe?.rating ?: 0, storedFlag = recipe?.flag ?: PhotoFlag.None,
                         storedEdit = recipe?.edit,
+                        storedOrganization = recipe?.organization ?: PhotoOrganization(),
                     )
                 }
             }
@@ -454,6 +458,9 @@ internal class EditorState(
 
     fun flagOf(photo: Photo): PhotoFlag = sessions[photo.id]?.current?.flag ?: photo.storedFlag
 
+    fun organizationOf(photo: Photo): PhotoOrganization =
+        sessions[photo.id]?.current?.organization ?: photo.storedOrganization
+
     fun thumbnailEditOf(photo: Photo): Edit? =
         (sessions[photo.id]?.committed?.edit ?: photo.storedEdit)?.takeUnless { it == uneditedThumbnail }
 
@@ -469,6 +476,12 @@ internal class EditorState(
     fun filterByFlag(filter: FlagFilter) {
         if (flagFilter == filter) return
         flagFilter = filter
+        if (folderPhotos.isNotEmpty()) updateFilteredPhotos()
+    }
+
+    fun filterByColor(filter: PhotoColorLabel?) {
+        if (colorFilter == filter) return
+        colorFilter = filter
         if (folderPhotos.isNotEmpty()) updateFilteredPhotos()
     }
 
@@ -522,10 +535,25 @@ internal class EditorState(
         flagPhotos(if (marked.isEmpty()) listOfNotNull(selected?.id) else marked.toList(), flag)
     }
 
-    fun flagPhotos(paths: List<PhotoId>, flag: PhotoFlag) {
+    fun flagPhotos(paths: List<PhotoId>, flag: PhotoFlag) = updatePhotoMetadata(paths) { it.copy(flag = flag) }
+
+    fun labelPhotos(paths: List<PhotoId>, label: PhotoColorLabel) = updatePhotoMetadata(paths) { recipe ->
+        recipe.copy(organization = recipe.organization.copy(color = label))
+    }
+
+    fun tagPhotos(paths: List<PhotoId>, tags: List<String>, mode: TagChange) = updatePhotoMetadata(paths) { recipe ->
+        val existing = recipe.organization.tags
+        val revised = when (mode) {
+            TagChange.Replace -> tags
+            TagChange.Add -> normalizedPhotoTags((existing + tags).asSequence())
+            TagChange.Remove -> existing.filterNot { saved -> tags.any { it.equals(saved, ignoreCase = true) } }
+        }
+        recipe.copy(organization = recipe.organization.copy(tags = revised))
+    }
+
+    private fun updatePhotoMetadata(paths: List<PhotoId>, apply: (Recipe) -> Recipe) {
         if (applyingEdits || changingCopies || cropping || paths.isEmpty()) return
         val missing = paths.filterNot(sessions::containsKey)
-        val generation = folderGeneration
         applyingEdits = true
         io.launch {
             val recipes = missing.associateWith { path ->
@@ -535,10 +563,6 @@ internal class EditorState(
             EventQueue.invokeLater {
                 if (closed) return@invokeLater
                 applyingEdits = false
-                if (generation != folderGeneration) {
-                    if (afterFlush != null) savePendingEdits()
-                    return@invokeLater
-                }
                 var unreadable = 0
                 for (path in paths) {
                     val active = sessions[path] ?: recipes[path]?.getOrNull()?.let { sessionFor(path, it) }
@@ -546,10 +570,12 @@ internal class EditorState(
                         unreadable++
                         continue
                     }
-                    active.replace(active.current.copy(flag = flag))
+                    active.replace(apply(active.current))
                     if (cullPhotos == null && path == selected?.id) session = active
                 }
-                if (cullPhotos == null && flagFilter != FlagFilter.All) updateFilteredPhotos()
+                if (cullPhotos == null && (flagFilter != FlagFilter.All || colorFilter != null || photoSearch.isNotBlank())) {
+                    updateFilteredPhotos()
+                }
                 notice = if (unreadable > 0) "Could not read edits for $unreadable photos." else null
                 if (afterFlush != null) savePendingEdits()
             }
@@ -633,7 +659,8 @@ internal class EditorState(
         if (photo != null) {
             if (ratingOf(photo) < minimumRating) minimumRating = 0
             if (!flagFilter.accepts(flagOf(photo))) flagFilter = FlagFilter.All
-            if (!photo.name.contains(photoSearch.trim(), ignoreCase = true)) photoSearch = ""
+            if (colorFilter?.let { it != organizationOf(photo).color } == true) colorFilter = null
+            if (!matchesSearch(photo, photoSearch.trim())) photoSearch = ""
         }
         updateFilteredPhotos()
         val index = photos.indexOfFirst { it.id == photo?.id }
@@ -657,12 +684,16 @@ internal class EditorState(
         if (folderPhotos.isNotEmpty()) updateFilteredPhotos()
     }
 
+    private fun matchesSearch(photo: Photo, query: String): Boolean = photo.name.contains(query, ignoreCase = true) ||
+        organizationOf(photo).tags.any { it.contains(query, ignoreCase = true) }
+
     private fun updateFilteredPhotos(preferredPhoto: String? = null) {
         val selectedId = selected?.id
         val priorIndex = selectedIndex
         val query = photoSearch.trim()
         val matches = folderPhotos.filter {
-            ratingOf(it) >= minimumRating && flagFilter.accepts(flagOf(it)) && it.name.contains(query, ignoreCase = true)
+            ratingOf(it) >= minimumRating && flagFilter.accepts(flagOf(it)) &&
+                (colorFilter == null || colorFilter == organizationOf(it).color) && matchesSearch(it, query)
         }
         photos = photoSort.order(matches, photoMetadata)
         selectedIndex = photos.indexOfFirst { it.id == selectedId }
@@ -847,7 +878,9 @@ internal class EditorState(
     private fun updateAfterRecipeChange(before: Recipe?) {
         val after = session?.current
         if ((minimumRating > 0 && before?.rating != after?.rating) ||
-            (flagFilter != FlagFilter.All && before?.flag != after?.flag)
+            (flagFilter != FlagFilter.All && before?.flag != after?.flag) ||
+            (colorFilter != null && before?.organization?.color != after?.organization?.color) ||
+            (photoSearch.isNotBlank() && before?.organization?.tags != after?.organization?.tags)
         ) updateFilteredPhotos()
     }
 
@@ -887,7 +920,8 @@ internal class EditorState(
                 if (generation == folderGeneration) {
                     result.onSuccess { (id, recipe) ->
                         sessionFor(id, recipe)
-                        folderPhotos = folderPhotos + photo.copy(id = id, storedRating = recipe.rating, storedFlag = recipe.flag)
+                        folderPhotos = folderPhotos + photo.copy(id = id, storedRating = recipe.rating,
+                            storedFlag = recipe.flag, storedOrganization = recipe.organization)
                         updateFilteredPhotos()
                         if (selected?.id == photo.id) {
                             val index = photos.indexOfFirst { it.id == id }

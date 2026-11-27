@@ -9,7 +9,7 @@ struct Parameters {
     draft_crop: vec4f,
     finish: vec4f, // blacks, saturation, clipping warning, mixer active
     detail: vec4f, // sharpening, luma noise reduction, clockwise quarter-turns, curves active
-    compare: vec4f, // split position in physical viewport pixels, negative when hidden
+    compare: vec4f, // split position (negative when hidden), pane x offset in physical viewport pixels
     lens_scales: vec4f, // correction flags, distortion scale, TCA scale, vignette scale
     lens_distortion: vec4f,
     lens_red: vec4f, // red TCA coefficients, automatic border crop
@@ -278,7 +278,8 @@ fn crop_overlay(uv: vec2f, extent: vec2f, input: vec3f) -> vec3f {
 fn fragment_main(input: VertexOutput) -> @location(0) vec4f {
     // Match the X11 window's RapidRAW dark-theme backdrop on the sRGB swapchain.
     let matte = srgb_to_linear(vec3f(35.0 / 255.0));
-    if settings.flags.x == 0.0 || any(input.position.xy >= settings.viewport) {
+    let position = input.position.xy - vec2f(settings.compare.y, 0.0);
+    if settings.flags.x == 0.0 || any(position >= settings.viewport) {
         return vec4f(matte, 1.0);
     }
 
@@ -291,7 +292,7 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4f {
         extent = size * select(fit, settings.view.x, settings.view.x > 0.0);
     }
     let origin = (settings.viewport - extent) * 0.5 + settings.view.yz * extent;
-    let uv = (input.position.xy - origin) / extent;
+    let uv = (position - origin) / extent;
     if any(uv < vec2f(0.0)) || any(uv > vec2f(1.0)) {
         return vec4f(matte, 1.0);
     }
@@ -313,9 +314,9 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4f {
     }
     let displayed = display_color(color);
     if settings.compare.x >= 0.0 {
-        let x = abs(input.position.x - settings.compare.x);
+        let x = abs(position.x - settings.compare.x);
         let mid_y = (max(origin.y, 0.0) + min(origin.y + extent.y, settings.viewport.y)) * 0.5;
-        let y = abs(input.position.y - mid_y);
+        let y = abs(position.y - mid_y);
         if x <= 0.6 || (x <= 7.0 && y <= 1.0) {
             return vec4f(0.92, 0.92, 0.92, 1.0);
         }

@@ -14,6 +14,8 @@ Gradle builds the Rust library and opens the editor. Use **Open folder…** or *
 
 Open **Library** with **Ctrl+G** for the photo grid. CR3 thumbnails come from the embedded camera preview when there's no companion JPEG. Select individual photos with Ctrl-click or a range with Shift-click. **Pick**, **Reject**, and **Clear flag** apply to the selection. Use **Save all** to write the flags to sidecars. **Editor** or Enter opens the active photo.
 
+Select two CR3 files in the grid and choose **Compare RAWs**. At **100%**, both panes show one source pixel per display pixel. Drag in either pane to move both to the same relative position. Pick and Reject work separately in each pane. Use **Edit** above a photo to return to the editor with that RAW, or press Escape to return to the grid.
+
 Drag either divider beside the preview to resize the library or the adjustment panel. Drag the divider above the filmstrip to resize its thumbnails. Click a chevron to collapse or restore a panel at its previous size. A focused divider also responds to the arrow keys along its resize axis. Closing the editor remembers the panel sizes and visibility, open tools, window size and maximized state, and the last folder and selected photo. On the next launch, a folder passed on the command line takes precedence.
 
 Use **RAW profile** above the adjustment sliders to select the RAW rendering. EOS R6 Mark III files offer experimental **Canon Standard** and **Canon Neutral** matches alongside **RapidRAW Basic** and **RapidRAW AgX**. The profile is saved per photo and used for the preview, histogram and export. **Reset edits** resets the adjustments for that profile.

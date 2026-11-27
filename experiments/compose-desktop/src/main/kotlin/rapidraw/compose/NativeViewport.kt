@@ -42,6 +42,8 @@ internal enum class Comparison(val code: Int, val label: String, val camera: Boo
     CameraSplit(4, "Camera JPEG | RAW", camera = true, split = true),
 }
 
+internal data class CullPreview(val image: DevelopedRaw, val edit: Edit)
+
 internal data class ViewportState(
     val image: PreviewImage? = null,
     val pattern: Boolean = false,
@@ -54,6 +56,7 @@ internal data class ViewportState(
     val comparison: Comparison = Comparison.Off,
     val camera: PreviewPixels? = null,
     val splitPosition: Float = 0.5f,
+    val secondary: CullPreview? = null,
 ) {
     val displayedEdit: Edit get() = if (cropping) edit.copy(crop = Crop()) else edit
 }
@@ -79,6 +82,7 @@ internal class NativeViewport(
             return view.copy(panX = view.panX.coerceIn(-limitX, limitX), panY = view.panY.coerceIn(-limitY, limitY))
         }
     }
+    private data class PhotoPane(val view: ViewportState, val available: Point, val x: Float)
     private data class CropHandle(val x: Int, val y: Int) {
         val cursor: Int
             get() = when (x to y) {
@@ -104,6 +108,7 @@ internal class NativeViewport(
     private var state = ViewportState()
     private var cropDrag: CropDrag? = null
     private var lastPan: Point? = null
+    private var panRightPane = false
     private var draggingSplit = false
     private var started = false
     private var workerActive = false
@@ -144,7 +149,11 @@ internal class NativeViewport(
                 } else if (state.comparison.split && overSplit(event)) {
                     draggingSplit = true
                     syncCursor()
-                } else if (state.transform.zoom > 0f) lastPan = physicalPoint(event)
+                } else if (state.transform.zoom > 0f) {
+                    val point = physicalPoint(event)
+                    lastPan = point
+                    panRightPane = isRightPane(state, viewportSize(), point)
+                }
             }
 
             override fun mouseDragged(event: MouseEvent) {
@@ -181,16 +190,15 @@ internal class NativeViewport(
                 }
                 val previous = lastPan ?: return
                 val available = viewportSize()
-                val placement = placement(state, available) ?: return
+                val pane = pane(state, available, panRightPane)
+                val placement = placement(pane.view, pane.available) ?: return
                 val point = physicalPoint(event)
                 lastPan = point
-                val transform = placement.bounded(state.transform, available)
-                onViewChange(
-                    placement.bounded(transform.copy(
-                        panX = transform.panX + (point.x - previous.x) / placement.extent.x,
-                        panY = transform.panY + (point.y - previous.y) / placement.extent.y,
-                    ), available),
-                )
+                val transform = bounded(state, available, state.transform)
+                onViewChange(bounded(state, available, transform.copy(
+                    panX = transform.panX + (point.x - previous.x) / placement.extent.x,
+                    panY = transform.panY + (point.y - previous.y) / placement.extent.y,
+                )))
             }
 
             override fun mouseReleased(event: MouseEvent) {
@@ -212,21 +220,22 @@ internal class NativeViewport(
             override fun mouseWheelMoved(event: MouseWheelEvent) {
                 if (state.cropping) return
                 val available = viewportSize()
-                val current = placement(state, available) ?: return
-                val fit = placement(state.copy(transform = PreviewTransform()), available) ?: return
+                val point = physicalPoint(event)
+                val pane = pane(state, available, isRightPane(state, available, point))
+                val current = placement(pane.view, pane.available) ?: return
+                val fit = placement(pane.view.copy(transform = PreviewTransform()), pane.available) ?: return
                 val zoom = (current.sourceScale * exp(-event.preciseWheelRotation * 0.14).toFloat())
                     .coerceIn(min(0.05f, fit.sourceScale), max(2f, fit.sourceScale))
                 if (zoom == current.sourceScale) return
-                val next = placement(state.copy(transform = PreviewTransform(zoom)), available) ?: return
-                val old = current.bounded(state.transform, available)
-                val point = physicalPoint(event)
-                val x = point.x - available.x / 2f
-                val y = point.y - available.y / 2f
-                onViewChange(next.bounded(PreviewTransform(
+                val next = placement(pane.view.copy(transform = PreviewTransform(zoom)), pane.available) ?: return
+                val old = bounded(state, available, state.transform)
+                val x = point.x - pane.x - pane.available.x / 2f
+                val y = point.y - pane.available.y / 2f
+                onViewChange(bounded(state, available, PreviewTransform(
                     zoom,
                     old.panX + x / next.extent.x - x / current.extent.x,
                     old.panY + y / next.extent.y - y / current.extent.y,
-                ), available))
+                )))
                 event.consume()
             }
         }
@@ -273,6 +282,27 @@ internal class NativeViewport(
         // The crop handles extend past the edge of the full image.
         val scale = if (zoom > 0f) zoom * sourceToTexture else fit * if (view.cropping) 0.95f else 1f
         return ImagePlacement(Point(size.x * scale, size.y * scale), scale, scale / sourceToTexture)
+    }
+
+    private fun leftPaneWidth(available: Point): Float = ((available.x.toInt() - 2) / 2).toFloat()
+
+    private fun isRightPane(view: ViewportState, available: Point, point: Point): Boolean =
+        view.secondary != null && point.x > leftPaneWidth(available) + 1f
+
+    private fun pane(view: ViewportState, available: Point, right: Boolean): PhotoPane {
+        val second = view.secondary ?: return PhotoPane(view, available, 0f)
+        val leftWidth = leftPaneWidth(available)
+        if (!right) return PhotoPane(view, Point(leftWidth, available.y), 0f)
+        val x = leftWidth + 2f
+        return PhotoPane(view.copy(image = second.image, edit = second.edit), Point(available.x - x, available.y), x)
+    }
+
+    private fun bounded(view: ViewportState, available: Point, transform: PreviewTransform): PreviewTransform {
+        val left = pane(view, available, right = false)
+        val first = placement(left.view, left.available)?.bounded(transform, left.available) ?: transform
+        if (view.secondary == null) return first
+        val right = pane(view, available, right = true)
+        return placement(right.view, right.available)?.bounded(first, right.available) ?: first
     }
 
     private fun viewportSize(): Point {
@@ -461,6 +491,7 @@ internal class NativeViewport(
         try {
             var uploaded: PreviewImage? = null
             var cameraUploaded: PreviewPixels? = null
+            var secondaryUploaded: DevelopedRaw? = null
             var lastHistogram: HistogramRequest? = null
             var drawn: Frame? = null
             runBlocking {
@@ -508,6 +539,13 @@ internal class NativeViewport(
                         uploaded = image
                         cameraUploaded = null
                     }
+                    val secondary = request.state.secondary?.image
+                    if (secondary !== secondaryUploaded) {
+                        if (secondary == null) {
+                            nativeCall { nativeImages.preview_clear_secondary(preview) }
+                        } else if (!nativeCall { secondary.upload(preview, secondary = true) }) continue
+                        secondaryUploaded = secondary
+                    }
                     val camera = request.state.camera
                     if (camera != null && camera !== cameraUploaded) {
                         checkNative(nativeCall {
@@ -515,13 +553,33 @@ internal class NativeViewport(
                         }, "Could not upload the camera JPEG.")
                         cameraUploaded = camera
                     }
-                    val frame = pending.get()?.takeIf { it.state.image === image } ?: continue
+                    val frame = pending.get()?.takeIf {
+                        it.state.image === image && it.state.secondary?.image === secondary
+                    } ?: continue
                     if (frame.state.comparison.camera && frame.state.camera !== cameraUploaded) continue
                     if (frame === drawn) continue
                     drawn = frame
                     val view = frame.state
-                    val area = view.edit.crop.oriented(view.edit.quarterTurns).takeIf { view.cropping }
                     val available = Point(frame.width.toFloat(), frame.height.toFloat())
+                    val second = view.secondary
+                    if (second != null && frame.width >= 4) {
+                        val left = pane(view, available, right = false)
+                        val right = pane(view, available, right = true)
+                        val transform = bounded(view, available, view.transform)
+                        val position = floatArrayOf(
+                            placement(left.view, left.available)?.textureScale ?: 0f, transform.panX, transform.panY,
+                            placement(right.view, right.available)?.textureScale ?: 0f, transform.panX, transform.panY,
+                        )
+                        checkNative(nativeCall {
+                            nativeImages.preview_draw_pair(
+                                preview, intArrayOf(frame.width, frame.height, frame.surfaceWidth, frame.surfaceHeight),
+                                view.edit.native(), second.edit.native(), Edit.NATIVE_LENGTH.toLong(), position,
+                            )
+                        }, "Could not draw the RAW pair.")
+                        lastHistogram = null
+                        continue
+                    }
+                    val area = view.edit.crop.oriented(view.edit.quarterTurns).takeIf { view.cropping }
                     val geometry = placement(view, available)
                     val transform = geometry?.bounded(view.transform, available) ?: view.transform
                     val bounds = if (view.comparison.split && geometry != null) splitBounds(view, geometry, available) else null

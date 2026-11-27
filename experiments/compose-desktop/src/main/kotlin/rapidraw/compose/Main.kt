@@ -115,12 +115,15 @@ private fun openEditor(initialFolder: Path?, layout: WorkspaceLayout, pattern: B
         })
     }
     bind("ctrl O", action = chooseFolder)
-    bind("ctrl S") { if (state.libraryVisible) state.saveAll() else state.save() }
-    bind("ctrl G", { !state.cropping }) { state.showLibrary(!state.libraryVisible) }
+    bind("ctrl S") { if (state.libraryVisible || state.cullPhotos != null) state.saveAll() else state.save() }
+    bind("ctrl G", { !state.cropping }) {
+        if (state.cullPhotos != null) state.endCulling() else state.showLibrary(!state.libraryVisible)
+    }
     bind("ctrl Z", action = state::undo)
     bind("ctrl Y", action = state::redo)
-    bind("ESCAPE", { state.cropping || state.pickingWhiteBalance || state.comparison != Comparison.Off }) {
+    bind("ESCAPE", { state.cropping || state.pickingWhiteBalance || state.comparison != Comparison.Off || state.cullPhotos != null }) {
         when {
+            state.cullPhotos != null -> state.endCulling()
             state.cropping -> state.cancelCrop()
             state.pickingWhiteBalance -> state.toggleWhiteBalancePicker()
             else -> state.selectComparison(Comparison.Off)
@@ -208,6 +211,12 @@ internal class EditorState(
     var libraryVisible by mutableStateOf(false)
         private set
     private var selectionAnchor: Path? = null
+    var cullPhotos by mutableStateOf<Pair<Photo, Photo>?>(null)
+        private set
+    private var cullImages: Pair<DevelopedRaw, DevelopedRaw>? = null
+    val canCullSelection: Boolean get() = marked.size == 2 &&
+        folderPhotos.count { it.path in marked && it.format == PhotoFormat.Raw } == 2
+    val canZoomCull: Boolean get() = cullImages != null && gpuError == null
     var photos by mutableStateOf(emptyList<Photo>())
         private set
     var selectedIndex by mutableStateOf(-1)
@@ -266,7 +275,8 @@ internal class EditorState(
     val edit: Edit get() = session?.current?.edit ?: Edit(exposure = patternExposure)
     val canSave: Boolean get() = selected != null && session?.let { it.current != it.saved } == true && !saving && !cropping
     val canCopyEdits: Boolean get() = session != null && canAdjust && !cropping
-    val canApplyEdits: Boolean get() = (selected != null || marked.isNotEmpty()) && !applyingEdits && !cropping
+    val canApplyEdits: Boolean get() = (selected != null || marked.isNotEmpty()) &&
+        !applyingEdits && !cropping && cullPhotos == null
     val canSaveAll: Boolean get() = !saving && !cropping && folderPhotos.any { photo ->
         sessions[photo.path]?.let { it.current != it.saved } == true
     }
@@ -308,6 +318,7 @@ internal class EditorState(
     }
 
     fun openFolder(path: Path, preferredPhoto: String? = null) {
+        if (cullPhotos != null) endCulling()
         val directory = path.toAbsolutePath().normalize()
         val generation = ++folderGeneration
         folderJob?.cancel()
@@ -353,7 +364,7 @@ internal class EditorState(
     }
 
     fun showLibrary(show: Boolean) {
-        if (show == libraryVisible || cropping) return
+        if (show == libraryVisible || cropping || cullPhotos != null) return
         libraryVisible = show
         viewport.component.isVisible = !show
         if (!show && pixels == null && previewJob?.isActive != true) selected?.let(::loadSelection)
@@ -385,7 +396,11 @@ internal class EditorState(
 
     fun flagSelected(flag: PhotoFlag) {
         if (!canApplyEdits) return
-        val paths = if (marked.isEmpty()) listOfNotNull(selected?.path) else marked.toList()
+        flagPhotos(if (marked.isEmpty()) listOfNotNull(selected?.path) else marked.toList(), flag)
+    }
+
+    fun flagPhotos(paths: List<Path>, flag: PhotoFlag) {
+        if (applyingEdits || cropping || paths.isEmpty()) return
         val missing = paths.filterNot(sessions::containsKey)
         val generation = folderGeneration
         applyingEdits = true
@@ -408,11 +423,105 @@ internal class EditorState(
                         continue
                     }
                     active.replace(active.current.copy(flag = flag))
-                    if (path == selected?.path) session = active
+                    if (cullPhotos == null && path == selected?.path) session = active
                 }
-                if (flagFilter != FlagFilter.All) updateFilteredPhotos()
+                if (cullPhotos == null && flagFilter != FlagFilter.All) updateFilteredPhotos()
                 notice = if (unreadable > 0) "Could not read edits for $unreadable photos." else null
             }
+        }
+    }
+
+    fun beginCulling() {
+        if (!libraryVisible || !canCullSelection || cullPhotos != null) return
+        val (left, right) = folderPhotos.filter { it.path in marked }
+        val generation = invalidateImage()
+        clearImage()
+        cullPhotos = left to right
+        libraryVisible = false
+        message = "Developing two RAWs…"
+        viewport.component.isVisible = true
+        focusPhoto()
+        previewJob = io.launch {
+            var first: DevelopedRaw? = null
+            var second: DevelopedRaw? = null
+            try {
+                val recipes = listOf(left, right).map { photo -> runCatching { loadRecipe(photo.path) } }
+                val developedLeft = raw.load(left.path, generation).also { first = it }
+                ensureActive()
+                val developedRight = raw.load(right.path, generation).also { second = it }
+                ensureActive()
+                EventQueue.invokeLater {
+                    if (closed || generation != imageGeneration) {
+                        developedLeft.dispose()
+                        developedRight.dispose()
+                        return@invokeLater
+                    }
+                    listOf(left, right).zip(recipes).forEach { (photo, recipe) ->
+                        recipe.onSuccess {
+                            sessions.getOrPut(photo.path) { EditSession(it) }
+                        }.onFailure { notice = it.message }
+                    }
+                    cullImages = developedLeft to developedRight
+                    message = null
+                    refreshViewport()
+                }
+                first = null
+                second = null
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                EventQueue.invokeLater {
+                    if (!closed && generation == imageGeneration) {
+                        message = failure.message ?: "Could not develop both RAWs."
+                    }
+                }
+            } finally {
+                first?.dispose()
+                second?.dispose()
+            }
+        }
+    }
+
+    private fun releaseCullImages(keep: DevelopedRaw? = null) {
+        cullImages?.let { (left, right) ->
+            if (left !== keep) left.dispose()
+            if (right !== keep) right.dispose()
+        }
+        cullImages = null
+    }
+
+    fun endCulling(photo: Photo? = null) {
+        val (left, right) = cullPhotos ?: return
+        val existingSession = photo?.let { sessions[it.path] }
+        val developed = if (existingSession != null) when (photo?.path) {
+            left.path -> cullImages?.first
+            right.path -> cullImages?.second
+            else -> null
+        } else null
+        cullPhotos = null
+        invalidateImage()
+        releaseCullImages(keep = developed)
+        clearImage()
+        libraryVisible = true
+        viewport.component.isVisible = false
+        message = null
+        if (photo != null) {
+            if (ratingOf(photo) < minimumRating) minimumRating = 0
+            if (!flagFilter.accepts(flagOf(photo))) flagFilter = FlagFilter.All
+        }
+        updateFilteredPhotos()
+        val index = photos.indexOfFirst { it.path == photo?.path }
+        if (index >= 0) {
+            select(index)
+            if (developed != null) {
+                pixels = developed
+                session = existingSession
+            }
+            showLibrary(false)
+            refreshViewport()
+        } else {
+            developed?.dispose()
+            focusPhoto()
         }
     }
 
@@ -438,7 +547,8 @@ internal class EditorState(
         }
     }
 
-    fun canStep(delta: Int): Boolean = !cropping && selectedIndex >= 0 && selectedIndex + delta in photos.indices
+    fun canStep(delta: Int): Boolean = !cropping && cullPhotos == null &&
+        selectedIndex >= 0 && selectedIndex + delta in photos.indices
 
     fun focusPhoto() {
         photoFocusRequest++
@@ -768,7 +878,7 @@ internal class EditorState(
     }
 
     fun changeView(transform: PreviewTransform) {
-        if (!canZoom || viewTransform == transform) return
+        if ((!canZoom && !canZoomCull) || viewTransform == transform) return
         viewTransform = transform
         refreshViewport()
     }
@@ -850,6 +960,17 @@ internal class EditorState(
     }
 
     fun refreshViewport() {
+        cullPhotos?.let { (left, right) ->
+            val pair = cullImages
+            viewport.update(if (pair != null) {
+                ViewportState(
+                    image = pair.first, edit = sessions[left.path]?.current?.edit ?: Edit(),
+                    transform = viewTransform,
+                    secondary = CullPreview(pair.second, sessions[right.path]?.current?.edit ?: Edit()),
+                )
+            } else ViewportState())
+            return
+        }
         val recipe = edit
         val draft = cropDraft
         val active = if (draft == null) recipe else draft.applyTo(recipe)
@@ -874,6 +995,7 @@ internal class EditorState(
         exportRequest?.cancel()
         invalidateImage()
         io.cancel()
+        releaseCullImages()
         pixels?.dispose()
         pixels = null
     }

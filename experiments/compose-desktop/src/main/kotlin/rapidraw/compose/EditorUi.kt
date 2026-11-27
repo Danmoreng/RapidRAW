@@ -152,6 +152,7 @@ internal fun EditorScreen(
                     if (it.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                     val key = it.key
                     when {
+                        !showExport && state.cullPhotos != null && key == Key.Escape -> state.endCulling()
                         state.cropping && key == Key.Escape -> state.cancelCrop()
                         state.pickingWhiteBalance && key == Key.Escape -> state.toggleWhiteBalancePicker()
                         state.cropping && key == Key.Enter -> state.applyCrop()
@@ -185,13 +186,14 @@ internal fun EditorScreen(
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
                     PanelTitle("RapidRAW")
-                    Action(if (state.libraryVisible) "Editor" else "Library",
-                        { state.showLibrary(!state.libraryVisible) }, enabled = !state.cropping)
+                    Action(if (state.libraryVisible) "Editor" else "Library", {
+                        if (state.cullPhotos != null) state.endCulling() else state.showLibrary(!state.libraryVisible)
+                    }, enabled = !state.cropping)
                     Spacer(Modifier.weight(1f))
                     Action("↶", state::undo, enabled = !state.cropping && state.session?.canUndo == true, description = "Undo")
                     Action("↷", state::redo, enabled = !state.cropping && state.session?.canRedo == true, description = "Redo")
                     EditMenu(state, viewport.component)
-                    if (state.libraryVisible) {
+                    if (state.libraryVisible || state.cullPhotos != null) {
                         Action("Save all", state::saveAll, enabled = state.canSaveAll)
                     } else {
                         Action("Save", state::save, enabled = state.canSave)
@@ -200,7 +202,10 @@ internal fun EditorScreen(
                     Action("Open folder…", chooseFolder, primary = true)
                 }
             }
-            if (state.libraryVisible) {
+            val culling = state.cullPhotos
+            if (culling != null) {
+                CullPanel(state, viewport, culling, Modifier.weight(1f).fillMaxWidth())
+            } else if (state.libraryVisible) {
                 PhotoGrid(state, viewport.component, Modifier.weight(1f).fillMaxWidth())
             } else BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
                 val maxFilmstripHeight = (maxHeight * 0.45f)
@@ -479,7 +484,7 @@ private fun PreviewPanel(state: EditorState, viewport: NativeViewport, modifier:
                 Action("Apply", state::applyCrop, primary = true, description = "Apply crop")
             } else {
                 if (state.canCompare) ComparisonMenu(state, viewport.component)
-                if (state.canZoom) ZoomMenu(state, viewport.component)
+                if (state.canZoom) ZoomMenu(state.viewTransform.zoom, viewport.component, state::setZoom)
                 if (state.canZoom || state.canAdjust) {
                     Action(if (state.guides) "Hide grid" else "Show grid", state::toggleGuides, selected = state.guides)
                     if (state.session != null) Action("Crop", state::beginCrop, enabled = state.canAdjust)
@@ -527,20 +532,58 @@ private fun ComparisonMenu(state: EditorState, photoViewport: Container) {
 }
 
 @Composable
-private fun ZoomMenu(state: EditorState, photoViewport: Container) {
-    val zoom = state.viewTransform.zoom
+private fun ZoomMenu(zoom: Float, photoViewport: Container, setZoom: (Float) -> Unit) {
     val label = if (zoom == 0f) "Fit" else "${(zoom * 100).roundToInt()}%"
-    var expanded by remember(state.selected?.path) { mutableStateOf(false) }
+    var expanded by remember { mutableStateOf(false) }
     Box {
         Action("$label ▾", { expanded = true }, selected = expanded, description = "Zoom presets, current $label")
         EditorDropdown(expanded, { expanded = false }, photoViewport, Modifier.width(76.dp)) {
             for ((name, scale) in listOf("Fit" to 0f, "25%" to 0.25f, "50%" to 0.5f, "100%" to 1f)) {
                 EditorDropdownItem(name, selected = zoom == scale) {
-                    state.setZoom(scale)
+                    setZoom(scale)
                     expanded = false
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun CullPanel(
+    state: EditorState, viewport: NativeViewport, photos: Pair<Photo, Photo>, modifier: Modifier,
+) {
+    Island(modifier, padding = 5.dp, spacing = 4.dp) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 3.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
+        ) {
+            PanelTitle("Compare RAWs", Modifier.weight(1f))
+            if (state.canZoomCull) {
+                ZoomMenu(state.viewTransform.zoom, viewport.component, state::setZoom)
+                Action("100%", { state.setZoom(1f) }, selected = state.viewTransform.zoom == 1f)
+            }
+        }
+        Row(Modifier.fillMaxWidth().padding(horizontal = 3.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            for (photo in listOf(photos.first, photos.second)) {
+                val flag = state.flagOf(photo)
+                val flagsEnabled = !state.applyingEdits
+                Row(
+                    Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    PanelTitle(photo.name, Modifier.weight(1f), TextOverflow.MiddleEllipsis)
+                    FlagBadge(flag)
+                    Action("Pick", { state.flagPhotos(listOf(photo.path), PhotoFlag.Pick) },
+                        enabled = flagsEnabled, selected = flag == PhotoFlag.Pick)
+                    Action("Reject", { state.flagPhotos(listOf(photo.path), PhotoFlag.Reject) },
+                        enabled = flagsEnabled, selected = flag == PhotoFlag.Reject)
+                    Action("Edit", { state.endCulling(photo) }, description = "Edit ${photo.name}")
+                }
+            }
+        }
+        (state.gpuError ?: state.message)?.let { Detail(it, error = state.gpuError != null) }
+        Box(Modifier.weight(1f).fillMaxWidth().background(matte)
+            .onGloballyPositioned { viewport.place(it.boundsInRoot()) })
     }
 }
 

@@ -27,6 +27,7 @@ pub(crate) struct Viewing {
     pub draft: [f32; 4],
     pub geometry: Option<[u32; 2]>,
     pub split: Option<u32>,
+    pub origin_x: u32,
 }
 
 pub(crate) fn photo_shader(device: &wgpu::Device) -> wgpu::ShaderModule {
@@ -301,7 +302,7 @@ impl Renderer {
             f32::from(edit.quarter_turns),
             u8::from(has_curves) as f32,
             viewing.split.map_or(-1.0, |x| x as f32),
-            0.0,
+            viewing.origin_x as f32,
             0.0,
             0.0,
         ];

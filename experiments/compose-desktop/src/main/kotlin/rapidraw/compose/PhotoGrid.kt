@@ -64,6 +64,7 @@ internal fun PhotoGrid(state: EditorState, viewport: Container, modifier: Modifi
                 Text("${state.photos.size} photos · $count selected", color = colors.onSurfaceVariant,
                     style = MaterialTheme.typography.bodySmall)
                 Spacer(Modifier.weight(1f))
+                Action("Compare RAWs", state::beginCulling, enabled = state.canCullSelection)
                 RatingFilter(state, viewport)
                 GridFlagFilter(state, viewport)
                 Action("Pick", { state.flagSelected(PhotoFlag.Pick) }, enabled = state.canApplyEdits)

@@ -7,7 +7,7 @@ use std::sync::{
 };
 use std::time::Instant;
 
-use anyhow::{Result, anyhow, ensure};
+use anyhow::{Context, Result, anyhow, ensure};
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle, XlibDisplayHandle, XlibWindowHandle};
 use wgpu::CurrentSurfaceTexture;
 
@@ -73,6 +73,7 @@ struct Preview {
     reference: Renderer,
     before_binding: Option<wgpu::BindGroup>,
     camera: Option<Picture>,
+    secondary: Option<Picture>,
     monitor: MonitorLut,
     histogram: Histogram,
     configured: bool,
@@ -82,6 +83,18 @@ struct Preview {
     _display: X11Display,
     // The Vulkan loader must remain alive while X11 runs its driver close hooks.
     _instance: wgpu::Instance,
+}
+
+#[derive(Clone, Copy)]
+enum SourceSlot {
+    Primary,
+    Camera,
+    Secondary,
+}
+
+struct CullSide {
+    edit: Edit,
+    viewing: Viewing,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -184,6 +197,7 @@ impl Preview {
             picture,
             reference,
             before_binding: None,
+            secondary: None,
             camera: None,
             monitor,
             histogram,
@@ -201,7 +215,7 @@ impl Preview {
         height: u32,
         rgba: &[u8],
         color: Option<SourceColor>,
-        camera: bool,
+        slot: SourceSlot,
     ) -> Result<()> {
         self.check_device()?;
         let start = Instant::now();
@@ -210,10 +224,9 @@ impl Preview {
         } else {
             wgpu::TextureFormat::Rgba8UnormSrgb
         };
-        let renderer = if camera {
-            &self.reference
-        } else {
-            &self.renderer
+        let renderer = match slot {
+            SourceSlot::Primary => &self.renderer,
+            SourceSlot::Camera | SourceSlot::Secondary => &self.reference,
         };
         let picture = renderer.picture(
             &self.device,
@@ -224,22 +237,24 @@ impl Preview {
             Some(&self.monitor.view),
         )?;
         picture.upload(&self.queue, rgba);
-        if camera {
-            self.camera = Some(picture);
-        } else {
-            self.before_binding = Some(self.reference.bind_picture(
-                &self.device,
-                &picture,
-                &self.monitor.view,
-            ));
-            self.picture = picture;
-            self.camera = None;
+        match slot {
+            SourceSlot::Camera => self.camera = Some(picture),
+            SourceSlot::Secondary => self.secondary = Some(picture),
+            SourceSlot::Primary => {
+                self.before_binding = Some(self.reference.bind_picture(
+                    &self.device,
+                    &picture,
+                    &self.monitor.view,
+                ));
+                self.picture = picture;
+                self.camera = None;
+            }
         }
         if self.trace {
-            let role = if camera {
-                "camera reference"
-            } else {
-                "primary"
+            let role = match slot {
+                SourceSlot::Primary => "primary",
+                SourceSlot::Camera => "camera reference",
+                SourceSlot::Secondary => "second RAW",
             };
             eprintln!(
                 "Uploaded {width}x{height} {:?} {role} source in {:.0} ms",
@@ -307,6 +322,7 @@ impl Preview {
         mut viewing: Viewing,
         mode: u32,
         compare: Compare,
+        secondary: Option<CullSide>,
     ) -> Result<()> {
         self.check_device()?;
         let start = Instant::now();
@@ -345,7 +361,31 @@ impl Preview {
         viewing.monitor = self.monitor.active;
         let view = frame.texture.create_view(&Default::default());
         let mut commands = self.device.create_command_encoder(&Default::default());
-        if compare == Compare::Off {
+        if let Some(side) = secondary.as_ref() {
+            let second = self
+                .secondary
+                .as_ref()
+                .context("The second RAW is still loading.")?;
+            let left_width = (width - 2) / 2;
+            let right_start = left_width + 2;
+            let right_width = width - right_start;
+            let right_viewing = Viewing {
+                monitor: self.monitor.active,
+                origin_x: right_start,
+                ..side.viewing
+            };
+            self.renderer.update(
+                &self.queue, [left_width, height], &self.picture, edit, viewing, mode,
+            );
+            self.reference.update(
+                &self.queue, [right_width, height], second, side.edit, right_viewing, mode,
+            );
+            self.renderer.render(&mut commands, &view, &self.picture, Some([left_width, height]));
+            self.reference.render_layer(
+                &mut commands, &view, second.bindings(), None,
+                Some([right_start, 0, right_width, height]),
+            );
+        } else if compare == Compare::Off {
             self.renderer
                 .update(&self.queue, extents, &self.picture, edit, viewing, mode);
             self.renderer
@@ -398,14 +438,22 @@ impl Preview {
         self.queue.submit([commands.finish()]);
         frame.present();
         if self.trace {
-            let source = match (compare, mode) {
-                (Compare::Camera, _) => "camera_reference",
-                (Compare::CameraSplit, _) => "camera_raw_split",
-                (Compare::Before, _) => "before_preview",
-                (Compare::BeforeSplit, _) => "before_after_split",
-                (_, 3) => "developed_preview",
-                (_, 4) => "jpeg_companion",
-                _ => "preview",
+            let source = if let Some(side) = secondary {
+                eprintln!(
+                    "raw_pair transforms: zoom={}/{} pan={:?}/{:?}",
+                    viewing.zoom, side.viewing.zoom, viewing.pan, side.viewing.pan
+                );
+                "raw_pair"
+            } else {
+                match (compare, mode) {
+                    (Compare::Camera, _) => "camera_reference",
+                    (Compare::CameraSplit, _) => "camera_raw_split",
+                    (Compare::Before, _) => "before_preview",
+                    (Compare::BeforeSplit, _) => "before_after_split",
+                    (_, 3) => "developed_preview",
+                    (_, 4) => "jpeg_companion",
+                    _ => "preview",
+                }
             };
             eprintln!(
                 "{source}: presented {width}x{height} at {:+.2} EV mode={mode}, compare={}, grid={}, zoom={}, {:.2} ms on render thread",
@@ -470,25 +518,68 @@ fn upload_raster(
         );
         // The JVM holds the source array through this synchronous upload.
         let rgba = unsafe { slice::from_raw_parts(rgba, length as usize) };
-        unsafe { &mut *preview }.upload(width as u32, height as u32, rgba, None, camera)?;
+        let slot = if camera { SourceSlot::Camera } else { SourceSlot::Primary };
+        unsafe { &mut *preview }.upload(width as u32, height as u32, rgba, None, slot)?;
         Ok(0)
     })
 }
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn preview_upload_raw(preview: *mut Preview, raw: *const RawFrame) -> c_int {
+    upload_raw(preview, raw, SourceSlot::Primary)
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn preview_upload_secondary_raw(preview: *mut Preview, raw: *const RawFrame) -> c_int {
+    upload_raw(preview, raw, SourceSlot::Secondary)
+}
+
+fn upload_raw(preview: *mut Preview, raw: *const RawFrame, slot: SourceSlot) -> c_int {
     ffi_result(1, || {
-        ensure!(
-            !preview.is_null() && !raw.is_null(),
-            "Invalid RAW preview handle."
-        );
+        ensure!(!preview.is_null() && !raw.is_null(), "Invalid RAW preview handle.");
         let raw = unsafe { &*raw };
         unsafe { &mut *preview }.upload(
-            raw.width,
-            raw.height,
-            bytemuck::cast_slice(&raw.rgba),
-            Some(raw.color),
-            false,
+            raw.width, raw.height, bytemuck::cast_slice(&raw.rgba), Some(raw.color), slot,
+        )?;
+        Ok(0)
+    })
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn preview_clear_secondary(preview: *mut Preview) {
+    if let Some(preview) = unsafe { preview.as_mut() } {
+        preview.secondary = None;
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn preview_draw_pair(
+    preview: *mut Preview,
+    extent: *const [u32; 4],
+    primary: *const [f32; Edit::LENGTH],
+    secondary: *const [f32; Edit::LENGTH],
+    edit_length: usize,
+    transforms: *const [[f32; 3]; 2],
+) -> c_int {
+    ffi_result(1, || {
+        ensure!(
+            !preview.is_null() && !extent.is_null() && !primary.is_null() && !secondary.is_null()
+                && !transforms.is_null() && edit_length == Edit::LENGTH,
+            "Invalid RAW pair parameters."
+        );
+        let [width, height, surface_width, surface_height] = unsafe { *extent };
+        ensure!(width >= 4 && height > 0 && surface_width >= width && surface_height >= height,
+            "Invalid RAW pair dimensions.");
+        let transforms = unsafe { *transforms };
+        ensure!(transforms.iter().flatten().all(|value| value.is_finite()), "Invalid RAW pair transform.");
+        let viewing = |[zoom, x, y]: [f32; 3]| Viewing { zoom, pan: [x, y], ..Viewing::default() };
+        let side = CullSide {
+            edit: Edit::from_values(unsafe { *secondary })?,
+            viewing: viewing(transforms[1]),
+        };
+        unsafe { &mut *preview }.draw(
+            [width, height], [surface_width, surface_height], Edit::from_values(unsafe { *primary })?,
+            viewing(transforms[0]), 3, Compare::Off, Some(side),
         )?;
         Ok(0)
     })
@@ -544,6 +635,7 @@ unsafe extern "C" fn preview_draw_v3(
             viewing,
             mode as u32,
             Compare::from_code(compare)?,
+            None,
         )?;
         Ok(0)
     })

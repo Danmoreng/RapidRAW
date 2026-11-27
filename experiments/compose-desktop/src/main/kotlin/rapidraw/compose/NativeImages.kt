@@ -12,6 +12,10 @@ interface PreviewLibrary : Library {
     fun preview_upload(preview: Pointer, width: Int, height: Int, rgba: ByteArray, length: Int): Int
     fun preview_upload_camera(preview: Pointer, width: Int, height: Int, rgba: ByteArray, length: Int): Int
     fun preview_upload_raw(preview: Pointer, raw: Pointer): Int
+    fun preview_upload_secondary_raw(preview: Pointer, raw: Pointer): Int
+    fun preview_clear_secondary(preview: Pointer)
+    fun preview_draw_pair(preview: Pointer, extent: IntArray, primary: FloatArray, secondary: FloatArray,
+        editLength: Long, transforms: FloatArray): Int
     fun preview_draw_v3(preview: Pointer, width: Int, height: Int, surfaceWidth: Int, surfaceHeight: Int,
         edit: FloatArray, editLength: Long, view: FloatArray, mode: Int, flags: Int, compare: Int): Int
     fun preview_start_histogram_v3(preview: Pointer, edit: FloatArray, editLength: Long, mode: Int, compare: Int): Int
@@ -89,7 +93,7 @@ internal class DevelopedRaw(private val frame: Pointer) : PreviewImage {
         return values[0] to values[1]
     }
 
-    fun upload(preview: Pointer): Boolean {
+    fun upload(preview: Pointer, secondary: Boolean = false): Boolean {
         // A render request can outlive selection. Hold a lease through native upload.
         while (true) {
             val current = refs.get()
@@ -97,7 +101,9 @@ internal class DevelopedRaw(private val frame: Pointer) : PreviewImage {
             if (refs.compareAndSet(current, current + 1)) break
         }
         try {
-            checkNative(nativeImages.preview_upload_raw(preview, frame), "Could not upload RAW preview.")
+            val status = if (secondary) nativeImages.preview_upload_secondary_raw(preview, frame)
+                else nativeImages.preview_upload_raw(preview, frame)
+            checkNative(status, "Could not upload RAW preview.")
             return true
         } finally {
             dispose()

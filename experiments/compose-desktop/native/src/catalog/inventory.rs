@@ -99,7 +99,7 @@ pub(super) fn canonical_root(path: &Path) -> Result<PathBuf> {
     Ok(root)
 }
 
-fn relative(root: &Path, path: &Path) -> Result<String> {
+pub(super) fn relative(root: &Path, path: &Path) -> Result<String> {
     let components = path.strip_prefix(root)?.components();
     let parts: Vec<_> = components
         .map(|item| match item {
@@ -128,7 +128,15 @@ pub(super) fn resolve_relative(root: &Path, relative: &str) -> Result<PathBuf> {
 
 pub(super) fn scan(path: &Path) -> Result<Inventory> {
     let root = canonical_root(path)?;
-    let mut folders = vec![root.clone()];
+    scan_entries(&root, &root, true)
+}
+
+pub(super) fn scan_folder(root: &Path, folder: &Path) -> Result<Inventory> {
+    scan_entries(root, folder, false)
+}
+
+fn scan_entries(root: &Path, folder: &Path, recursive: bool) -> Result<Inventory> {
+    let mut folders = vec![folder.to_path_buf()];
     let mut photos = Vec::new();
     let mut warnings = Vec::new();
     while let Some(folder) = folders.pop() {
@@ -143,7 +151,7 @@ pub(super) fn scan(path: &Path) -> Result<Inventory> {
                 warnings.push(format!("Skipped symbolic link {:?}.", path));
             } else if entry.file_name().to_str().is_none() {
                 warnings.push(format!("Skipped unsupported filename {:?}.", path));
-            } else if kind.is_dir() {
+            } else if kind.is_dir() && recursive {
                 folders.push(path);
             } else if kind.is_file() {
                 files.push(path);
@@ -170,7 +178,7 @@ pub(super) fn scan(path: &Path) -> Result<Inventory> {
                 by_stem.entry(stem).or_insert(index);
             }
             photos.push(Photo {
-                relative_path: relative(&root, path)?,
+                relative_path: relative(root, path)?,
                 sidecars: Vec::new(),
             });
         }
@@ -189,7 +197,7 @@ pub(super) fn scan(path: &Path) -> Result<Inventory> {
             });
             if let Some(&index) = index {
                 photos[index].sidecars.push(SidecarFile {
-                    relative_path: relative(&root, path)?,
+                    relative_path: relative(root, path)?,
                     format,
                     variant,
                 });
@@ -199,7 +207,7 @@ pub(super) fn scan(path: &Path) -> Result<Inventory> {
     photos.sort_unstable_by(|a, b| a.relative_path.cmp(&b.relative_path));
     warnings.sort_unstable();
     Ok(Inventory {
-        root,
+        root: root.to_path_buf(),
         photos,
         warnings,
     })

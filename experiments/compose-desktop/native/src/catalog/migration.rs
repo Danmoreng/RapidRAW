@@ -343,13 +343,14 @@ fn bound_root(
     ).optional()?.context("The catalogue root has no binding on this installation.")
 }
 
-fn store_photo(tx: &Transaction<'_>, root: &str, photo: ImportedPhoto) -> Result<()> {
+pub(super) fn store_photo(tx: &Transaction<'_>, root: &str, photo: ImportedPhoto) -> Result<()> {
     let asset = tx.query_row(
-        "INSERT INTO asset(root_id, relative_path, parent_path, filename, kind, bytes, modified_ns, fingerprint)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) RETURNING id",
+        "INSERT INTO asset(root_id, relative_path, parent_path, filename, kind, bytes, modified_ns, fingerprint, filename_folded)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) RETURNING id",
         params![
             root, photo.relative_path, photo.parent, photo.filename, photo.kind,
             photo.identity.bytes, photo.identity.modified_ns, &photo.identity.fingerprint[..],
+            photo.filename.to_lowercase(),
         ],
         |row| row.get::<_, i64>(0),
     )?;

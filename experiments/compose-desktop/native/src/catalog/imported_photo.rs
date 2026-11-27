@@ -73,6 +73,17 @@ fn checked_file(root: &Path, relative: &str) -> Result<PathBuf> {
     Ok(canonical)
 }
 
+pub(super) fn stamp(root: &Path, relative: &str) -> Result<(i64, Option<i64>)> {
+    let path = checked_file(root, relative)?;
+    let metadata = fs::metadata(path)?;
+    let modified = metadata
+        .modified()?
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|time| i64::try_from(time.as_nanos()).ok());
+    Ok((i64::try_from(metadata.len())?, modified))
+}
+
 pub(super) fn identify(root: &Path, relative: &str) -> Result<FileIdentity> {
     let path = checked_file(root, relative)?;
     let mut file = File::open(path)?;

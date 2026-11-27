@@ -14,15 +14,18 @@ use serde_json::Value;
 
 use crate::raw::{ffi_result, ffi_string};
 
+mod folder;
 mod imported_photo;
 mod inventory;
 mod migration;
+mod recipes;
 
 const APPLICATION_ID: i64 = 0x5252_4157;
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 const MINIMUM_WAL_SQLITE: i32 = 3_051_003;
 const PLATFORM: &str = if cfg!(windows) { "windows" } else { "linux" };
 const SCHEMA: &str = include_str!("schema.sql");
+const V2: &str = include_str!("schema_v2.sql");
 
 pub(crate) struct Catalog {
     connection: Mutex<Connection>,
@@ -51,12 +54,57 @@ struct Root {
 enum Request {
     Info,
     Roots,
-    PlanImport { path: String },
-    BeginImport { path: String, label: Option<String> },
-    ImportBatch { root: String, limit: usize },
-    RetryImport { root: String },
-    ImportStatus { root: String },
-    ActivateRoot { root: String },
+    PlanImport {
+        path: String,
+    },
+    BeginImport {
+        path: String,
+        label: Option<String>,
+    },
+    ImportBatch {
+        root: String,
+        limit: usize,
+    },
+    RetryImport {
+        root: String,
+    },
+    ImportStatus {
+        root: String,
+    },
+    ActivateRoot {
+        root: String,
+    },
+    LoadRecipe {
+        path: String,
+        copy: u32,
+    },
+    SaveRecipe {
+        path: String,
+        copy: u32,
+        expected: Option<recipes::RecipeVersion>,
+        recipe: recipes::RecipeData,
+    },
+    CreateCopy {
+        path: String,
+        source_copy: u32,
+        expected: Option<recipes::RecipeVersion>,
+        recipe: recipes::RecipeData,
+    },
+    RemoveCopy {
+        path: String,
+        copy: u32,
+        expected: Option<recipes::RecipeVersion>,
+    },
+    ListFolder {
+        path: String,
+        offset: u32,
+        limit: u32,
+        #[serde(default)]
+        filter: folder::FolderFilter,
+    },
+    ReconcileFolder {
+        path: String,
+    },
 }
 
 impl Catalog {
@@ -151,6 +199,44 @@ impl Catalog {
             Request::RetryImport { root } => serde_json::to_value(self.retry_import(&root)?)?,
             Request::ImportStatus { root } => serde_json::to_value(self.import_status(&root)?)?,
             Request::ActivateRoot { root } => serde_json::to_value(self.activate_root(&root)?)?,
+            Request::LoadRecipe { path, copy } => {
+                serde_json::to_value(self.load_recipe(Path::new(&path), copy)?)?
+            }
+            Request::SaveRecipe {
+                path,
+                copy,
+                expected,
+                recipe,
+            } => {
+                serde_json::to_value(self.save_recipe(Path::new(&path), copy, expected, recipe)?)?
+            }
+            Request::CreateCopy {
+                path,
+                source_copy,
+                expected,
+                recipe,
+            } => serde_json::to_value(self.create_copy(
+                Path::new(&path),
+                source_copy,
+                expected,
+                recipe,
+            )?)?,
+            Request::RemoveCopy {
+                path,
+                copy,
+                expected,
+            } => serde_json::to_value(self.remove_copy(Path::new(&path), copy, expected)?)?,
+            Request::ListFolder {
+                path,
+                offset,
+                limit,
+                filter,
+            } => {
+                serde_json::to_value(self.list_folder(Path::new(&path), offset, limit, filter)?)?
+            }
+            Request::ReconcileFolder { path } => {
+                serde_json::to_value(self.reconcile_folder(Path::new(&path))?)?
+            }
         })
     }
 }
@@ -168,17 +254,32 @@ fn prepare_schema(connection: &mut Connection) -> Result<()> {
         transaction.commit()?;
         return Ok(());
     }
-    let contents: bool = transaction.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%')",
-        [],
-        |row| row.get(0),
-    )?;
-    ensure!(
-        current == 0 && app == 0 && !contents,
-        "The database already contains data from another application."
-    );
-    transaction.execute_batch(SCHEMA)?;
-    transaction.pragma_update(None, "application_id", APPLICATION_ID)?;
+    if current == 0 {
+        let contents: bool = transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%')",
+            [],
+            |row| row.get(0),
+        )?;
+        ensure!(
+            !contents,
+            "The database already contains data from another application."
+        );
+        transaction.execute_batch(SCHEMA)?;
+        transaction.pragma_update(None, "application_id", APPLICATION_ID)?;
+    }
+    if current < 2 {
+        transaction.execute_batch(V2)?;
+        let mut scan = transaction.prepare("SELECT id, filename FROM asset")?;
+        let mut update =
+            transaction.prepare("UPDATE asset SET filename_folded = ?2 WHERE id = ?1")?;
+        let rows = scan.query_map([], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+        })?;
+        for row in rows {
+            let (id, filename) = row?;
+            update.execute(params![id, filename.to_lowercase()])?;
+        }
+    }
     transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     transaction.commit()?;
     Ok(())

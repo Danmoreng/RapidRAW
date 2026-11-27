@@ -1,0 +1,360 @@
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+};
+
+use anyhow::{Result, ensure};
+use rusqlite::{OptionalExtension, TransactionBehavior, params};
+use serde::{Deserialize, Serialize};
+
+use crate::sidecar::from_compose;
+
+use super::{
+    Catalog,
+    imported_photo::{self, ImportedPhoto},
+    inventory::{self, resolve_relative},
+    migration::store_photo,
+    recipes::{RecipeData, RecipeVersion, require_binding},
+};
+
+const MAX_PAGE: u32 = 128;
+
+#[derive(Deserialize)]
+#[serde(default)]
+pub(super) struct FolderFilter {
+    minimum_rating: u8,
+    flag: Option<i32>,
+    color_label: Option<i32>,
+    query: String,
+}
+
+impl Default for FolderFilter {
+    fn default() -> Self {
+        Self {
+            minimum_rating: 0,
+            flag: None,
+            color_label: None,
+            query: String::new(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub(super) struct FolderPage {
+    root: String,
+    items: Vec<FolderEntry>,
+    next_offset: Option<u32>,
+}
+
+#[derive(Serialize)]
+struct FolderEntry {
+    asset: i64,
+    filename: String,
+    kind: String,
+    available: bool,
+    copy: u32,
+    version: RecipeVersion,
+    saved: bool,
+    recipe: Option<RecipeData>,
+    error: Option<String>,
+}
+
+#[derive(Serialize)]
+pub(super) struct FolderReconciliation {
+    root: String,
+    added: usize,
+    renamed: usize,
+    unavailable: i64,
+    warnings: Vec<String>,
+}
+
+struct KnownAsset {
+    id: i64,
+    path: String,
+    len: i64,
+    modified_ns: Option<i64>,
+    fingerprint: Vec<u8>,
+}
+
+impl Catalog {
+    pub(super) fn list_folder(
+        &self,
+        path: &Path,
+        offset: u32,
+        limit: u32,
+        filter: FolderFilter,
+    ) -> Result<Option<FolderPage>> {
+        ensure!(
+            (1..=MAX_PAGE).contains(&limit),
+            "Invalid catalogue page size."
+        );
+        ensure!(
+            filter.minimum_rating <= 5
+                && filter.flag.is_none_or(|value| (0..=2).contains(&value))
+                && filter
+                    .color_label
+                    .is_none_or(|value| (0..=5).contains(&value)),
+            "Invalid catalogue filters."
+        );
+        let Some(location) = self.locate(path)? else {
+            return Ok(None);
+        };
+        if !location.is_ready() {
+            return Ok(None);
+        }
+        let mut conn = self.connection()?;
+        let tx = conn.transaction()?;
+        require_binding(&tx, &location, &self.installation)?;
+        let mut statement = tx.prepare(
+            "SELECT a.id, a.filename, a.kind, a.available, v.copy_number, v.id, v.revision,
+                    v.saved_recipe, v.recipe_json, v.render_error
+             FROM asset a JOIN variant v ON v.asset_id = a.id
+             WHERE a.root_id = ?1 AND a.parent_path = ?2 AND v.deleted_at IS NULL AND v.rating >= ?3
+               AND (?4 IS NULL OR v.flag = ?4) AND (?5 IS NULL OR v.color_label = ?5)
+               AND (?6 = '' OR instr(a.filename_folded, ?6) > 0 OR EXISTS (
+                 SELECT 1 FROM assigned_tag t WHERE t.variant_id = v.id
+                       AND t.accepted = 1 AND instr(t.canonical, ?6) > 0
+               ))
+             ORDER BY a.filename_folded, a.filename, v.copy_number, v.id LIMIT ?7 OFFSET ?8",
+        )?;
+        let rows = statement.query_map(
+            params![
+                location.root,
+                location.relative,
+                filter.minimum_rating,
+                filter.flag,
+                filter.color_label,
+                filter.query.trim().to_lowercase(),
+                limit + 1,
+                offset,
+            ],
+            |row| {
+                Ok((
+                    FolderEntry {
+                        asset: row.get(0)?,
+                        filename: row.get(1)?,
+                        kind: row.get(2)?,
+                        available: row.get(3)?,
+                        copy: row.get(4)?,
+                        version: RecipeVersion {
+                            variant: row.get(5)?,
+                            revision: row.get(6)?,
+                        },
+                        saved: row.get(7)?,
+                        recipe: None,
+                        error: row.get(9)?,
+                    },
+                    row.get::<_, String>(8)?,
+                ))
+            },
+        )?;
+        let mut items = Vec::with_capacity(limit as usize);
+        let mut has_more = false;
+        for row in rows {
+            if items.len() == limit as usize {
+                has_more = true;
+                break;
+            }
+            let (mut item, recipe) = row?;
+            if item.error.is_none() {
+                item.recipe = Some(from_compose(recipe.as_bytes())?.into());
+            }
+            items.push(item);
+        }
+        Ok(Some(FolderPage {
+            root: location.root,
+            items,
+            next_offset: if has_more {
+                offset.checked_add(limit)
+            } else {
+                None
+            },
+        }))
+    }
+
+    pub(super) fn reconcile_folder(&self, path: &Path) -> Result<Option<FolderReconciliation>> {
+        let Some(location) = self.locate(path)? else {
+            return Ok(None);
+        };
+        if !location.is_ready() {
+            return Ok(None);
+        }
+        let folder = if location.relative.is_empty() {
+            location.canonical.clone()
+        } else {
+            resolve_relative(&location.canonical, &location.relative)?
+        };
+        let known = {
+            let conn = self.connection()?;
+            let mut statement = conn.prepare(
+                "SELECT id, relative_path, bytes, modified_ns, fingerprint
+                 FROM asset WHERE root_id = ?1 AND parent_path = ?2",
+            )?;
+            statement
+                .query_map(params![location.root, location.relative], |row| {
+                    Ok(KnownAsset {
+                        id: row.get(0)?,
+                        path: row.get(1)?,
+                        len: row.get(2)?,
+                        modified_ns: row.get(3)?,
+                        fingerprint: row.get(4)?,
+                    })
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        let mut report = FolderReconciliation {
+            root: location.root.clone(),
+            added: 0,
+            renamed: 0,
+            unavailable: 0,
+            warnings: Vec::new(),
+        };
+        let observed = if folder.is_dir() {
+            inventory::scan_folder(&location.canonical, &folder)?
+        } else {
+            // Keep offline paths in the database. A later scan can make them available again.
+            report
+                .warnings
+                .push(format!("The catalogue folder {:?} is unavailable.", folder));
+            inventory::Inventory {
+                root: location.canonical.clone(),
+                photos: Vec::new(),
+                warnings: Vec::new(),
+            }
+        };
+        report.warnings.extend(observed.warnings);
+        let previous: HashMap<_, _> = known
+            .iter()
+            .map(|asset| (asset.path.as_str(), asset))
+            .collect();
+        let actual_paths: HashSet<_> = observed
+            .photos
+            .iter()
+            .map(|photo| photo.relative_path.clone())
+            .collect();
+        let mut stamps = HashMap::new();
+        let mut new = Vec::new();
+        for photo in observed.photos {
+            if let Some(prior) = previous.get(photo.relative_path.as_str()) {
+                match imported_photo::stamp(&location.canonical, &photo.relative_path) {
+                    Ok((len, modified)) if len == prior.len && modified == prior.modified_ns => {
+                        stamps.insert(prior.id, modified);
+                    }
+                    Ok(_) => {
+                        match imported_photo::identify(&location.canonical, &photo.relative_path) {
+                            Ok(identity)
+                                if identity.fingerprint.as_slice() == prior.fingerprint =>
+                            {
+                                stamps.insert(prior.id, identity.modified_ns);
+                            }
+                            Ok(_) => report.warnings.push(format!(
+                                "The contents of {:?} changed. Its saved recipe is preserved.",
+                                photo.relative_path
+                            )),
+                            Err(error) => report
+                                .warnings
+                                .push(format!("{}: {error:#}", photo.relative_path)),
+                        }
+                    }
+                    Err(error) => report
+                        .warnings
+                        .push(format!("{}: {error:#}", photo.relative_path)),
+                }
+            } else {
+                let relative = photo.relative_path;
+                match imported_photo::read(&location.canonical, relative.clone(), photo.sidecars) {
+                    Ok(value) => new.push(value),
+                    Err(error) => report.warnings.push(format!("{relative}: {error:#}")),
+                }
+            }
+        }
+        let renamed = detect_renames(&known, &actual_paths, &new);
+        let mut conn = self.connection()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        require_binding(&tx, &location, &self.installation)?;
+        for asset in &known {
+            let stamp = stamps.get(&asset.id);
+            tx.execute(
+                "UPDATE asset SET available = ?2, modified_ns = ?3
+                 WHERE id = ?1 AND relative_path = ?4 AND modified_ns IS ?5",
+                params![
+                    asset.id,
+                    stamp.is_some(),
+                    stamp.copied().unwrap_or(asset.modified_ns),
+                    asset.path,
+                    asset.modified_ns,
+                ],
+            )?;
+        }
+        for photo in new {
+            let exists: Option<i64> = tx
+                .query_row(
+                    "SELECT id FROM asset WHERE root_id = ?1 AND relative_path = ?2",
+                    params![location.root, photo.relative_path],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if exists.is_some() {
+                continue;
+            }
+            if let Some(&prior) = renamed.get(photo.relative_path.as_str()) {
+                let known_same: i64 = tx.query_row(
+                    "SELECT count(*) FROM asset WHERE root_id = ?1 AND fingerprint = ?2",
+                    params![location.root, &photo.identity.fingerprint[..]],
+                    |row| row.get(0),
+                )?;
+                if known_same == 1 {
+                    let moved = tx.execute(
+                        "UPDATE asset SET relative_path = ?2, parent_path = ?3, filename = ?4,
+                         filename_folded = ?5, modified_ns = ?6, available = 1
+                         WHERE id = ?1 AND available = 0 AND relative_path = ?7 AND modified_ns IS ?8",
+                        params![
+                            prior.id, photo.relative_path, photo.parent, photo.filename,
+                            photo.filename.to_lowercase(), photo.identity.modified_ns,
+                            prior.path, prior.modified_ns,
+                        ],
+                    )?;
+                    if moved == 1 {
+                        report.renamed += 1;
+                        continue;
+                    }
+                }
+            }
+            store_photo(&tx, &location.root, photo)?;
+            report.added += 1;
+        }
+        report.unavailable = tx.query_row(
+            "SELECT count(*) FROM asset WHERE root_id = ?1 AND parent_path = ?2 AND available = 0",
+            params![location.root, location.relative],
+            |row| row.get(0),
+        )?;
+        tx.commit()?;
+        Ok(Some(report))
+    }
+}
+
+fn detect_renames<'a>(
+    previous: &'a [KnownAsset],
+    present: &HashSet<String>,
+    new: &[ImportedPhoto],
+) -> HashMap<String, &'a KnownAsset> {
+    let mut candidates = HashMap::<&[u8], Vec<&KnownAsset>>::new();
+    for old in previous {
+        if !present.contains(&old.path) {
+            candidates.entry(&old.fingerprint).or_default().push(old);
+        }
+    }
+    let mut new_counts = HashMap::new();
+    for photo in new {
+        *new_counts
+            .entry(photo.identity.fingerprint)
+            .or_insert(0usize) += 1;
+    }
+    new.iter()
+        .filter_map(|photo| {
+            let previous = candidates.get(photo.identity.fingerprint.as_slice())?;
+            (previous.len() == 1 && new_counts[&photo.identity.fingerprint] == 1)
+                .then(|| (photo.relative_path.clone(), previous[0]))
+        })
+        .collect()
+}

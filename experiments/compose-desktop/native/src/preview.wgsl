@@ -5,7 +5,7 @@ struct Parameters {
     view: vec4f, // zoom, pan x/y, angle
     crop: vec4f,
     balance: vec4f, // Bradford log gains, base exposure
-    flags: vec4f, // source mode, grid, display transform, AgX
+    flags: vec4f, // source mode, grid, display transform, RAW profile
     draft_crop: vec4f,
     finish: vec4f, // blacks, saturation, clipping warning
     detail: vec4f, // sharpening, luma noise reduction, clockwise quarter-turns
@@ -121,6 +121,12 @@ fn unrotated_uv(uv: vec2f) -> vec2f {
     }
 }
 
+fn finish_sdr(color: vec3f, luma_weights: vec3f) -> vec3f {
+    let luma = dot(color, luma_weights);
+    let toe = 1.0 - smoothstep(0.0, 0.16, luma);
+    return (color + (color - vec3f(luma)) * settings.finish.y) * exp2(1.5 * settings.finish.x * toe);
+}
+
 fn edited_pixel(uv: vec2f) -> vec4f {
     if settings.flags.x == 1.0 {
         return vec4f(test_pattern(uv) * exp2(settings.tone.x), 1.0);
@@ -149,11 +155,12 @@ fn edited_pixel(uv: vec2f) -> vec4f {
             display_linear = srgb_to_linear(basic_raw_curve(adjusted));
         }
     }
-    // Shape the SDR black toe and saturation after the tone mapper.
-    let display_luma = dot(display_linear, LUMA_COEFF);
-    let toe = 1.0 - smoothstep(0.0, 0.16, display_luma);
-    let adjusted_display = (display_linear + (display_linear - vec3f(display_luma)) * settings.finish.y)
-        * exp2(1.5 * settings.finish.x * toe);
+    if raw && settings.flags.w >= 2.0 {
+        let base = fit_gamut(WORKING_TO_SRGB * display_linear, OUTPUT_GAMUT.w, OUTPUT_GAMUT.xyz);
+        let profile = canon_render(base, settings.flags.w == 3.0);
+        return vec4f(clamp(finish_sdr(profile, SRGB_LUMA_COEFF), vec3f(0.0), vec3f(1.0)), source.a);
+    }
+    let adjusted_display = finish_sdr(display_linear, LUMA_COEFF);
     let srgb = fit_gamut(
         WORKING_TO_SRGB * adjusted_display,
         select(0.0, OUTPUT_GAMUT.w, raw),

@@ -22,6 +22,13 @@ internal data class CropDraft(val crop: Crop, val angle: Float, val turns: Int) 
     fun applyTo(edit: Edit): Edit = edit.copy(crop = crop, angle = angle, quarterTurns = turns)
 }
 
+internal enum class RawProfile(val code: Float, val label: String, val canon: Boolean = false) {
+    Basic(0f, "RapidRAW Basic"),
+    AgX(1f, "RapidRAW AgX"),
+    CanonStandard(2f, "Canon Standard", canon = true),
+    CanonNeutral(3f, "Canon Neutral", canon = true),
+}
+
 internal data class Edit(
     val exposure: Float = 0f,
     val temperature: Float = 0f,
@@ -31,7 +38,7 @@ internal data class Edit(
     val shadows: Float = 0f,
     val angle: Float = 0f,
     val crop: Crop = Crop(),
-    val agx: Boolean = false,
+    val rawProfile: RawProfile = RawProfile.Basic,
     val blacks: Float = 0f,
     val saturation: Float = 0f,
     val sharpening: Float = 0f,
@@ -42,7 +49,7 @@ internal data class Edit(
 
     fun native(): FloatArray = floatArrayOf(
         exposure, temperature, tint, contrast, highlights, shadows, angle,
-        crop.left, crop.top, crop.right, crop.bottom, if (agx) 1f else 0f, blacks, saturation,
+        crop.left, crop.top, crop.right, crop.bottom, rawProfile.code, blacks, saturation,
         sharpening, lumaNoiseReduction, quarterTurns.toFloat(),
     )
 
@@ -50,7 +57,8 @@ internal data class Edit(
         const val NATIVE_LENGTH = 17
 
         fun fromNative(v: FloatArray): Edit = Edit(
-            v[0], v[1], v[2], v[3], v[4], v[5], v[6], Crop(v[7], v[8], v[9], v[10]), agx = v[11] == 1f,
+            v[0], v[1], v[2], v[3], v[4], v[5], v[6], Crop(v[7], v[8], v[9], v[10]),
+            rawProfile = RawProfile.entries.first { it.code == v[11] },
             blacks = v[12], saturation = v[13],
             sharpening = v[14], lumaNoiseReduction = v[15],
             quarterTurns = v[16].toInt(),

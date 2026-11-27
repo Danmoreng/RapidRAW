@@ -289,10 +289,7 @@ unsafe extern "C" fn preview_upload_raw(preview: *mut Preview, raw: *const RawFr
             raw.width,
             raw.height,
             bytemuck::cast_slice(&raw.rgba),
-            Some(SourceColor {
-                white_balance: raw.white_balance,
-                baseline: raw.baseline,
-            }),
+            Some(raw.color),
         )?;
         Ok(0)
     })

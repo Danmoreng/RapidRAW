@@ -10,6 +10,7 @@ use crate::render::color_space::{
 pub(crate) struct SourceColor {
     pub white_balance: WhiteBalance,
     pub baseline: f32,
+    pub canon_r6m3: bool,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -26,7 +27,7 @@ pub(crate) fn photo_shader(device: &wgpu::Device) -> wgpu::ShaderModule {
     let rgb_lms = rgb_to_lms();
     let gamut = compression_uniform(&OutputTransform::srgb(true).compression);
     let source = with_shader_prelude(&format!(
-        "{}{}\nconst WB_RGB_TO_LMS = {};\nconst WB_LMS_TO_RGB = {};\nconst OUTPUT_GAMUT = vec4f({:?}, {:?}, {:?}, {:?});\n{}{}{}",
+        "{}{}\nconst WB_RGB_TO_LMS = {};\nconst WB_LMS_TO_RGB = {};\nconst OUTPUT_GAMUT = vec4f({:?}, {:?}, {:?}, {:?});\n{}{}{}{}",
         crate::render::agx::agx().shader_constants(),
         crate::render::hdr::shader_constants(),
         wgsl_mat3(rgb_lms),
@@ -37,6 +38,7 @@ pub(crate) fn photo_shader(device: &wgpu::Device) -> wgpu::ShaderModule {
         gamut[3],
         include_str!("../../../../src-tauri/src/shaders/raw_display.wgsl"),
         include_str!("../../../../src-tauri/src/shaders/detail.wgsl"),
+        include_str!("canon_profiles.wgsl"),
         include_str!("preview.wgsl"),
     ));
     device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -197,6 +199,7 @@ impl Renderer {
         let source = picture.color.unwrap_or(SourceColor {
             white_balance: WhiteBalance::reference(),
             baseline: 0.0,
+            canon_r6m3: false,
         });
         let target = source
             .white_balance
@@ -205,6 +208,11 @@ impl Renderer {
         let [pan_x, pan_y] = viewing.pan;
         let [left, top, right, bottom] = edit.crop;
         let [draft_left, draft_top, draft_right, draft_bottom] = viewing.draft;
+        let profile = if edit.raw_profile.is_some() && !source.canon_r6m3 {
+            0.0
+        } else {
+            edit.profile_code()
+        };
         let values = [
             viewport[0] as f32,
             viewport[1] as f32,
@@ -229,7 +237,7 @@ impl Renderer {
             mode as f32,
             u8::from(viewing.guides) as f32,
             u8::from(viewing.monitor) as f32,
-            u8::from(edit.agx) as f32,
+            profile,
             draft_left,
             draft_top,
             draft_right,

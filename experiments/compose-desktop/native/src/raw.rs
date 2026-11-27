@@ -12,12 +12,13 @@ use std::time::Instant;
 
 use anyhow::{Context, Result, anyhow};
 use half::f16;
+use rawler::rawsource::RawSource;
 use rayon::prelude::*;
 
 use crate::decode::as_shot_metadata::AsShot;
 use crate::decode::baseline_exposure::BaselineOptions;
 use crate::decode::raw_processing::{develop_raw_image, read_as_shot};
-use crate::decode::white_balance::WhiteBalance;
+use crate::renderer::SourceColor;
 
 thread_local! {
     static FFI_ERROR: RefCell<CString> = RefCell::new(c"".to_owned());
@@ -54,8 +55,7 @@ pub(crate) struct RawFrame {
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<[f16; 4]>,
-    pub white_balance: WhiteBalance,
-    pub baseline: f32,
+    pub color: SourceColor,
 }
 
 pub(crate) type DecodeRequest = Arc<AtomicUsize>;
@@ -63,7 +63,7 @@ pub(crate) type DecodeRequest = Arc<AtomicUsize>;
 pub(crate) fn develop_file(
     path: &Path,
     cancel: Option<(DecodeRequest, usize)>,
-) -> Result<(image::Rgb32FImage, WhiteBalance, f32)> {
+) -> Result<(image::Rgb32FImage, SourceColor)> {
     let bytes = fs::read(path).context("Could not read RAW source.")?;
     let image = develop_raw_image(&bytes, false, 2.5, "auto".into(), 0.5, 0.35, true, cancel)
         .context("RapidRAW could not develop the RAW sensor data.")?;
@@ -75,12 +75,23 @@ pub(crate) fn develop_file(
         baseline_exposure: Some(0.7),
         compensate_highlight_preservation: true,
     });
-    Ok((image.into_rgb32f(), as_shot.white_balance, baseline))
+    let canon_r6m3 = matches!(
+        catch_unwind(AssertUnwindSafe(|| -> rawler::Result<bool> {
+            let source = RawSource::new_from_slice(&bytes);
+            let metadata = rawler::get_decoder(&source)?.raw_metadata(&source, &Default::default())?;
+            Ok(metadata.make == "Canon" && metadata.model == "EOS R6 Mark III")
+        })),
+        Ok(Ok(true))
+    );
+    Ok((
+        image.into_rgb32f(),
+        SourceColor { white_balance: as_shot.white_balance, baseline, canon_r6m3 },
+    ))
 }
 
 pub(crate) fn read_sensor(path: &Path, cancel: Option<(DecodeRequest, usize)>) -> Result<RawFrame> {
     let start = Instant::now();
-    let (buffer, white_balance, baseline) = develop_file(path, cancel.clone())?;
+    let (buffer, color) = develop_file(path, cancel.clone())?;
     let cancelled = || {
         cancel
             .as_ref()
@@ -115,8 +126,7 @@ pub(crate) fn read_sensor(path: &Path, cancel: Option<(DecodeRequest, usize)>) -
         width,
         height,
         rgba,
-        white_balance,
-        baseline,
+        color,
     })
 }
 
@@ -157,6 +167,11 @@ unsafe extern "C" fn raw_width(frame: *const RawFrame) -> c_int {
 #[unsafe(no_mangle)]
 unsafe extern "C" fn raw_height(frame: *const RawFrame) -> c_int {
     unsafe { &*frame }.height as c_int
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn raw_has_canon_profiles(frame: *const RawFrame) -> c_int {
+    i32::from(unsafe { &*frame }.color.canon_r6m3)
 }
 
 #[unsafe(no_mangle)]

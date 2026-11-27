@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -36,6 +37,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
@@ -71,6 +74,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -371,18 +375,9 @@ private fun AdjustmentPanel(
             }
             if (state.canAdjust) {
                 val edit = state.edit
-                if (state.pixels is DevelopedRaw) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                        Detail("Tone")
-                        Action("Basic", {
-                            state.changeEdit(edit.copy(agx = false))
-                            state.finishEdit()
-                        }, selected = !edit.agx, description = "Basic tone mapper")
-                        Action("AgX", {
-                            state.changeEdit(edit.copy(agx = true))
-                            state.finishEdit()
-                        }, selected = edit.agx, description = "AgX tone mapper")
-                    }
+                val developed = state.pixels as? DevelopedRaw
+                if (developed != null) {
+                    RawProfileMenu(state, developed.hasCanonProfiles)
                 }
                 EditSlider("Exposure", edit.exposure, -5f..5f, String.format(Locale.ROOT, "%+.2f EV", edit.exposure),
                     state::finishEdit) { state.changeEdit(edit.copy(exposure = it)) }
@@ -416,7 +411,8 @@ private fun AdjustmentPanel(
                         EditSlider("Luma noise reduction", edit.lumaNoiseReduction, 0f..100f, edit.lumaNoiseReduction.roundToInt().toString(),
                             state::finishEdit) { state.changeEdit(edit.copy(lumaNoiseReduction = it)) }
                     }
-                    Action("Reset edits", state::reset, enabled = !state.cropping && edit != Edit())
+                    Action("Reset edits", state::reset,
+                        enabled = !state.cropping && edit != Edit(rawProfile = edit.rawProfile))
                 } else {
                     Action("Reset", state::reset, enabled = edit.exposure != 0f)
                 }
@@ -455,6 +451,46 @@ private fun AdjustmentPanel(
             }
         }
     }
+}
+
+@Composable
+private fun RawProfileMenu(state: EditorState, hasCanonProfiles: Boolean) {
+    val stored = state.edit.rawProfile
+    val current = if (stored.canon && !hasCanonProfiles) RawProfile.Basic else stored
+    var expanded by remember(state.selected?.path) { mutableStateOf(false) }
+    Detail("RAW profile")
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        Action("${current.label} ▾", { expanded = true }, description = "RAW profile, ${current.label}")
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            modifier = Modifier.width(maxWidth),
+            shape = RoundedCornerShape(6.dp),
+            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+            tonalElevation = 0.dp,
+        ) {
+            for (option in RawProfile.entries) {
+                if (option.canon && !hasCanonProfiles) continue
+                DropdownMenuItem(
+                    text = {
+                        Text(option.label, style = MaterialTheme.typography.labelMedium,
+                            fontWeight = if (option == current) FontWeight.SemiBold else FontWeight.Normal)
+                    },
+                    onClick = {
+                        state.setRawProfile(option)
+                        expanded = false
+                    },
+                    modifier = Modifier.height(32.dp).semantics { selected = option == current },
+                    contentPadding = PaddingValues(horizontal = 8.dp),
+                )
+            }
+            if (hasCanonProfiles) {
+                Box(Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) { Detail("Experimental Canon matches") }
+            }
+        }
+    }
+    if (current.canon) Detail("Experimental Canon match")
+    if (current != stored) Detail("Saved profile requires EOS R6 Mark III")
 }
 
 private fun offset(value: Float): String = String.format(Locale.ROOT, "%+.0f", value)

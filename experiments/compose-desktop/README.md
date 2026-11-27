@@ -14,6 +14,8 @@ Gradle builds the Rust library and opens the editor. Use **Open folder…** or *
 
 Drag either divider beside the preview to resize the library or the adjustment panel. A focused divider also responds to the left and right arrow keys.
 
+Use **RAW profile** above the adjustment sliders to select the RAW rendering. EOS R6 Mark III files offer experimental **Canon Standard** and **Canon Neutral** matches alongside **RapidRAW Basic** and **RapidRAW AgX**. The profile is saved per photo and used for the preview, histogram and export. **Reset edits** resets the adjustments for that profile.
+
 The RGB histogram samples the current edit in sRGB. **Clipping** marks clipped shadows in blue and clipped highlights in red. Open **Detail** for sharpening and luminance noise reduction, then use **100%** to inspect a full-resolution RAW.
 
 Scroll over the photo to zoom at the pointer. Drag a zoomed photo to pan. The zoom control beside **Show grid** offers **Fit**, **25%**, **50%** and **100%**.

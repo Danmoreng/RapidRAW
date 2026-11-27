@@ -17,7 +17,8 @@ struct Sidecar {
     rating: u8,
 }
 
-const VERSION: u32 = 1;
+const BASE_VERSION: u32 = 1;
+const PROFILE_VERSION: u32 = 2;
 
 fn sibling(source: &Path, suffix: &str) -> PathBuf {
     let mut path = source.as_os_str().to_owned();
@@ -37,7 +38,8 @@ fn from_compose(bytes: &[u8]) -> Result<Sidecar> {
     let mut sidecar: Sidecar =
         serde_json::from_slice(bytes).context("Compose sidecar is damaged.")?;
     ensure!(
-        sidecar.version == VERSION,
+        sidecar.version == PROFILE_VERSION
+            || (sidecar.version == BASE_VERSION && sidecar.edit.raw_profile.is_none()),
         "Unsupported Compose sidecar version."
     );
     sidecar.edit = Edit::from_values(sidecar.edit.values())?;
@@ -86,7 +88,11 @@ fn save(source: &Path, edit: Edit, rating: u8) -> Result<()> {
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     let sidecar = Sidecar {
-        version: VERSION,
+        version: if edit.raw_profile.is_some() {
+            PROFILE_VERSION
+        } else {
+            BASE_VERSION
+        },
         edit,
         rating,
     };

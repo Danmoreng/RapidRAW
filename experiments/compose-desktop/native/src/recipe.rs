@@ -2,6 +2,14 @@ use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) enum CanonProfile {
+    #[serde(rename = "canon_r6m3_standard_v1")]
+    Standard,
+    #[serde(rename = "canon_r6m3_neutral_v1")]
+    Neutral,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Edit {
     pub exposure: f32,
@@ -13,6 +21,8 @@ pub(crate) struct Edit {
     pub angle: f32,
     pub crop: [f32; 4],
     pub agx: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub raw_profile: Option<CanonProfile>,
     pub blacks: f32,
     pub saturation: f32,
     pub sharpening: f32,
@@ -32,6 +42,7 @@ impl Default for Edit {
             angle: 0.0,
             crop: [0.0, 0.0, 1.0, 1.0],
             agx: false,
+            raw_profile: None,
             blacks: 0.0,
             saturation: 0.0,
             sharpening: 0.0,
@@ -43,6 +54,14 @@ impl Default for Edit {
 
 impl Edit {
     pub const LENGTH: usize = 17;
+
+    pub fn profile_code(self) -> f32 {
+        match self.raw_profile {
+            Some(CanonProfile::Standard) => 2.0,
+            Some(CanonProfile::Neutral) => 3.0,
+            None => u8::from(self.agx) as f32,
+        }
+    }
 
     pub fn values(self) -> [f32; Self::LENGTH] {
         let [left, top, right, bottom] = self.crop;
@@ -58,7 +77,7 @@ impl Edit {
             top,
             right,
             bottom,
-            u8::from(self.agx) as f32,
+            self.profile_code(),
             self.blacks,
             self.saturation,
             self.sharpening,
@@ -80,7 +99,7 @@ impl Edit {
             top,
             right,
             bottom,
-            tone_mapper,
+            profile_code,
             blacks,
             saturation,
             sharpening,
@@ -91,10 +110,12 @@ impl Edit {
             values.iter().all(|v| v.is_finite()),
             "Edit values must be finite."
         );
-        ensure!(
-            tone_mapper == 0.0 || tone_mapper == 1.0,
-            "Unknown RAW tone mapper."
-        );
+        let raw_profile = match profile_code {
+            0.0 | 1.0 => None,
+            2.0 => Some(CanonProfile::Standard),
+            3.0 => Some(CanonProfile::Neutral),
+            _ => anyhow::bail!("Unknown RAW profile."),
+        };
         ensure!(
             matches!(quarter_turns, 0.0 | 1.0 | 2.0 | 3.0),
             "Invalid orientation."
@@ -117,7 +138,8 @@ impl Edit {
             shadows: shadows.clamp(-100.0, 100.0),
             angle: angle.clamp(-30.0, 30.0),
             crop: [left, top, right, bottom],
-            agx: tone_mapper == 1.0,
+            agx: profile_code == 1.0,
+            raw_profile,
             blacks: blacks.clamp(-100.0, 100.0),
             saturation: saturation.clamp(-100.0, 100.0),
             sharpening: sharpening.clamp(0.0, 100.0),

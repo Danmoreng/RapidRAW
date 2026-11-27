@@ -23,6 +23,7 @@ interface PreviewLibrary : Library {
     fun raw_load(path: String, request: Pointer, generation: Long): Pointer?
     fun raw_width(frame: Pointer): Int
     fun raw_height(frame: Pointer): Int
+    fun raw_has_canon_profiles(frame: Pointer): Int
     fun raw_release(frame: Pointer)
     fun sidecar_load(path: String, edit: FloatArray, rating: IntArray): Int
     fun sidecar_save(path: String, edit: FloatArray, rating: Int): Int
@@ -56,6 +57,7 @@ internal class DevelopedRaw(private val frame: Pointer) : PreviewImage {
     private val refs = AtomicInteger(1)
     override val width: Int = nativeImages.raw_width(frame)
     override val height: Int = nativeImages.raw_height(frame)
+    val hasCanonProfiles: Boolean = nativeImages.raw_has_canon_profiles(frame) != 0
     override val sourceWidth: Int get() = width
     override val sourceHeight: Int get() = height
     override val mode = 3

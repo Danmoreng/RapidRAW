@@ -29,7 +29,7 @@ fn load_source(path: &Path) -> Result<ExportSource> {
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("cr3"))
     {
-        let (decoded, white_balance, baseline) = develop_file(path, None)?;
+        let (decoded, color) = develop_file(path, None)?;
         let (width, height) = decoded.dimensions();
         let rgba = decoded
             .as_raw()
@@ -40,10 +40,7 @@ fn load_source(path: &Path) -> Result<ExportSource> {
             width,
             height,
             rgba,
-            raw: Some(SourceColor {
-                white_balance,
-                baseline,
-            }),
+            raw: Some(color),
         });
     }
 

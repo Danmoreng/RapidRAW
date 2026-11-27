@@ -310,11 +310,19 @@ internal class EditorState(
 
     fun finishEdit() = session?.finish() ?: Unit
 
+    fun setRawProfile(profile: RawProfile) {
+        val developed = pixels as? DevelopedRaw ?: return
+        val active = session ?: return
+        if (!canAdjust || (profile.canon && !developed.hasCanonProfiles)) return
+        active.replace(active.current.copy(edit = edit.copy(rawProfile = profile)))
+        refreshViewport()
+    }
+
     fun reset() {
         if (cropping) return
         before = false
         if (pattern) patternExposure = 0f
-        session?.let { it.replace(it.current.copy(edit = Edit())) }
+        session?.let { it.replace(it.current.copy(edit = Edit(rawProfile = edit.rawProfile))) }
         refreshViewport()
     }
 
@@ -500,7 +508,7 @@ internal class EditorState(
         val active = when {
             draft != null -> draft.applyTo(recipe)
             camera -> Edit(quarterTurns = recipe.quarterTurns)
-            before -> Edit(crop = recipe.crop, angle = recipe.angle, quarterTurns = recipe.quarterTurns)
+            before -> Edit(crop = recipe.crop, angle = recipe.angle, rawProfile = recipe.rawProfile, quarterTurns = recipe.quarterTurns)
             else -> recipe
         }
         viewport.update(ViewportState(

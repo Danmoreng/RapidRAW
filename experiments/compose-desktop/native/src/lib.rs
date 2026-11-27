@@ -7,6 +7,7 @@ use anyhow::{Result, anyhow, ensure};
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle, XlibDisplayHandle, XlibWindowHandle};
 use wgpu::CurrentSurfaceTexture;
 
+mod color_edits;
 #[allow(dead_code)]
 mod decode;
 mod export;
@@ -24,6 +25,7 @@ mod recipe;
 mod render;
 mod renderer;
 mod sidecar;
+mod white_balance_picker;
 
 use histogram::Histogram;
 use monitor::MonitorLut;

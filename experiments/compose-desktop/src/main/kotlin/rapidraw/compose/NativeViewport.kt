@@ -41,6 +41,7 @@ internal data class ViewportState(
     val clipping: Boolean = false,
     val transform: PreviewTransform = PreviewTransform(),
     val cropping: Boolean = false,
+    val pickingWhiteBalance: Boolean = false,
 ) {
     val displayedEdit: Edit get() = if (cropping) edit.copy(crop = Crop()) else edit
 }
@@ -50,6 +51,7 @@ internal class NativeViewport(
     private val onClosed: () -> Unit,
     private val onViewChange: (PreviewTransform) -> Unit,
     private val onCrop: (Crop) -> Unit,
+    private val onWhiteBalance: (Float, Float, Edit) -> Unit,
 ) {
     private data class Frame(
         val width: Int, val height: Int, val surfaceWidth: Int, val surfaceHeight: Int,
@@ -107,7 +109,10 @@ internal class NativeViewport(
         val pointer = object : MouseAdapter() {
             override fun mousePressed(event: MouseEvent) {
                 if (event.button != MouseEvent.BUTTON1 || state.image == null) return
-                if (state.cropping) {
+                if (state.pickingWhiteBalance) {
+                    val uv = displayedPoint(event) ?: return
+                    if (uv.x in 0f..1f && uv.y in 0f..1f) onWhiteBalance(uv.x, uv.y, state.edit)
+                } else if (state.cropping) {
                     val point = imagePoint(event) ?: return
                     val crop = state.edit.crop.oriented(state.edit.quarterTurns)
                     val handle = cropHandle(event, point, crop) ?: return
@@ -268,6 +273,18 @@ internal class NativeViewport(
         )
     }
 
+    private fun displayedPoint(event: MouseEvent): Point? {
+        val available = viewportSize()
+        val geometry = placement(state, available) ?: return null
+        val (width, height) = geometry.extent
+        val view = geometry.bounded(state.transform, available)
+        val point = physicalPoint(event)
+        return Point(
+            (point.x - (available.x - width) / 2f) / width - view.panX,
+            (point.y - (available.y - height) / 2f) / height - view.panY,
+        )
+    }
+
     private fun cropHandle(event: MouseEvent, point: Point, crop: Crop): CropHandle? {
         val (width, height) = cropFit(event) ?: return null
         val toleranceX = min(10f / width, crop.width / 3f)
@@ -285,6 +302,7 @@ internal class NativeViewport(
     private fun syncCursor(handle: CropHandle? = cropDrag?.handle) {
         canvas.cursor = Cursor.getPredefinedCursor(when {
             state.cropping -> handle?.cursor ?: Cursor.DEFAULT_CURSOR
+            state.pickingWhiteBalance -> Cursor.CROSSHAIR_CURSOR
             state.transform.zoom > 0f -> Cursor.MOVE_CURSOR
             else -> Cursor.DEFAULT_CURSOR
         })

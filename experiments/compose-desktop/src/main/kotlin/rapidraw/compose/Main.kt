@@ -59,6 +59,7 @@ private fun openEditor(initialFolder: Path?, pattern: Boolean) {
         onClosed = { window.dispose() },
         onCrop = { state.updateCrop(it) },
         onViewChange = { state.changeView(it) },
+        onWhiteBalance = { u, v, displayed -> state.pickWhiteBalance(u, v, displayed) },
     )
     state = EditorState(viewport, pattern)
 
@@ -105,7 +106,9 @@ private fun openEditor(initialFolder: Path?, pattern: Boolean) {
     bind("ctrl S", action = state::save)
     bind("ctrl Z", action = state::undo)
     bind("ctrl Y", action = state::redo)
-    bind("ESCAPE", { state.cropping }, state::cancelCrop)
+    bind("ESCAPE", { state.cropping || state.pickingWhiteBalance }) {
+        if (state.cropping) state.cancelCrop() else state.toggleWhiteBalancePicker()
+    }
     bind("ENTER", { state.cropping }, state::applyCrop)
     bind("PAGE_UP", { state.canStep(-1) }) { state.step(-1) }
     bind("PAGE_DOWN", { state.canStep(1) }) { state.step(1) }
@@ -177,6 +180,8 @@ internal class EditorState(
         private set
     var cropDraft by mutableStateOf<CropDraft?>(null)
         private set
+    var pickingWhiteBalance by mutableStateOf(false)
+        private set
     val cropping: Boolean get() = cropDraft != null
     var session by mutableStateOf<EditSession?>(null)
         private set
@@ -195,6 +200,7 @@ internal class EditorState(
 
     val canAdjust: Boolean get() = gpuError == null && (pixels != null || pattern) && !camera
     val canZoom: Boolean get() = gpuError == null && pixels != null && !cropping
+    val canPickWhiteBalance: Boolean get() = canAdjust && pixels is DevelopedRaw && !cropping
     val edit: Edit get() = session?.current?.edit ?: Edit(exposure = patternExposure)
     val canSave: Boolean get() = selected != null && session?.let { it.current != it.saved } == true && !saving && !cropping
     val exportCount: Int get() = if (marked.isNotEmpty()) marked.size else if (selected != null) 1 else 0
@@ -226,6 +232,7 @@ internal class EditorState(
         camera = false
         before = false
         cropDraft = null
+        pickingWhiteBalance = false
         viewTransform = PreviewTransform()
         session?.finish()
         session = null
@@ -359,6 +366,23 @@ internal class EditorState(
     }
 
     fun finishEdit() = session?.finish() ?: Unit
+
+    fun toggleWhiteBalancePicker() {
+        if (!canPickWhiteBalance) return
+        pickingWhiteBalance = !pickingWhiteBalance
+        refreshViewport()
+    }
+
+    fun pickWhiteBalance(u: Float, v: Float, displayed: Edit) {
+        if (!pickingWhiteBalance || !canPickWhiteBalance) return
+        val image = pixels as? DevelopedRaw ?: return
+        runCatching { image.pickWhiteBalance(u, v, displayed) }.onSuccess { (temperature, tint) ->
+            pickingWhiteBalance = false
+            notice = null
+            changeEdit(edit.copy(temperature = temperature, tint = tint))
+            finishEdit()
+        }.onFailure { notice = it.message ?: "Could not sample the developed RAW." }
+    }
 
     fun setRawProfile(profile: RawProfile) {
         val developed = pixels as? DevelopedRaw ?: return
@@ -539,12 +563,14 @@ internal class EditorState(
 
     private fun showCamera() {
         camera = true
+        pickingWhiteBalance = false
         viewTransform = PreviewTransform()
         refreshViewport()
     }
 
     fun beginCrop() {
         if (!canAdjust || session == null || cropping) return
+        pickingWhiteBalance = false
         val edit = edit
         cropDraft = CropDraft(edit.crop, edit.angle, edit.quarterTurns)
         refreshViewport()
@@ -605,6 +631,7 @@ internal class EditorState(
             clipping = clipping,
             transform = if (draft == null) viewTransform else PreviewTransform(),
             cropping = draft != null,
+            pickingWhiteBalance = pickingWhiteBalance,
         ))
     }
 

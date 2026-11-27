@@ -7,13 +7,15 @@ struct Parameters {
     balance: vec4f, // Bradford log gains, base exposure
     flags: vec4f, // source mode, grid, display transform, RAW profile
     draft_crop: vec4f,
-    finish: vec4f, // blacks, saturation, clipping warning
-    detail: vec4f, // sharpening, luma noise reduction, clockwise quarter-turns
+    finish: vec4f, // blacks, saturation, clipping warning, mixer active
+    detail: vec4f, // sharpening, luma noise reduction, clockwise quarter-turns, curves active
     lens_scales: vec4f, // correction flags, distortion scale, TCA scale, vignette scale
     lens_distortion: vec4f,
     lens_red: vec4f, // red TCA coefficients, automatic border crop
     lens_blue: vec4f,
     lens_vignette: vec4f,
+    mixer: array<vec4f, 8>,
+    curve_table: array<vec4f, CURVE_SAMPLES>,
 }
 
 @group(0) @binding(0) var<uniform> settings: Parameters;
@@ -168,6 +170,23 @@ fn finish_sdr(color: vec3f, luma_weights: vec3f) -> vec3f {
     return (color + (color - vec3f(luma)) * settings.finish.y) * exp2(1.5 * settings.finish.x * toe);
 }
 
+fn apply_curves(linear: vec3f) -> vec3f {
+    let color = clamp(linear, vec3f(0.0), vec3f(1.0));
+    if settings.detail.w == 0.0 {
+        return color;
+    }
+    let last = CURVE_SAMPLES - 1u;
+    let position = linear_to_srgb(color) * f32(last);
+    var encoded = vec3f(0.0);
+    for (var channel = 0u; channel < 3u; channel += 1u) {
+        let lo = min(u32(position[channel]), last);
+        let hi = min(lo + 1u, last);
+        encoded[channel] = mix(settings.curve_table[lo][channel], settings.curve_table[hi][channel],
+                               position[channel] - f32(lo));
+    }
+    return srgb_to_linear(encoded);
+}
+
 fn edited_pixel(uv: vec2f) -> vec4f {
     if settings.flags.x == 1.0 {
         return vec4f(test_pattern(uv) * exp2(settings.tone.x), 1.0);
@@ -187,7 +206,10 @@ fn edited_pixel(uv: vec2f) -> vec4f {
     }
     let raw = settings.flags.x == 3.0;
     let working = working_color(source.rgb, raw);
-    let adjusted = adjust_linear(adjust_detail(working, source_uv, raw));
+    var adjusted = adjust_linear(adjust_detail(working, source_uv, raw));
+    if settings.finish.w > 0.0 {
+        adjusted = mix_working_color(adjusted, settings.mixer);
+    }
     var display_linear = adjusted;
     if raw {
         if settings.flags.w > 0.0 {
@@ -199,7 +221,7 @@ fn edited_pixel(uv: vec2f) -> vec4f {
     if raw && settings.flags.w >= 2.0 {
         let base = fit_gamut(WORKING_TO_SRGB * display_linear, OUTPUT_GAMUT.w, OUTPUT_GAMUT.xyz);
         let profile = canon_render(base, settings.flags.w == 3.0);
-        return vec4f(clamp(finish_sdr(profile, SRGB_LUMA_COEFF), vec3f(0.0), vec3f(1.0)), source.a);
+        return vec4f(apply_curves(finish_sdr(profile, SRGB_LUMA_COEFF)), source.a);
     }
     let adjusted_display = finish_sdr(display_linear, LUMA_COEFF);
     let srgb = fit_gamut(
@@ -207,7 +229,7 @@ fn edited_pixel(uv: vec2f) -> vec4f {
         select(0.0, OUTPUT_GAMUT.w, raw),
         select(vec3f(0.0), OUTPUT_GAMUT.xyz, raw),
     );
-    return vec4f(clamp(srgb, vec3f(0.0), vec3f(1.0)), source.a);
+    return vec4f(apply_curves(srgb), source.a);
 }
 
 fn clipping(pixel: vec3f) -> vec2<bool> {

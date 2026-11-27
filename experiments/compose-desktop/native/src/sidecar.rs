@@ -7,6 +7,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::color_edits::{curves_default, mixer_default};
 use crate::raw::{ffi_result, ffi_string};
 use crate::recipe::Edit;
 
@@ -20,6 +21,7 @@ struct Sidecar {
 const BASE_VERSION: u32 = 1;
 const PROFILE_VERSION: u32 = 2;
 const LENS_VERSION: u32 = 3;
+const COLOR_VERSION: u32 = 4;
 
 fn sibling(source: &Path, suffix: &str) -> PathBuf {
     let mut path = source.as_os_str().to_owned();
@@ -39,9 +41,12 @@ fn from_compose(bytes: &[u8]) -> Result<Sidecar> {
     let mut sidecar: Sidecar =
         serde_json::from_slice(bytes).context("Compose sidecar is damaged.")?;
     ensure!(
-        (BASE_VERSION..=LENS_VERSION).contains(&sidecar.version)
+        (BASE_VERSION..=COLOR_VERSION).contains(&sidecar.version)
             && (sidecar.version >= PROFILE_VERSION || sidecar.edit.raw_profile.is_none())
-            && (sidecar.version >= LENS_VERSION || sidecar.edit.lens_corrections == 0),
+            && (sidecar.version >= LENS_VERSION || sidecar.edit.lens_corrections == 0)
+            && (sidecar.version >= COLOR_VERSION
+                || (curves_default(&sidecar.edit.curves)
+                    && mixer_default(&sidecar.edit.color_mixer))),
         "Unsupported Compose sidecar version."
     );
     sidecar.edit = Edit::from_values(sidecar.edit.values())?;
@@ -90,7 +95,9 @@ fn save(source: &Path, edit: Edit, rating: u8) -> Result<()> {
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     let sidecar = Sidecar {
-        version: if edit.lens_corrections != 0 {
+        version: if !curves_default(&edit.curves) || !mixer_default(&edit.color_mixer) {
+            COLOR_VERSION
+        } else if edit.lens_corrections != 0 {
             LENS_VERSION
         } else if edit.raw_profile.is_some() {
             PROFILE_VERSION

@@ -1,5 +1,6 @@
 use anyhow::{Result, ensure};
 
+use crate::color_edits::{COLOR_RANGES, CURVE_SAMPLES, curves_default, mixer_default};
 use crate::decode::white_balance::{WhiteBalance, adaptation_log_gains, rgb_to_lms};
 use crate::lens::LensWarp;
 use crate::lens_profile::LensProfile;
@@ -30,7 +31,7 @@ pub(crate) fn photo_shader(device: &wgpu::Device) -> wgpu::ShaderModule {
     let rgb_lms = rgb_to_lms();
     let gamut = compression_uniform(&OutputTransform::srgb(true).compression);
     let source = with_shader_prelude(&format!(
-        "{}{}\nconst WB_RGB_TO_LMS = {};\nconst WB_LMS_TO_RGB = {};\nconst OUTPUT_GAMUT = vec4f({:?}, {:?}, {:?}, {:?});\n{}{}{}{}{}",
+        "{}{}\nconst WB_RGB_TO_LMS = {};\nconst WB_LMS_TO_RGB = {};\nconst OUTPUT_GAMUT = vec4f({:?}, {:?}, {:?}, {:?});\nconst CURVE_SAMPLES = {}u;\n{}{}{}{}{}{}",
         crate::render::agx::agx().shader_constants(),
         crate::render::hdr::shader_constants(),
         wgsl_mat3(rgb_lms),
@@ -39,10 +40,12 @@ pub(crate) fn photo_shader(device: &wgpu::Device) -> wgpu::ShaderModule {
         gamut[1],
         gamut[2],
         gamut[3],
+        CURVE_SAMPLES,
         include_str!("../../../../src-tauri/src/shaders/raw_display.wgsl"),
         include_str!("../../../../src-tauri/src/shaders/detail.wgsl"),
         include_str!("canon_profiles.wgsl"),
         include_str!("../../../../src-tauri/src/shaders/lens_warp.wgsl"),
+        include_str!("color_mixer.wgsl"),
         include_str!("preview.wgsl"),
     ));
     device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -96,7 +99,9 @@ pub(crate) struct Picture {
 }
 
 const BASE_WORDS: usize = 36;
-const PARAMETER_WORDS: usize = BASE_WORDS + LensWarp::LENGTH;
+const MIXER_START: usize = BASE_WORDS + LensWarp::LENGTH;
+const CURVE_START: usize = MIXER_START + COLOR_RANGES * 4;
+const PARAMETER_WORDS: usize = CURVE_START + CURVE_SAMPLES * 4;
 
 impl Renderer {
     pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat, fragment: &str) -> Self {
@@ -158,7 +163,9 @@ impl Renderer {
             view,
             bindings,
             color,
-            lens: color.and_then(|color| color.lens).map(|profile| LensWarp::new(profile, width, height)),
+            lens: color
+                .and_then(|color| color.lens)
+                .map(|profile| LensWarp::new(profile, width, height)),
         })
     }
 
@@ -223,6 +230,8 @@ impl Renderer {
         } else {
             edit.profile_code()
         };
+        let has_mixer = !mixer_default(&edit.color_mixer);
+        let has_curves = !curves_default(&edit.curves);
         let base = [
             viewport[0] as f32,
             viewport[1] as f32,
@@ -255,16 +264,31 @@ impl Renderer {
             edit.blacks / 100.0,
             edit.saturation / 100.0,
             u8::from(viewing.clipping) as f32,
-            0.0,
+            u8::from(has_mixer) as f32,
             edit.sharpening / 50.0,
             edit.luma_noise_reduction / 100.0,
             f32::from(edit.quarter_turns),
-            0.0,
+            u8::from(has_curves) as f32,
         ];
         let mut values = [0.0; PARAMETER_WORDS];
         values[..BASE_WORDS].copy_from_slice(&base);
         if let Some(lens) = &picture.lens {
-            values[BASE_WORDS..].copy_from_slice(&lens.for_edit(edit.lens_corrections));
+            values[BASE_WORDS..MIXER_START].copy_from_slice(&lens.for_edit(edit.lens_corrections));
+        }
+        for (output, source) in values[MIXER_START..CURVE_START]
+            .chunks_exact_mut(4)
+            .zip(edit.color_mixer)
+        {
+            output[..3].copy_from_slice(&source.map(|v| v / 100.0));
+        }
+        if has_curves {
+            for (i, pixel) in values[CURVE_START..].chunks_exact_mut(4).enumerate() {
+                let x = i as f32 / (CURVE_SAMPLES - 1) as f32;
+                let master = edit.curves[0].sample(x);
+                for (value, curve) in pixel[..3].iter_mut().zip(&edit.curves[1..]) {
+                    *value = curve.sample(master);
+                }
+            }
         }
         queue.write_buffer(&self.parameters, 0, bytemuck::cast_slice(&values));
     }

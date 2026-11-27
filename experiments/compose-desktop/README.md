@@ -18,6 +18,8 @@ Use **RAW profile** above the adjustment sliders to select the RAW rendering. EO
 
 The RGB histogram samples the current edit in sRGB. **Clipping** marks clipped shadows in blue and clipped highlights in red. Open **Detail** for sharpening and luminance noise reduction, then use **100%** to inspect a full-resolution RAW.
 
+Use **White balance picker** on a developed RAW and click an area that should look neutral. This updates Temperature and Tint together. In **Curves**, RGB adjusts all three channels, and R, G and B adjust individual channels. Click the graph to add a point, drag to move it, or select an interior point and use **Remove point**. The **Color mixer** adjusts hue, saturation and luminance for each of eight overlapping color ranges. These adjustments are shared by the preview, histogram and export.
+
 Scroll over the photo to zoom at the pointer. Drag a zoomed photo to pan. The zoom control beside **Show grid** offers **Fit**, **25%**, **50%** and **100%**.
 
 Open **Crop** to see the full photo with a thirds grid over the crop frame. Drag a corner or edge to resize it, or drag inside the frame to move it. Reopen **Crop** to extend an existing crop. Both **90°** buttons and **Straighten** edit the same draft. **Apply** or **Enter** adds the geometry to the edit history. **Cancel** or **Esc** discards the draft.

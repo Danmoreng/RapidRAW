@@ -251,4 +251,17 @@ impl LensWarp {
         parameters[0] = f32::from(selected & self.available);
         parameters
     }
+
+    pub(crate) fn undistorted_source(&self, point: [f32; 2], center: [f32; 2]) -> [f32; 2] {
+        let crop = self.parameters[11];
+        let x = (point[0] - center[0]) / crop;
+        let y = (point[1] - center[1]) / crop;
+        let radius = x.hypot(y) * self.parameters[1];
+        let terms = self.parameters[4..8]
+            .first_chunk::<4>()
+            .unwrap()
+            .map(f64::from);
+        let factor = radial_polynomial(f64::from(radius), terms) as f32;
+        [center[0] + x * factor, center[1] + y * factor]
+    }
 }

@@ -124,6 +124,7 @@ internal fun EditorScreen(
                     val key = it.key
                     when {
                         state.cropping && key == Key.Escape -> state.cancelCrop()
+                        state.pickingWhiteBalance && key == Key.Escape -> state.toggleWhiteBalancePicker()
                         state.cropping && key == Key.Enter -> state.applyCrop()
                         !showExport && key == Key.PageUp && state.canStep(-1) -> state.step(-1)
                         !showExport && key == Key.PageDown && state.canStep(1) -> state.step(1)
@@ -432,6 +433,11 @@ private fun AdjustmentPanel(
                 EditSlider("Exposure", edit.exposure, -5f..5f, String.format(Locale.ROOT, "%+.2f EV", edit.exposure),
                     state::finishEdit) { state.changeEdit(edit.copy(exposure = it)) }
                 if (!state.pattern) {
+                    if (developed != null) {
+                        Action("White balance picker", state::toggleWhiteBalancePicker,
+                            enabled = state.canPickWhiteBalance, selected = state.pickingWhiteBalance)
+                        if (state.pickingWhiteBalance) Detail("Click a neutral area in the photo.")
+                    }
                     EditSlider("Temperature", edit.temperature, -100f..100f, offset(edit.temperature), state::finishEdit) {
                         state.changeEdit(edit.copy(temperature = it))
                     }
@@ -453,6 +459,7 @@ private fun AdjustmentPanel(
                     EditSlider("Saturation", edit.saturation, -100f..100f, offset(edit.saturation), state::finishEdit) {
                         state.changeEdit(edit.copy(saturation = it))
                     }
+                    ColorTools(state, viewport.component)
                     Action(if (detailOpen) "Detail ▾" else "Detail ▸", { detailOpen = !detailOpen },
                         selected = detailOpen, description = if (detailOpen) "Hide detail controls" else "Show detail controls")
                     if (detailOpen) {
@@ -619,7 +626,7 @@ private fun RawProfileMenu(state: EditorState, hasCanonProfiles: Boolean, photoV
 }
 
 @Composable
-private fun EditorDropdown(
+internal fun EditorDropdown(
     expanded: Boolean,
     onDismiss: () -> Unit,
     photoViewport: Container,
@@ -666,7 +673,7 @@ private fun EditorDropdown(
 }
 
 @Composable
-private fun EditorDropdownItem(label: String, selected: Boolean, onClick: () -> Unit) {
+internal fun EditorDropdownItem(label: String, selected: Boolean, onClick: () -> Unit) {
     DropdownMenuItem(
         text = {
             Text(label, style = MaterialTheme.typography.labelMedium,
@@ -678,11 +685,11 @@ private fun EditorDropdownItem(label: String, selected: Boolean, onClick: () -> 
     )
 }
 
-private fun offset(value: Float): String = String.format(Locale.ROOT, "%+.0f", value)
+internal fun offset(value: Float): String = String.format(Locale.ROOT, "%+.0f", value)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun EditSlider(
+internal fun EditSlider(
     label: String, value: Float, range: ClosedFloatingPointRange<Float>, formatted: String,
     onFinished: () -> Unit, onChanged: (Float) -> Unit,
 ) {
@@ -815,7 +822,7 @@ private fun Detail(text: String, error: Boolean = false, numeric: Boolean = fals
 }
 
 @Composable
-private fun Action(
+internal fun Action(
     label: String,
     onClick: () -> Unit,
     enabled: Boolean = true,

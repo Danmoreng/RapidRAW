@@ -1,6 +1,7 @@
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
+use crate::color_edits::{COLOR_RANGES, CURVE_POINTS, Curve, curves_default, mixer_default};
 use crate::lens;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -32,6 +33,10 @@ pub(crate) struct Edit {
     pub quarter_turns: u8,
     #[serde(skip_serializing_if = "lens_corrections_off")]
     pub lens_corrections: u8,
+    #[serde(skip_serializing_if = "curves_default")]
+    pub curves: [Curve; 4],
+    #[serde(skip_serializing_if = "mixer_default")]
+    pub color_mixer: [[f32; 3]; COLOR_RANGES],
 }
 
 fn lens_corrections_off(mask: &u8) -> bool {
@@ -57,12 +62,17 @@ impl Default for Edit {
             luma_noise_reduction: 0.0,
             quarter_turns: 0,
             lens_corrections: 0,
+            curves: [Curve::default(); 4],
+            color_mixer: [[0.0; 3]; COLOR_RANGES],
         }
     }
 }
 
 impl Edit {
-    pub const LENGTH: usize = 18;
+    const BASE_LENGTH: usize = 18;
+    const CURVE_LENGTH: usize = 1 + 2 * CURVE_POINTS;
+    const MIXER_OFFSET: usize = Self::BASE_LENGTH + 4 * Self::CURVE_LENGTH;
+    pub const LENGTH: usize = Self::MIXER_OFFSET + COLOR_RANGES * 3;
 
     pub fn profile_code(self) -> f32 {
         match self.raw_profile {
@@ -74,7 +84,8 @@ impl Edit {
 
     pub fn values(self) -> [f32; Self::LENGTH] {
         let [left, top, right, bottom] = self.crop;
-        [
+        let mut values = [0.0; Self::LENGTH];
+        values[..Self::BASE_LENGTH].copy_from_slice(&[
             self.exposure,
             self.temperature,
             self.tint,
@@ -93,7 +104,18 @@ impl Edit {
             self.luma_noise_reduction,
             f32::from(self.quarter_turns),
             f32::from(self.lens_corrections),
-        ]
+        ]);
+        for (slot, curve) in values[Self::BASE_LENGTH..Self::MIXER_OFFSET]
+            .chunks_exact_mut(Self::CURVE_LENGTH)
+            .zip(self.curves)
+        {
+            slot[0] = curve.points().len() as f32;
+            for (target, point) in slot[1..].chunks_exact_mut(2).zip(curve.points()) {
+                target.copy_from_slice(point);
+            }
+        }
+        values[Self::MIXER_OFFSET..].copy_from_slice(self.color_mixer.as_flattened());
+        values
     }
 
     pub fn from_values(values: [f32; Self::LENGTH]) -> Result<Self> {
@@ -116,7 +138,7 @@ impl Edit {
             luma_noise_reduction,
             quarter_turns,
             lens_corrections,
-        ] = values;
+        ] = *values.first_chunk::<{ Self::BASE_LENGTH }>().unwrap();
         ensure!(
             values.iter().all(|v| v.is_finite()),
             "Edit values must be finite."
@@ -132,7 +154,8 @@ impl Edit {
             "Invalid orientation."
         );
         ensure!(
-            (0.0..=f32::from(lens::ALL)).contains(&lens_corrections) && lens_corrections.fract() == 0.0,
+            (0.0..=f32::from(lens::ALL)).contains(&lens_corrections)
+                && lens_corrections.fract() == 0.0,
             "Invalid lens correction selection."
         );
         ensure!(
@@ -144,6 +167,27 @@ impl Edit {
                 && bottom - top >= 0.01,
             "The crop is out of bounds."
         );
+        let mut curves = [Curve::default(); 4];
+        for (curve, slot) in curves
+            .iter_mut()
+            .zip(values[Self::BASE_LENGTH..Self::MIXER_OFFSET].chunks_exact(Self::CURVE_LENGTH))
+        {
+            let count = slot[0];
+            ensure!(
+                count.fract() == 0.0 && (0.0..=CURVE_POINTS as f32).contains(&count),
+                "Invalid RGB curve point count."
+            );
+            let points = slot[1..1 + count as usize * 2].as_chunks::<2>().0;
+            *curve = Curve::new(points)?;
+        }
+        let mut color_mixer = [[0.0; 3]; COLOR_RANGES];
+        for (value, source) in color_mixer
+            .as_flattened_mut()
+            .iter_mut()
+            .zip(&values[Self::MIXER_OFFSET..])
+        {
+            *value = source.clamp(-100.0, 100.0);
+        }
         Ok(Self {
             exposure: exposure.clamp(-5.0, 5.0),
             temperature: temperature.clamp(-100.0, 100.0),
@@ -161,6 +205,8 @@ impl Edit {
             luma_noise_reduction: luma_noise_reduction.clamp(0.0, 100.0),
             quarter_turns: quarter_turns as u8,
             lens_corrections: lens_corrections as u8,
+            curves,
+            color_mixer,
         })
     }
 }

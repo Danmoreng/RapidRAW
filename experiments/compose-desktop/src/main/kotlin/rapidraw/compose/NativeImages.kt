@@ -26,6 +26,7 @@ interface PreviewLibrary : Library {
     fun raw_has_canon_profiles(frame: Pointer): Int
     fun raw_lens_name(frame: Pointer): String
     fun raw_lens_info(frame: Pointer, values: FloatArray): Int
+    fun raw_pick_white_balance(frame: Pointer, u: Float, v: Float, edit: FloatArray, editLength: Long, values: FloatArray): Int
     fun raw_release(frame: Pointer)
     fun sidecar_load_v2(path: String, edit: FloatArray, editLength: Long, rating: IntArray): Int
     fun sidecar_save_v2(path: String, edit: FloatArray, editLength: Long, rating: Int): Int
@@ -72,6 +73,17 @@ internal class DevelopedRaw(private val frame: Pointer) : PreviewImage {
     override val sourceWidth: Int get() = width
     override val sourceHeight: Int get() = height
     override val mode = 3
+
+    // Selection and disposal are both on the event thread. The native call samples
+    // a small patch of this frame's retained CPU pixels.
+    fun pickWhiteBalance(u: Float, v: Float, edit: Edit): Pair<Float, Float> {
+        val values = FloatArray(2)
+        checkNative(
+            nativeImages.raw_pick_white_balance(frame, u, v, edit.native(), Edit.NATIVE_LENGTH.toLong(), values),
+            "Could not sample the developed RAW.",
+        )
+        return values[0] to values[1]
+    }
 
     fun upload(preview: Pointer): Boolean {
         // A render request can outlive selection. Hold a lease through native upload.

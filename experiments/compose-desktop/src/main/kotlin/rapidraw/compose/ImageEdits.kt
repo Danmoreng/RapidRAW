@@ -29,6 +29,23 @@ internal enum class RawProfile(val code: Float, val label: String, val canon: Bo
     CanonNeutral(3f, "Canon Neutral", canon = true),
 }
 
+internal data class CurvePoint(val x: Float, val y: Float)
+
+internal enum class CurveChannel(val label: String) {
+    Master("RGB"), Red("R"), Green("G"), Blue("B");
+
+    companion object {
+        const val MAX_POINTS = 12
+        val identity = listOf(CurvePoint(0f, 0f), CurvePoint(1f, 1f))
+    }
+}
+
+internal enum class MixerColor {
+    Red, Orange, Yellow, Green, Aqua, Blue, Purple, Magenta;
+}
+
+internal data class MixerAdjustment(val hue: Float = 0f, val saturation: Float = 0f, val luminance: Float = 0f)
+
 internal data class Edit(
     val exposure: Float = 0f,
     val temperature: Float = 0f,
@@ -45,17 +62,49 @@ internal data class Edit(
     val lumaNoiseReduction: Float = 0f,
     val quarterTurns: Int = 0,
     val lensCorrections: Int = 0,
+    val curves: List<List<CurvePoint>> = List(CurveChannel.entries.size) { emptyList() },
+    val mixer: List<MixerAdjustment> = List(MixerColor.entries.size) { MixerAdjustment() },
 ) {
     val turnsSideways: Boolean get() = quarterTurns % 2 == 1
 
-    fun native(): FloatArray = floatArrayOf(
-        exposure, temperature, tint, contrast, highlights, shadows, angle,
-        crop.left, crop.top, crop.right, crop.bottom, rawProfile.code, blacks, saturation,
-        sharpening, lumaNoiseReduction, quarterTurns.toFloat(), lensCorrections.toFloat(),
+    fun withCurve(channel: CurveChannel, points: List<CurvePoint>): Edit = copy(
+        curves = curves.mapIndexed { index, before ->
+            if (index == channel.ordinal) points.takeUnless { it.all { p -> p.x == p.y } }.orEmpty() else before
+        },
     )
 
+    fun withMixer(color: MixerColor, value: MixerAdjustment): Edit =
+        copy(mixer = mixer.mapIndexed { index, before -> if (index == color.ordinal) value else before })
+
+    fun native(): FloatArray {
+        val values = FloatArray(NATIVE_LENGTH)
+        floatArrayOf(
+            exposure, temperature, tint, contrast, highlights, shadows, angle,
+            crop.left, crop.top, crop.right, crop.bottom, rawProfile.code, blacks, saturation,
+            sharpening, lumaNoiseReduction, quarterTurns.toFloat(), lensCorrections.toFloat(),
+        ).copyInto(values)
+        curves.forEachIndexed { channel, points ->
+            val start = BASE_LENGTH + channel * CURVE_LENGTH
+            values[start] = points.size.toFloat()
+            points.forEachIndexed { n, point ->
+                values[start + 1 + n * 2] = point.x
+                values[start + 2 + n * 2] = point.y
+            }
+        }
+        mixer.forEachIndexed { index, color ->
+            val start = MIXER_OFFSET + index * 3
+            values[start] = color.hue
+            values[start + 1] = color.saturation
+            values[start + 2] = color.luminance
+        }
+        return values
+    }
+
     companion object {
-        const val NATIVE_LENGTH = 18
+        private const val BASE_LENGTH = 18
+        private const val CURVE_LENGTH = 1 + CurveChannel.MAX_POINTS * 2
+        private const val MIXER_OFFSET = BASE_LENGTH + 4 * CURVE_LENGTH
+        const val NATIVE_LENGTH = MIXER_OFFSET + 8 * 3
 
         fun fromNative(v: FloatArray): Edit = Edit(
             v[0], v[1], v[2], v[3], v[4], v[5], v[6], Crop(v[7], v[8], v[9], v[10]),
@@ -64,6 +113,14 @@ internal data class Edit(
             sharpening = v[14], lumaNoiseReduction = v[15],
             quarterTurns = v[16].toInt(),
             lensCorrections = v[17].toInt(),
+            curves = CurveChannel.entries.map { channel ->
+                val start = BASE_LENGTH + channel.ordinal * CURVE_LENGTH
+                List(v[start].toInt()) { n -> CurvePoint(v[start + 1 + n * 2], v[start + 2 + n * 2]) }
+            },
+            mixer = MixerColor.entries.map { color ->
+                val start = MIXER_OFFSET + color.ordinal * 3
+                MixerAdjustment(v[start], v[start + 1], v[start + 2])
+            },
         )
     }
 }

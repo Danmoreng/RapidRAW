@@ -138,7 +138,6 @@ import kotlinx.coroutines.withContext
 
 private val matte = Color(photoMatteChannel, photoMatteChannel, photoMatteChannel)
 private val dockHandleSize = 14.dp
-private val dockCollapseOvershoot = 12.dp
 private val minimumLibraryWidth = 132.dp
 private val minimumAdjustmentWidth = 146.dp
 private val minimumPreviewWidth = 300.dp
@@ -304,19 +303,11 @@ private fun DockHandle(
             else -> Cursor.E_RESIZE_CURSOR
         }))
     }
-    var sizeBeforeDrag by remember { mutableStateOf(size) }
     var requestedSize by remember { mutableStateOf(size) }
     val drag = rememberDraggableState { pixels ->
         if (panel !in workspace.layout.hiddenDocks) {
-            // Retain the overshoot after the visible panel reaches its minimum.
-            requestedSize = (requestedSize + with(density) { pixels.toDp() } * direction)
-                .coerceAtMost(sizeRange.endInclusive)
-            if (requestedSize < sizeRange.start - dockCollapseOvershoot) {
-                resizeTo(sizeBeforeDrag.coerceIn(sizeRange))
-                workspace.toggleDock(panel)
-            } else {
-                resizeTo(requestedSize.coerceIn(sizeRange))
-            }
+            requestedSize += with(density) { pixels.toDp() } * direction
+            resizeTo(requestedSize.coerceIn(sizeRange))
         }
     }
 
@@ -353,10 +344,13 @@ private fun DockHandle(
             .focusable(interactionSource = interactions)
             .pointerHoverIcon(cursor)
             .hoverable(interactions)
-            .pointerInput(panel, workspace) {
+            .pointerInput(panel, workspace, hidden) {
                 detectTapGestures(
-                    onTap = { focus.requestFocus() },
-                    onDoubleTap = {
+                    onTap = {
+                        focus.requestFocus()
+                        if (hidden) workspace.toggleDock(panel)
+                    },
+                    onDoubleTap = if (hidden) null else { _ ->
                         focus.requestFocus()
                         workspace.toggleDock(panel)
                     },
@@ -368,7 +362,6 @@ private fun DockHandle(
                 enabled = !hidden,
                 interactionSource = interactions,
                 onDragStarted = {
-                    sizeBeforeDrag = size
                     requestedSize = size
                     startResize()
                 },

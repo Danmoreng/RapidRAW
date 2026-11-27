@@ -26,7 +26,6 @@ internal enum class InferenceProvider(val wireName: String, val label: String) {
     Auto("auto", "Auto"), Cpu("cpu", "CPU"), WebGpu("web_gpu", "WebGPU"), DirectMl("direct_ml", "DirectML");
 
     companion object {
-        val choices = listOf(Auto, Cpu, if (Platform.isWindows()) DirectMl else WebGpu)
         fun fromWire(value: String?) = entries.firstOrNull { it.wireName == value }
     }
 }
@@ -73,19 +72,22 @@ internal class SemanticSearch(private val catalogue: Catalog) : AutoCloseable {
             return (configured ?: bundled)?.takeIf(Files::isRegularFile)
         }
 
-    private fun webGpuLibrary(): Path? {
-        if (!Platform.isLinux()) return null
-        val path = environmentPath("RAPIDRAW_ONNX_WEBGPU")
-        if (path != null) return path
-        return System.getProperty("compose.application.resources.dir")?.let { resources ->
-            Path.of(resources, "native", "libonnxruntime_providers_webgpu.so").takeIf(Files::isRegularFile)
+    private val webGpuLibrary: Path? by lazy {
+        val name = if (Platform.isWindows()) "onnxruntime_providers_webgpu.dll" else "libonnxruntime_providers_webgpu.so"
+        environmentPath("RAPIDRAW_ONNX_WEBGPU") ?: System.getProperty("compose.application.resources.dir")?.let { resources ->
+            Path.of(resources, "native", name).takeIf(Files::isRegularFile)
         }
+    }
+
+    val providers: List<InferenceProvider> by lazy {
+        val gpu = if (Platform.isWindows() && webGpuLibrary == null) InferenceProvider.DirectMl else InferenceProvider.WebGpu
+        listOf(InferenceProvider.Auto, InferenceProvider.Cpu, gpu)
     }
 
     private fun configuredProvider(): InferenceProvider {
         if (!Files.isRegularFile(providerPreferences)) return InferenceProvider.Auto
         val values = Properties().apply { Files.newInputStream(providerPreferences).use(::load) }
-        return InferenceProvider.fromWire(values.getProperty("provider")) ?: InferenceProvider.Auto
+        return InferenceProvider.fromWire(values.getProperty("provider"))?.takeIf { it in providers } ?: InferenceProvider.Auto
     }
 
     fun configuration() = SemanticConfiguration(configuredDirectory(), runtime != null, configuredProvider())
@@ -139,7 +141,7 @@ internal class SemanticSearch(private val catalogue: Catalog) : AutoCloseable {
         if (activeDirectory == directory) model?.let { return it }
         val options = buildJsonObject {
             put("requested", configuredProvider().wireName)
-            webGpuLibrary()?.let { put("webgpu_library", it.toString()) }
+            webGpuLibrary?.let { put("webgpu_library", it.toString()) }
             environmentPath("RAPIDRAW_INFERENCE_PROFILE_DIR")?.let { put("profile_directory", it.toString()) }
             System.getenv("RAPIDRAW_INFERENCE_DEVICE_ID")?.toUIntOrNull()?.let { put("device_id", it.toLong()) }
         }

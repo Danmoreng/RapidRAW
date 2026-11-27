@@ -36,6 +36,9 @@ jobs:
         run: |
           rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal
           rustc -Vv
+          $runtime = .\prepare-windows-inference.ps1
+          $env:RAPIDRAW_ONNX_RUNTIME = Join-Path $runtime 'onnxruntime.dll'
+          $env:RAPIDRAW_ONNX_WEBGPU = Join-Path $runtime 'onnxruntime_providers_webgpu.dll'
           gradle --no-daemon packagePortableWindows
 
       - name: Check the archive and load the packaged DLL
@@ -49,6 +52,12 @@ jobs:
           }
           if (-not (Test-Path -LiteralPath (Join-Path $app 'runtime/bin/java.dll'))) {
             throw 'The JVM is missing.'
+          }
+          $native = Join-Path $app 'app/resources/native'
+          foreach ($file in @('onnxruntime.dll', 'onnxruntime_providers_webgpu.dll', 'dxcompiler.dll', 'D3D12/D3D12Core.dll')) {
+            if (-not (Test-Path -LiteralPath (Join-Path $native $file))) {
+              throw "The bundled inference file $file is missing."
+            }
           }
           $library = @(Get-ChildItem -LiteralPath $app -Recurse -File -Filter rapidraw_compose_preview.dll)
           if ($library.Count -ne 1) {

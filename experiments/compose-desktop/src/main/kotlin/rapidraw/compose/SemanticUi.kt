@@ -100,7 +100,7 @@ internal fun SemanticControls(state: EditorState, chooseModel: () -> Unit) {
         }
         if (search.runtimeReady) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                for (provider in InferenceProvider.choices) {
+                for (provider in search.providers) {
                     Action(provider.label, { search.chooseProvider(provider) }, selected = search.requestedProvider == provider,
                         enabled = !search.searching && !search.indexing && !search.preparing,
                         description = "${provider.label} inference")

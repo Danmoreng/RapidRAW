@@ -14,15 +14,20 @@ Gradle builds the Rust library and opens the editor. Use **Open folder…** in t
 
 ## Portable Windows x64 build
 
-Build on Windows x64 with an MSVC Rust toolchain (1.98), JDK 21 and Gradle 9.9 available. Run this from the Compose experiment directory.
+Build on Windows x64 with an MSVC Rust toolchain (1.98), Eclipse Temurin JDK 21 and Gradle 9.9 available. Run this from the Compose experiment directory.
 
 ```powershell
+$runtime = .\prepare-windows-inference.ps1
+$env:RAPIDRAW_ONNX_RUNTIME = Join-Path $runtime 'onnxruntime.dll'
+$env:RAPIDRAW_ONNX_WEBGPU = Join-Path $runtime 'onnxruntime_providers_webgpu.dll'
 gradle --no-daemon packagePortableWindows
 ```
 
 Extract `build\compose\portable\rapidraw-compose-windows-x64.zip` and open `RapidRAW-Compose.exe` inside it. The archive includes the Java runtime and the Rust DLL. The editor requires a Vulkan-capable Windows graphics driver. Settings are stored under `%LOCALAPPDATA%\RapidRAW Compose` and photo edits are stored alongside the photos. On the first run, open a folder containing a CR3, change exposure, resize the viewport, close and reopen the edit, and export a JPEG or TIFF.
 
-The **Compose Windows Portable** workflow builds the same archive and checks whether the staged native DLL loads on a Windows runner. Retrieve the ZIP from the workflow artifact when a run is available. The Win32 path still needs a runtime test on the target GPU.
+The archive also includes ONNX Runtime and the native WebGPU plugin when prepared as above. Select the EmbeddingGemma 2 model folder in the gallery to enable photo search. Auto uses WebGPU on the validated RTX 5080 Laptop GPU and CPU on other adapters. The explicit WebGPU setting allows testing another adapter, with CPU fallback on failure.
+
+The **Compose Windows Portable** workflow builds the same archive and checks the bundled native libraries on a Windows runner.
 
 ## Editor
 

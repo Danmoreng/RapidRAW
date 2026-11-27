@@ -166,14 +166,10 @@ impl Provider {
     fn choose(&self, options: Options) -> Result<(DeviceChoice, String)> {
         match options.requested {
             Preference::Cpu => Ok((DeviceChoice::Cpu, String::new())),
-            Preference::Auto if !cfg!(target_os = "linux") || options.webgpu_library.is_none() => {
+            Preference::Auto if options.webgpu_library.is_none() => {
                 Ok((DeviceChoice::Cpu, String::new()))
             }
             Preference::Auto | Preference::WebGpu => {
-                ensure!(
-                    cfg!(target_os = "linux"),
-                    "Native WebGPU is unavailable on this platform."
-                );
                 let path = options
                     .webgpu_library
                     .as_deref()
@@ -189,7 +185,7 @@ impl Provider {
                 let selected = if options.requested == Preference::Auto {
                     let qualified = candidates.find(|device| {
                         let hardware = device.hardware_device();
-                        // The RTX 5080 Laptop GPU is the first profiled Linux adapter.
+                        // Auto uses WebGPU on the profiled RTX 5080 Laptop GPU.
                         hardware.id() == 0x2c59 && vendor_id(&hardware) == 0x10de
                     });
                     if let Some(device) = qualified {

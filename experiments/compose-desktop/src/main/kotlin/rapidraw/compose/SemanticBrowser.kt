@@ -14,6 +14,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.yield
 
 internal class SemanticBrowser(private val search: SemanticSearch, private val workers: CoroutineScope) : AutoCloseable {
+    val providers: List<InferenceProvider> get() = search.providers
+
     var visible by mutableStateOf(false)
         private set
     var query by mutableStateOf("")

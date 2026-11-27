@@ -78,11 +78,18 @@ val stagePreview = tasks.register<Sync>("stagePreview") {
             }
         }
     }
-    if (!windowsX64) providers.environmentVariable("RAPIDRAW_ONNX_WEBGPU").orNull?.takeIf(String::isNotBlank)?.let { location ->
+    providers.environmentVariable("RAPIDRAW_ONNX_WEBGPU").orNull?.takeIf(String::isNotBlank)?.let { location ->
         val plugin = file(location)
-        from(plugin) { rename { "libonnxruntime_providers_webgpu.so" } }
-        from(plugin.parentFile.resolve("LICENSE")) { rename { "WEBGPU-LICENSE.txt" } }
-        from(plugin.parentFile.resolve("ThirdPartyNotices.txt")) { rename { "WEBGPU-THIRD-PARTY-NOTICES.txt" } }
+        if (windowsX64) {
+            from(plugin) { rename { "onnxruntime_providers_webgpu.dll" } }
+            from(plugin.parentFile) {
+                include("dxcompiler.dll", "D3D12/*.dll", "WEBGPU-LICENSE.txt", "WEBGPU-THIRD-PARTY-NOTICES.txt")
+            }
+        } else {
+            from(plugin) { rename { "libonnxruntime_providers_webgpu.so" } }
+            from(plugin.parentFile.resolve("LICENSE")) { rename { "WEBGPU-LICENSE.txt" } }
+            from(plugin.parentFile.resolve("ThirdPartyNotices.txt")) { rename { "WEBGPU-THIRD-PARTY-NOTICES.txt" } }
+        }
     }
     into(packageResources.map { it.dir("common/native") })
 }

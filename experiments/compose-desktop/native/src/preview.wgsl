@@ -22,6 +22,9 @@ struct Parameters {
     lens_vignette: vec4f,
     mixer: array<vec4f, 8>,
     curve_table: array<vec4f, CURVE_SAMPLES>,
+    perspective_inverse: array<vec4f, 3>,
+    perspective_guides: array<vec4f, 4>,
+    perspective_kinds: vec4f,
 }
 
 @group(0) @binding(0) var<uniform> settings: Parameters;
@@ -234,7 +237,15 @@ fn edited_pixel(uv: vec2f) -> vec4f {
     let angle = radians(settings.view.w);
     let rotated = vec2f(cos(angle) * offset.x + sin(angle) * offset.y,
                          -sin(angle) * offset.x + cos(angle) * offset.y);
-    let source_uv = rotated / settings.image + 0.5;
+    var centered = rotated / settings.image;
+    if settings.perspective_inverse[2].w > 0.0 {
+        let coord = vec3f(centered, 1.0);
+        let depth = dot(settings.perspective_inverse[2].xyz, coord);
+        if abs(depth) < 1e-6 { return vec4f(0.0); }
+        centered = vec2f(dot(settings.perspective_inverse[0].xyz, coord),
+                         dot(settings.perspective_inverse[1].xyz, coord)) / depth;
+    }
+    let source_uv = centered + 0.5;
     if any(source_uv < vec2f(0.0)) || any(source_uv > vec2f(1.0)) {
         return vec4f(0.0);
     }
@@ -361,6 +372,22 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4f {
         }
     } else if settings.flags.y > 0.0 {
         color = mix(color, vec3f(0.9), thirds(uv, extent));
+    }
+    for (var i = 0u; i < 4u; i += 1u) {
+        let kind = settings.perspective_kinds[i];
+        if kind == 0.0 { continue; }
+        let guide = settings.perspective_guides[i];
+        let line = (guide.zw - guide.xy) * extent;
+        let len_sq = dot(line, line);
+        if len_sq <= 1.0 { continue; }
+        let local = (uv - guide.xy) * extent;
+        let along = clamp(dot(local, line) / len_sq, 0.0, 1.0);
+        let distance = length(local - along * line);
+        let endpoint = min(length(local), length(local - line));
+        if distance < 2.6 || endpoint < 4.0 { color = vec3f(0.02); }
+        if distance < 1.25 || endpoint < 2.6 {
+            color = select(vec3f(0.9, 0.58, 0.08), vec3f(0.12, 0.72, 0.9), kind == 1.0);
+        }
     }
     let displayed = display_color(color);
     if settings.compare.x >= 0.0 {

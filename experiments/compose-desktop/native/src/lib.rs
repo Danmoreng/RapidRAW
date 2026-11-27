@@ -17,6 +17,9 @@ mod decode;
 mod export;
 mod export_metadata;
 mod global_adjustments;
+#[allow(dead_code)]
+#[path = "../../../../src-tauri/src/adjustments/guided_perspective_math.rs"]
+mod guided_perspective_math;
 mod histogram;
 mod lens;
 #[allow(dead_code)]
@@ -27,6 +30,7 @@ mod lens_warp;
 #[path = "../../../../src-tauri/src/adjustments/line_math.rs"]
 mod line_math;
 mod monitor;
+mod perspective;
 mod preset;
 mod raw;
 mod recipe;
@@ -349,6 +353,7 @@ impl Preview {
             crop: edit.crop,
             angle: edit.angle,
             quarter_turns: edit.quarter_turns,
+            perspective: edit.perspective,
             agx: !camera && edit.agx,
             raw_profile: if camera { None } else { edit.raw_profile },
             lens_corrections: if camera { 0 } else { edit.lens_corrections },
@@ -831,6 +836,7 @@ unsafe extern "C" fn preview_draw_v4(
             horizon: [x1, y1, x2, y2],
             guides: view_flags & 1 != 0,
             clipping: view_flags & 2 != 0,
+            drawing_perspective: view_flags & 4 != 0,
             split: (wipe && split >= 1.0 && split < limit as f32).then_some(split as u32),
             split_horizontal: horizontal,
             ..Default::default()

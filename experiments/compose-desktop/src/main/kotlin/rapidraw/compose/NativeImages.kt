@@ -34,8 +34,10 @@ interface PreviewLibrary : Library {
     fun raw_lens_name(frame: Pointer): String
     fun raw_lens_info(frame: Pointer, values: FloatArray): Int
     fun raw_pick_white_balance(frame: Pointer, u: Float, v: Float, edit: FloatArray, editLength: Long, values: FloatArray): Int
-    fun raw_straighten_angle(frame: Pointer, turns: Int, lensFlags: Int, angle: FloatArray): Int
-    fun raster_straighten_angle(rgba: ByteArray, length: Long, width: Int, height: Int, turns: Int, angle: FloatArray): Int
+    fun raw_straighten_angle_v2(frame: Pointer, turns: Int, lensFlags: Int, guides: FloatArray, angle: FloatArray): Int
+    fun raster_straighten_angle_v2(rgba: ByteArray, length: Long, width: Int, height: Int, turns: Int,
+        guides: FloatArray, angle: FloatArray): Int
+    fun guided_perspective_crop(guides: FloatArray, width: Int, height: Int, angle: Float, crop: FloatArray): Int
     fun raw_release(frame: Pointer)
     fun sidecar_load_for_photo_v2(
         path: String, copy: Int, edit: FloatArray, editLength: Long, metadata: IntArray, tags: PointerByReference,
@@ -151,17 +153,26 @@ internal enum class LensCorrection(val bit: Int, val label: String) {
     Vignetting(4, "Vignetting"),
 }
 
-internal fun straightenAngle(image: PreviewImage, turns: Int, lensFlags: Int): Float? {
+internal fun straightenAngle(image: PreviewImage, turns: Int, lensFlags: Int, guides: List<PerspectiveGuide>): Float? {
     val angle = FloatArray(1)
+    val wire = guides.guideWire()
     val status = when (image) {
-        is DevelopedRaw -> image.withFrame { nativeImages.raw_straighten_angle(it, turns, lensFlags, angle) }
+        is DevelopedRaw -> image.withFrame { nativeImages.raw_straighten_angle_v2(it, turns, lensFlags, wire, angle) }
             ?: return null
-        is PreviewPixels -> nativeImages.raster_straighten_angle(image.rgba, image.rgba.size.toLong(),
-            image.width, image.height, turns, angle)
+        is PreviewPixels -> nativeImages.raster_straighten_angle_v2(image.rgba, image.rgba.size.toLong(),
+            image.width, image.height, turns, wire, angle)
         else -> return null
     }
     checkNative(status, "Could not analyze straight lines.")
     return angle[0].takeIf(Float::isFinite)
+}
+
+internal fun guidedPerspectiveCrop(guides: List<PerspectiveGuide>, width: Int, height: Int, angle: Float = 0f): Crop? {
+    val crop = FloatArray(4)
+    val result = nativeImages.guided_perspective_crop(guides.guideWire(), width, height, angle, crop)
+    if (result == 0) return null
+    checkNative(result - 1, "Could not solve the perspective guides.")
+    return Crop(crop[0], crop[1], crop[2], crop[3])
 }
 
 internal fun loadRecipe(photo: PhotoId): Recipe {

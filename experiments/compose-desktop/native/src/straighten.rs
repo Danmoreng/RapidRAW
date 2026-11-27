@@ -7,6 +7,7 @@ use rayon::prelude::*;
 
 use crate::export::fit_longest_edge;
 use crate::lens::{DISTORTION, LensWarp};
+use crate::perspective::PerspectiveGuides;
 use crate::raw::{RawFrame, ffi_result};
 use crate::render::color_space::{srgb_encode, working_luma};
 use crate::straighten_detection::{ANALYSIS_MAX_DIM, detect_rotation};
@@ -65,14 +66,49 @@ fn raw_proxy(raw: &RawFrame, corrections: u8) -> GrayImage {
     })
 }
 
-fn analyze(proxy: GrayImage, turns: c_int) -> f32 {
+fn corrected_proxy(proxy: GrayImage, guides: PerspectiveGuides) -> Option<GrayImage> {
+    if guides.is_empty() {
+        return Some(proxy);
+    }
+    let (w, h) = proxy.dimensions();
+    let inverse = guides.inverse(w, h)?;
+    let [width, height] = [f64::from(w), f64::from(h)];
+    let [left, top, right, bottom] = guides.safe_crop(width, height, 0.0)?.map(f64::from);
+    let (x0, y0) = ((left * width).ceil(), (top * height).ceil());
+    let out_w = ((right * width).floor() - x0) as u32;
+    let out_h = ((bottom * height).floor() - y0) as u32;
+    Some(GrayImage::from_fn(out_w, out_h, |x, y| {
+        let centered = glam::DVec3::new(
+            (x0 + f64::from(x) + 0.5) / width - 0.5,
+            (y0 + f64::from(y) + 0.5) / height - 0.5,
+            1.0,
+        );
+        let sample = inverse * centered;
+        let u = ((sample.x / sample.z + 0.5) * width - 0.5).clamp(0.0, width - 1.0);
+        let v = ((sample.y / sample.z + 0.5) * height - 0.5).clamp(0.0, height - 1.0);
+        imageops::interpolate_bilinear(&proxy, u as f32, v as f32).unwrap_or(Luma([0]))
+    }))
+}
+
+fn analyze(
+    proxy: GrayImage,
+    turns: c_int,
+    guides: Option<&[f32; PerspectiveGuides::WORDS]>,
+) -> anyhow::Result<f32> {
+    let guides = guides
+        .map(|values| PerspectiveGuides::from_wire(values))
+        .transpose()?
+        .unwrap_or_default();
+    let Some(proxy) = corrected_proxy(proxy, guides) else {
+        return Ok(f32::NAN);
+    };
     let oriented = match turns {
         1 => imageops::rotate90(&proxy),
         2 => imageops::rotate180(&proxy),
         3 => imageops::rotate270(&proxy),
         _ => proxy,
     };
-    detect_rotation(&oriented).map_or(f32::NAN, |angle| angle as f32)
+    Ok(detect_rotation(&oriented).map_or(f32::NAN, |angle| angle as f32))
 }
 
 #[unsafe(no_mangle)]
@@ -80,6 +116,17 @@ unsafe extern "C" fn raw_straighten_angle(
     raw: *const RawFrame,
     turns: c_int,
     lens_flags: c_int,
+    angle: *mut f32,
+) -> c_int {
+    unsafe { raw_straighten_angle_v2(raw, turns, lens_flags, std::ptr::null(), angle) }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn raw_straighten_angle_v2(
+    raw: *const RawFrame,
+    turns: c_int,
+    lens_flags: c_int,
+    guides: *const [f32; PerspectiveGuides::WORDS],
     angle: *mut f32,
 ) -> c_int {
     ffi_result(1, || {
@@ -91,7 +138,7 @@ unsafe extern "C" fn raw_straighten_angle(
             "Invalid RAW straightening input."
         );
         let proxy = raw_proxy(unsafe { &*raw }, lens_flags as u8);
-        unsafe { *angle = analyze(proxy, turns) };
+        unsafe { *angle = analyze(proxy, turns, guides.as_ref())? };
         Ok(0)
     })
 }
@@ -103,6 +150,21 @@ unsafe extern "C" fn raster_straighten_angle(
     width: u32,
     height: u32,
     turns: c_int,
+    angle: *mut f32,
+) -> c_int {
+    unsafe {
+        raster_straighten_angle_v2(rgba, length, width, height, turns, std::ptr::null(), angle)
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn raster_straighten_angle_v2(
+    rgba: *const [u8; 4],
+    length: usize,
+    width: u32,
+    height: u32,
+    turns: c_int,
+    guides: *const [f32; PerspectiveGuides::WORDS],
     angle: *mut f32,
 ) -> c_int {
     ffi_result(1, || {
@@ -121,7 +183,7 @@ unsafe extern "C" fn raster_straighten_angle(
             let [r, g, b, alpha] = pixels[i].map(|value| f32::from(value) / 255.0);
             (0.2126 * r + 0.7152 * g + 0.0722 * b) * alpha + (35.0 / 255.0) * (1.0 - alpha)
         });
-        unsafe { *angle = analyze(proxy, turns) };
+        unsafe { *angle = analyze(proxy, turns, guides.as_ref())? };
         Ok(0)
     })
 }

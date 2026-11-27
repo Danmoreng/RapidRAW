@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::color_edits::{COLOR_RANGES, CURVE_POINTS, Curve, curves_default, mixer_default};
 use crate::lens;
+use crate::perspective::PerspectiveGuides;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) enum CanonProfile {
@@ -25,6 +26,8 @@ pub(crate) struct Edit {
     pub crop: [f32; 4],
     #[serde(skip_serializing_if = "is_zero")]
     pub crop_aspect: f32,
+    #[serde(skip_serializing_if = "PerspectiveGuides::is_empty")]
+    pub perspective: PerspectiveGuides,
     #[serde(skip_serializing_if = "is_zero")]
     pub whites: f32,
     #[serde(skip_serializing_if = "is_zero")]
@@ -81,6 +84,7 @@ impl Default for Edit {
             angle: 0.0,
             crop: [0.0, 0.0, 1.0, 1.0],
             crop_aspect: 0.0,
+            perspective: PerspectiveGuides::default(),
             whites: 0.0,
             brightness: 0.0,
             vibrance: 0.0,
@@ -110,11 +114,12 @@ impl Edit {
     const CROP_ASPECT_INDEX: usize = Self::MIXER_OFFSET + COLOR_RANGES * 3;
     const GLOBAL_OFFSET: usize = Self::CROP_ASPECT_INDEX + 1;
     const DETAIL_OFFSET: usize = Self::GLOBAL_OFFSET + 6;
-    pub const LENGTH: usize = Self::DETAIL_OFFSET + 2;
+    const PERSPECTIVE_OFFSET: usize = Self::DETAIL_OFFSET + 2;
+    pub const LENGTH: usize = Self::PERSPECTIVE_OFFSET + PerspectiveGuides::WORDS;
     const DEFAULT_SHARPENING_THRESHOLD: f32 = 15.0;
 
     pub fn accepts_length(length: usize) -> bool {
-        matches!(length, Self::DETAIL_OFFSET | Self::LENGTH)
+        matches!(length, Self::DETAIL_OFFSET | Self::PERSPECTIVE_OFFSET | Self::LENGTH)
     }
 
     // Callers validate the pointer and the length before borrowing the FFI buffer.
@@ -187,7 +192,9 @@ impl Edit {
         values[Self::MIXER_OFFSET..Self::CROP_ASPECT_INDEX].copy_from_slice(self.color_mixer.as_flattened());
         values[Self::CROP_ASPECT_INDEX] = self.crop_aspect;
         values[Self::GLOBAL_OFFSET..Self::DETAIL_OFFSET].copy_from_slice(&self.global_values());
-        values[Self::DETAIL_OFFSET..].copy_from_slice(&[self.color_noise_reduction, self.sharpening_threshold]);
+        values[Self::DETAIL_OFFSET..Self::PERSPECTIVE_OFFSET]
+            .copy_from_slice(&[self.color_noise_reduction, self.sharpening_threshold]);
+        values[Self::PERSPECTIVE_OFFSET..].copy_from_slice(&self.perspective.wire());
         values
     }
 
@@ -278,6 +285,7 @@ impl Edit {
             angle: angle.clamp(-30.0, 30.0),
             crop: [left, top, right, bottom],
             crop_aspect,
+            perspective: PerspectiveGuides::from_wire(&values[Self::PERSPECTIVE_OFFSET..])?,
             whites,
             brightness,
             vibrance,

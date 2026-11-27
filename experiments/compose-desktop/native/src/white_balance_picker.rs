@@ -28,10 +28,13 @@ fn balance_at(raw: &RawFrame, uv: [f32; 2], edit: Edit) -> Result<[f32; 2]> {
     let x = (left + (right - left) * u - 0.5) * width;
     let y = (top + (bottom - top) * v - 0.5) * height;
     let (sin, cos) = edit.angle.to_radians().sin_cos();
-    let mut point = [
-        center[0] + cos * x + sin * y - 0.5,
-        center[1] - sin * x + cos * y - 0.5,
-    ];
+    let mut offset = [cos * x + sin * y, -sin * x + cos * y];
+    if let Some(inverse) = edit.perspective.inverse(raw.width, raw.height) {
+        let mapped = inverse * glam::DVec3::new(f64::from(offset[0] / width), f64::from(offset[1] / height), 1.0);
+        ensure!(mapped.z.abs() >= 1e-6, "Choose a point inside the photo.");
+        offset = [(mapped.x / mapped.z) as f32 * width, (mapped.y / mapped.z) as f32 * height];
+    }
+    let mut point = [center[0] + offset[0] - 0.5, center[1] + offset[1] - 0.5];
     if edit.lens_corrections & DISTORTION != 0
         && let Some(profile) = raw
             .color

@@ -73,13 +73,19 @@ internal data class ViewportState(
     val cropRatio: Float? = null,
     val drawingHorizon: Boolean = false,
     val horizon: HorizonLine? = null,
+    val drawingPerspective: Boolean = false,
+    val perspectiveOverlay: List<PerspectiveGuide> = emptyList(),
     val pickingWhiteBalance: Boolean = false,
     val comparison: Comparison = Comparison.Off,
     val camera: PreviewPixels? = null,
     val splitPosition: Float = 0.5f,
     val cull: CullView? = null,
 ) {
-    val displayedEdit: Edit get() = if (cropping) edit.copy(crop = Crop()) else edit
+    val displayedEdit: Edit get() = when {
+        drawingPerspective -> edit.copy(crop = Crop(), angle = 0f, perspective = perspectiveOverlay)
+        cropping -> edit.copy(crop = Crop())
+        else -> edit
+    }
 }
 
 internal class NativeViewport(
@@ -88,6 +94,7 @@ internal class NativeViewport(
     private val onViewChange: (PreviewTransform) -> Unit,
     private val onCrop: (Crop) -> Unit,
     private val onHorizon: (HorizonLine?, Boolean) -> Unit,
+    private val onPerspectiveLine: (HorizonLine?, Boolean) -> Unit,
     private val onFocusPhoto: () -> Unit,
     private val onFocusCull: (Int) -> Unit,
     private val onSplitChange: (Float) -> Unit,
@@ -176,7 +183,7 @@ internal class NativeViewport(
                 if (state.pickingWhiteBalance) {
                     val uv = displayedPoint(event) ?: return
                     if (uv.x in 0f..1f && uv.y in 0f..1f) onWhiteBalance(uv.x, uv.y, state.edit)
-                } else if (state.drawingHorizon) {
+                } else if (state.drawingHorizon || state.drawingPerspective) {
                     val point = imagePoint(event) ?: return
                     if (point.x !in 0f..1f || point.y !in 0f..1f) return
                     horizonStart = point
@@ -206,7 +213,7 @@ internal class NativeViewport(
 
             override fun mouseDragged(event: MouseEvent) {
                 horizonStart?.let { start ->
-                    horizonLine(start, event)?.let { onHorizon(it, false) }
+                    sendGuideLine(horizonLine(start, event), false)
                     return
                 }
                 if (draggingSplit) {
@@ -263,7 +270,7 @@ internal class NativeViewport(
             override fun mouseReleased(event: MouseEvent) {
                 horizonStart?.let { start ->
                     horizonStart = null
-                    onHorizon(horizonLine(start, event), true)
+                    sendGuideLine(horizonLine(start, event), true)
                 }
                 cropDrag = null
                 lastPan = null
@@ -280,7 +287,7 @@ internal class NativeViewport(
             }
 
             override fun mouseMoved(event: MouseEvent) {
-                if (!state.cropping || state.drawingHorizon) {
+                if (!state.cropping || state.drawingHorizon || state.drawingPerspective) {
                     syncCursor(nearSplit = overSplit(event))
                     return
                 }
@@ -462,6 +469,10 @@ internal class NativeViewport(
         return if (length >= 8f) HorizonLine(start.x, start.y, x, y) else null
     }
 
+    private fun sendGuideLine(line: HorizonLine?, finish: Boolean) {
+        if (state.drawingPerspective) onPerspectiveLine(line, finish) else onHorizon(line, finish)
+    }
+
     private fun displayedPoint(event: MouseEvent): Point? {
         val available = viewportSize()
         val point = physicalPoint(event)
@@ -519,7 +530,7 @@ internal class NativeViewport(
 
     private fun syncCursor(handle: CropHandle? = cropDrag?.handle, nearSplit: Boolean = false) {
         canvas.cursor = Cursor.getPredefinedCursor(when {
-            state.drawingHorizon -> Cursor.CROSSHAIR_CURSOR
+            state.drawingHorizon || state.drawingPerspective -> Cursor.CROSSHAIR_CURSOR
             state.cropping -> handle?.cursor ?: Cursor.DEFAULT_CURSOR
             state.pickingWhiteBalance -> Cursor.CROSSHAIR_CURSOR
             draggingSplit || nearSplit -> if (state.comparison.axis == CompareAxis.Y) Cursor.N_RESIZE_CURSOR else Cursor.E_RESIZE_CURSOR
@@ -532,8 +543,9 @@ internal class NativeViewport(
         val changedGroup = viewport.cull?.generation != state.cull?.generation
         if (viewport.image !== state.image || viewport.comparison != state.comparison) histogram = null
         if (viewport.image !== state.image || !viewport.cropping || viewport.edit.quarterTurns != state.edit.quarterTurns ||
-            viewport.cropRatio != state.cropRatio || viewport.drawingHorizon) cropDrag = null
-        if (!viewport.drawingHorizon || viewport.edit.quarterTurns != state.edit.quarterTurns || viewport.image !== state.image) {
+            viewport.cropRatio != state.cropRatio || viewport.drawingHorizon || viewport.drawingPerspective) cropDrag = null
+        if ((!viewport.drawingHorizon && !viewport.drawingPerspective) || viewport.edit.quarterTurns != state.edit.quarterTurns ||
+            viewport.image !== state.image || viewport.drawingPerspective != state.drawingPerspective) {
             horizonStart = null
         }
         if (viewport.transform.zoom == 0f || viewport.image !== state.image || changedGroup) lastPan = null
@@ -751,7 +763,7 @@ internal class NativeViewport(
                         lastHistogram = null
                         continue
                     }
-                    val area = view.edit.crop.oriented(view.edit.quarterTurns).takeIf { view.cropping }
+                    val area = view.edit.crop.oriented(view.edit.quarterTurns).takeIf { view.cropping && !view.drawingPerspective }
                     val left = panes(view, available).first()
                     val geometry = placement(left.view, left.available)
                     val transform = bounded(view, available, view.transform)
@@ -769,7 +781,8 @@ internal class NativeViewport(
                     checkNative(nativeCall { nativeImages.preview_draw_v4(
                         preview, frame.width, frame.height, frame.surfaceWidth, frame.surfaceHeight, view.displayedEdit.native(), Edit.NATIVE_LENGTH.toLong(), position,
                         image?.mode ?: if (view.pattern) 1 else 0,
-                        (if (view.guides) 1 else 0) + (if (view.clipping) 2 else 0),
+                        (if (view.guides) 1 else 0) + (if (view.clipping) 2 else 0) +
+                            (if (view.drawingPerspective) 4 else 0),
                         view.comparison.code,
                     ) }, "Could not draw the Vulkan viewport.")
                     val sample = image?.let { HistogramRequest(it, view.edit, view.comparison) }

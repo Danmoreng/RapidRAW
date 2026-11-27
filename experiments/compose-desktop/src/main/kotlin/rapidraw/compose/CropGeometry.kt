@@ -51,7 +51,58 @@ internal value class CropAspect(val code: Float) {
 
 internal const val maximumStraightenAngle = 30f
 
-internal data class HorizonLine(val x1: Float, val y1: Float, val x2: Float, val y2: Float)
+internal data class HorizonLine(val x1: Float, val y1: Float, val x2: Float, val y2: Float) {
+    fun unrotated(turns: Int): HorizonLine = when (turns) {
+        1 -> HorizonLine(y1, 1f - x1, y2, 1f - x2)
+        2 -> HorizonLine(1f - x1, 1f - y1, 1f - x2, 1f - y2)
+        3 -> HorizonLine(1f - y1, x1, 1f - y2, x2)
+        else -> this
+    }
+}
+
+internal enum class GuideDirection(val code: Float, val label: String) {
+    Vertical(1f, "Vertical"), Horizontal(2f, "Horizontal");
+
+    fun unrotated(turns: Int): GuideDirection = if (turns % 2 == 0) this else entries[1 - ordinal]
+
+    fun accepts(line: HorizonLine, aspect: Float): Boolean {
+        val dx = abs(line.x2 - line.x1) * aspect
+        val dy = abs(line.y2 - line.y1)
+        val length = kotlin.math.hypot(dx, dy)
+        if (length < .02f * kotlin.math.hypot(aspect, 1f)) return false
+        val slopeLimit = kotlin.math.tan(35.0 * Math.PI / 180.0).toFloat()
+        return if (this == Vertical) dx <= dy * slopeLimit else dy <= dx * slopeLimit
+    }
+}
+
+internal data class PerspectiveGuide(val direction: GuideDirection, val line: HorizonLine)
+
+internal const val perspectiveGuideWords = 20
+
+internal fun List<PerspectiveGuide>.guideWire(): FloatArray {
+    val wire = FloatArray(perspectiveGuideWords)
+    forEachIndexed { index, guide ->
+        val line = guide.line
+        floatArrayOf(guide.direction.code, line.x1, line.y1, line.x2, line.y2).copyInto(wire, index * 5)
+    }
+    return wire
+}
+
+internal fun perspectiveFromWire(values: FloatArray, start: Int): List<PerspectiveGuide> = buildList {
+    for (i in start until start + perspectiveGuideWords step 5) {
+        val direction = GuideDirection.entries.firstOrNull { it.code == values[i] } ?: continue
+        add(PerspectiveGuide(direction, HorizonLine(values[i + 1], values[i + 2], values[i + 3], values[i + 4])))
+    }
+}
+
+internal fun Crop.fitInside(bounds: Crop): Crop {
+    val scale = min(1f, min(bounds.width / width, bounds.height / height))
+    val nextWidth = width * scale
+    val nextHeight = height * scale
+    val x = ((left + right - nextWidth) * 0.5f).coerceIn(bounds.left, max(bounds.left, bounds.right - nextWidth))
+    val y = ((top + bottom - nextHeight) * 0.5f).coerceIn(bounds.top, max(bounds.top, bounds.bottom - nextHeight))
+    return Crop(x, y, x + nextWidth, y + nextHeight)
+}
 
 internal fun Crop.withAspect(ratio: Float): Crop {
     val maxHeight = min(1f, 1f / ratio)

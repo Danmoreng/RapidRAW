@@ -2,6 +2,7 @@ pub mod auto_adjust;
 pub mod auto_straighten;
 pub mod develop_defaults;
 pub mod guided_perspective;
+mod guided_perspective_math;
 pub mod lens_correction;
 mod lens_profile;
 mod line_math;

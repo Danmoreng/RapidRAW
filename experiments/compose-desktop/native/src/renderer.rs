@@ -43,6 +43,7 @@ pub(crate) struct Viewing {
     pub origin_x: u32,
     pub origin_y: u32,
     pub focused: bool,
+    pub drawing_perspective: bool,
 }
 
 pub(crate) fn photo_shader(device: &wgpu::Device) -> wgpu::ShaderModule {
@@ -121,7 +122,10 @@ pub(crate) struct Picture {
 const BASE_WORDS: usize = 60;
 const MIXER_START: usize = BASE_WORDS + LensWarp::LENGTH;
 const CURVE_START: usize = MIXER_START + COLOR_RANGES * 4;
-const PARAMETER_WORDS: usize = CURVE_START + CURVE_SAMPLES * 4;
+const PERSPECTIVE_START: usize = CURVE_START + CURVE_SAMPLES * 4;
+const GUIDE_POINTS_START: usize = PERSPECTIVE_START + 12;
+const GUIDE_KINDS_START: usize = GUIDE_POINTS_START + 16;
+const PARAMETER_WORDS: usize = GUIDE_KINDS_START + 4;
 
 impl Renderer {
     fn parameter_buffer(device: &wgpu::Device) -> wgpu::Buffer {
@@ -356,13 +360,25 @@ impl Renderer {
             output[..3].copy_from_slice(&source.map(|v| v / 100.0));
         }
         if has_curves {
-            for (i, pixel) in values[CURVE_START..].chunks_exact_mut(4).enumerate() {
+            for (i, pixel) in values[CURVE_START..PERSPECTIVE_START].chunks_exact_mut(4).enumerate() {
                 let x = i as f32 / (CURVE_SAMPLES - 1) as f32;
                 let master = edit.curves[0].sample(x);
                 for (value, curve) in pixel[..3].iter_mut().zip(&edit.curves[1..]) {
                     *value = curve.sample(master);
                 }
             }
+        }
+        if viewing.drawing_perspective {
+            let (points, kinds) = edit.perspective.overlay(edit.quarter_turns);
+            values[GUIDE_POINTS_START..GUIDE_KINDS_START].copy_from_slice(&points);
+            values[GUIDE_KINDS_START..].copy_from_slice(&kinds);
+        } else if let Some(inverse) = edit.perspective.inverse(width, height) {
+            for (row, coefficients) in values[PERSPECTIVE_START..GUIDE_POINTS_START].chunks_exact_mut(4)
+                .zip(inverse.transpose().to_cols_array_2d())
+            {
+                row[..3].copy_from_slice(&coefficients.map(|value| value as f32));
+            }
+            values[GUIDE_POINTS_START - 1] = 1.0;
         }
         queue.write_buffer(&self.parameters, 0, bytemuck::cast_slice(&values));
     }

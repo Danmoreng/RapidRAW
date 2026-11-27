@@ -513,7 +513,11 @@ private fun PreviewPanel(
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
                 verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
-                if (crop != null) {
+                if (state.drawingPerspective) {
+                    Action("Back to crop", state::cancelPerspectiveGuides)
+                    Action(if (state.solvingPerspective) "Calculating…" else "Preview correction", state::previewPerspective,
+                        primary = true, enabled = !state.solvingPerspective && state.perspectiveGuides.size != 1)
+                } else if (crop != null) {
                     Action("Cancel", state::cancelCrop, description = "Cancel crop")
                     Action("Apply", state::applyCrop, primary = true, description = "Apply crop")
                 } else {
@@ -524,7 +528,19 @@ private fun PreviewPanel(
                 }
             }
         }
-        if (crop != null) {
+        if (state.drawingPerspective) {
+            FlowRow(Modifier.fillMaxWidth().padding(horizontal = 3.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                for (direction in GuideDirection.entries) {
+                    Action(direction.label, { state.selectGuideDirection(direction) }, selected = state.guideDirection == direction,
+                        description = "Draw ${direction.label.lowercase()} guides")
+                }
+                val hasGuides = state.perspectiveGuides.isNotEmpty()
+                Action("Remove last", { state.removePerspectiveGuide(clear = false) }, enabled = hasGuides)
+                Action("Clear guides", { state.removePerspectiveGuide(clear = true) }, enabled = hasGuides)
+                Detail(if (state.perspectiveGuides.size < 2) "Draw at least two guides" else "${state.perspectiveGuides.size} guides")
+            }
+        } else if (crop != null) {
             FlowRow(
                 Modifier.fillMaxWidth().padding(horizontal = 3.dp),
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -537,6 +553,8 @@ private fun PreviewPanel(
                     description = if (state.drawingHorizon) "Draw along the horizon or a vertical edge" else "Straighten with a line")
                 Action(if (state.straightening) "Analyzing…" else "Auto straighten", state::autoStraighten,
                     enabled = !state.straightening && state.pixels != null)
+                Action("Guided", state::beginPerspective, enabled = state.pixels != null,
+                    selected = crop.perspective.isNotEmpty(), description = "Guided perspective correction")
                 Box(Modifier.width(136.dp)) {
                     EditSlider("Straighten", crop.angle, -maximumStraightenAngle..maximumStraightenAngle,
                         String.format(Locale.ROOT, "%+.1f°", crop.angle), {}, state::straighten)

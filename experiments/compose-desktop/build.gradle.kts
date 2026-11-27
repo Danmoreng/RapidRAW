@@ -28,6 +28,7 @@ val buildPreview = tasks.register<Exec>("buildPreview") {
     inputs.dir(upstream.dir("lensfun_db"))
     inputs.files(
         upstream.file("src/adjustments/lens_profile.rs"),
+        upstream.file("src/adjustments/guided_perspective_math.rs"),
         upstream.file("src/adjustments/line_math.rs"),
         upstream.file("src/adjustments/straighten_detection.rs"),
         upstream.file("src/render/lens_warp.rs"),

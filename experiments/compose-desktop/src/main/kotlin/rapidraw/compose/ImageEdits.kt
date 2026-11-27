@@ -20,8 +20,10 @@ internal data class Crop(val left: Float = 0f, val top: Float = 0f, val right: F
     fun oriented(turns: Int): Crop = unrotated((-turns).mod(4))
 }
 
-internal data class CropDraft(val crop: Crop, val angle: Float, val turns: Int, val aspect: CropAspect) {
-    fun applyTo(edit: Edit): Edit = edit.copy(crop = crop, angle = angle, quarterTurns = turns, cropAspect = aspect)
+internal data class CropDraft(val crop: Crop, val angle: Float, val turns: Int, val aspect: CropAspect,
+    val perspective: List<PerspectiveGuide>) {
+    fun applyTo(edit: Edit): Edit = edit.copy(crop = crop, angle = angle, quarterTurns = turns, cropAspect = aspect,
+        perspective = perspective)
 }
 
 internal enum class RawProfile(val code: Float, val label: String, val canon: Boolean = false) {
@@ -67,6 +69,7 @@ internal data class Edit(
     val curves: List<List<CurvePoint>> = List(CurveChannel.entries.size) { emptyList() },
     val mixer: List<MixerAdjustment> = List(MixerColor.entries.size) { MixerAdjustment() },
     val cropAspect: CropAspect = CropAspect.Free,
+    val perspective: List<PerspectiveGuide> = emptyList(),
     val whites: Float = 0f,
     val brightness: Float = 0f,
     val vibrance: Float = 0f,
@@ -112,6 +115,7 @@ internal data class Edit(
         floatArrayOf(whites, brightness, vibrance, clarity, structure, dehaze).copyInto(values, GLOBAL_OFFSET)
         values[DETAIL_OFFSET] = colorNoiseReduction
         values[DETAIL_OFFSET + 1] = sharpeningThreshold
+        perspective.guideWire().copyInto(values, PERSPECTIVE_OFFSET)
         return values
     }
 
@@ -122,7 +126,8 @@ internal data class Edit(
         private const val CROP_ASPECT_INDEX = MIXER_OFFSET + 8 * 3
         private const val GLOBAL_OFFSET = CROP_ASPECT_INDEX + 1
         private const val DETAIL_OFFSET = GLOBAL_OFFSET + 6
-        const val NATIVE_LENGTH = DETAIL_OFFSET + 2
+        private const val PERSPECTIVE_OFFSET = DETAIL_OFFSET + 2
+        const val NATIVE_LENGTH = PERSPECTIVE_OFFSET + perspectiveGuideWords
 
         fun fromNative(v: FloatArray): Edit = Edit(
             v[0], v[1], v[2], v[3], v[4], v[5], v[6], Crop(v[7], v[8], v[9], v[10]),
@@ -140,6 +145,7 @@ internal data class Edit(
                 MixerAdjustment(v[start], v[start + 1], v[start + 2])
             },
             cropAspect = CropAspect(v[CROP_ASPECT_INDEX]),
+            perspective = perspectiveFromWire(v, PERSPECTIVE_OFFSET),
             whites = v[GLOBAL_OFFSET + 0],
             brightness = v[GLOBAL_OFFSET + 1],
             vibrance = v[GLOBAL_OFFSET + 2],
@@ -251,6 +257,7 @@ private fun describeChange(before: Recipe, after: Recipe): String {
         if (a.mixer[color.ordinal] != b.mixer[color.ordinal]) changes += "Mixer ${color.name}"
     }
     if (a.crop != b.crop || a.cropAspect != b.cropAspect) changes += "Crop"
+    if (a.perspective != b.perspective) changes += "Guided perspective"
     if (a.quarterTurns != b.quarterTurns) changes += "Rotate"
     number("Straighten", a.angle, b.angle, 1)
     if (before.rating != after.rating) changes += "Rating ${after.rating}★"

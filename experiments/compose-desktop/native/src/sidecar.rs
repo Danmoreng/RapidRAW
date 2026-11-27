@@ -98,6 +98,7 @@ const CROP_ASPECT_VERSION: u32 = 6;
 const GLOBAL_VERSION: u32 = 7;
 const DETAIL_VERSION: u32 = 8;
 const ORGANIZATION_VERSION: u32 = 9;
+const PERSPECTIVE_VERSION: u32 = 10;
 
 fn sibling(source: &Path, suffix: &str) -> PathBuf {
     let mut path = source.as_os_str().to_owned();
@@ -117,7 +118,8 @@ fn from_compose(bytes: &[u8]) -> Result<Sidecar> {
     let mut sidecar: Sidecar =
         serde_json::from_slice(bytes).context("Compose sidecar is damaged.")?;
     ensure!(
-        (BASE_VERSION..=ORGANIZATION_VERSION).contains(&sidecar.version)
+        (BASE_VERSION..=PERSPECTIVE_VERSION).contains(&sidecar.version)
+            && (sidecar.version >= PERSPECTIVE_VERSION || sidecar.edit.perspective.is_empty())
             && (sidecar.version >= ORGANIZATION_VERSION || sidecar.organization.is_empty())
             && (sidecar.version >= DETAIL_VERSION || !sidecar.edit.has_detail_settings())
             && (sidecar.version >= GLOBAL_VERSION || sidecar.edit.global_values() == [0.0; 6])
@@ -226,7 +228,9 @@ fn save(
         .or_else(|| existing.map(|sidecar| sidecar.organization))
         .unwrap_or_default();
     let sidecar = Sidecar {
-        version: if !organization.is_empty() {
+        version: if !edit.perspective.is_empty() {
+            PERSPECTIVE_VERSION
+        } else if !organization.is_empty() {
             ORGANIZATION_VERSION
         } else if edit.has_detail_settings() {
             DETAIL_VERSION

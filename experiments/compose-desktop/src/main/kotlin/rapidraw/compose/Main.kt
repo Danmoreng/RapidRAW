@@ -75,6 +75,7 @@ private fun openEditor(initialFolder: Path?, layout: WorkspaceLayout, pattern: B
         onClosed = { window.dispose() },
         onCrop = { state.updateCrop(it) },
         onHorizon = { line, finish -> state.updateHorizon(line, finish) },
+        onPerspectiveLine = { line, finish -> state.updatePerspectiveLine(line, finish) },
         onFocusPhoto = { state.focusPhoto() },
         onFocusCull = { state.focusCull(it) },
         onSplitChange = { state.moveComparison(it) },
@@ -303,6 +304,15 @@ internal class EditorState(
     var drawingHorizon by mutableStateOf(false)
         private set
     private var horizonLine: HorizonLine? = null
+    var drawingPerspective by mutableStateOf(false)
+        private set
+    var guideDirection by mutableStateOf(GuideDirection.Vertical)
+        private set
+    var perspectiveGuides by mutableStateOf(emptyList<PerspectiveGuide>())
+        private set
+    private var activeGuide by mutableStateOf<PerspectiveGuide?>(null)
+    private var perspectiveJob by mutableStateOf<Job?>(null)
+    val solvingPerspective get() = perspectiveJob != null
     var pickingWhiteBalance by mutableStateOf(false)
         private set
     val cropping: Boolean get() = cropDraft != null
@@ -869,7 +879,8 @@ internal class EditorState(
         val after = active.current
         if (before == after) return
         if (before.edit != after.edit && comparison == Comparison.Before) comparison = Comparison.Off
-        if (before.edit.crop != after.edit.crop || before.edit.quarterTurns != after.edit.quarterTurns) {
+        if (before.edit.crop != after.edit.crop || before.edit.quarterTurns != after.edit.quarterTurns ||
+            before.edit.perspective != after.edit.perspective) {
             viewTransform = PreviewTransform()
         }
         updateAfterRecipeChange(before)
@@ -1217,7 +1228,7 @@ internal class EditorState(
         pickingWhiteBalance = false
         comparison = Comparison.Off
         val edit = edit
-        replaceCropDraft(CropDraft(edit.crop, edit.angle, edit.quarterTurns, edit.cropAspect))
+        replaceCropDraft(CropDraft(edit.crop, edit.angle, edit.quarterTurns, edit.cropAspect, edit.perspective))
         refreshViewport()
     }
 
@@ -1255,6 +1266,106 @@ internal class EditorState(
         refreshViewport()
     }
 
+    fun beginPerspective() {
+        val draft = cropDraft ?: return
+        cancelStraightenAnalysis()
+        drawingHorizon = false
+        horizonLine = null
+        perspectiveGuides = draft.perspective
+        activeGuide = null
+        guideDirection = GuideDirection.Vertical
+        drawingPerspective = true
+        refreshViewport()
+    }
+
+    fun selectGuideDirection(direction: GuideDirection) {
+        guideDirection = direction
+    }
+
+    private fun withGuide(guide: PerspectiveGuide): List<PerspectiveGuide> {
+        val matching = perspectiveGuides.indices.filter { perspectiveGuides[it].direction == guide.direction }
+        return if (matching.size < 2) perspectiveGuides + guide
+        else perspectiveGuides.filterIndexed { index, _ -> index != matching.first() } + guide
+    }
+
+    fun updatePerspectiveLine(line: HorizonLine?, finish: Boolean) {
+        val draft = cropDraft ?: return
+        if (!drawingPerspective) return
+        cancelPerspectiveAnalysis()
+        val guide = line?.let { PerspectiveGuide(guideDirection.unrotated(draft.turns), it.unrotated(draft.turns)) }
+        if (finish) {
+            activeGuide = null
+            if (guide != null) {
+                if (guideDirection.accepts(line, imageAspect(draft.turns) ?: return)) {
+                    perspectiveGuides = withGuide(guide)
+                    notice = null
+                } else notice = "Draw a longer line along a ${guideDirection.label.lowercase()} edge."
+            }
+        } else activeGuide = guide
+        refreshViewport()
+    }
+
+    fun removePerspectiveGuide(clear: Boolean) {
+        cancelPerspectiveAnalysis()
+        activeGuide = null
+        perspectiveGuides = if (clear) emptyList() else perspectiveGuides.dropLast(1)
+        notice = null
+        refreshViewport()
+    }
+
+    private fun cancelPerspectiveAnalysis() {
+        perspectiveJob?.cancel()
+        perspectiveJob = null
+    }
+
+    private fun clearPerspectiveMode() {
+        cancelPerspectiveAnalysis()
+        perspectiveGuides = emptyList()
+        activeGuide = null
+        drawingPerspective = false
+        notice = null
+    }
+
+    fun cancelPerspectiveGuides() {
+        clearPerspectiveMode()
+        refreshViewport()
+    }
+
+    fun previewPerspective() {
+        val draft = cropDraft ?: return
+        val image = pixels ?: return
+        if (!drawingPerspective || solvingPerspective) return
+        val guides = perspectiveGuides
+        if (guides.isEmpty()) {
+            replaceCropDraft(draft.copy(perspective = emptyList()))
+            cancelPerspectiveGuides()
+            return
+        }
+        if (guides.size < 2) {
+            notice = "Draw at least two guides."
+            return
+        }
+        perspectiveJob = io.launch {
+            val request = coroutineContext[Job]
+            val result = runCatching { guidedPerspectiveCrop(guides, image.sourceWidth, image.sourceHeight) }
+            ensureActive()
+            EventQueue.invokeLater {
+                if (closed || perspectiveJob !== request) return@invokeLater
+                perspectiveJob = null
+                if (cropDraft !== draft || pixels !== image) return@invokeLater
+                result.onSuccess { bounds ->
+                    val crop = bounds?.let(draft.crop::fitInside)
+                    if (crop == null || crop.width < .012f || crop.height < .012f) {
+                        notice = "These guides do not produce a usable perspective correction."
+                    } else {
+                        replaceCropDraft(draft.copy(crop = crop, angle = 0f, perspective = guides))
+                        cancelPerspectiveGuides()
+                    }
+                }.onFailure { notice = it.message ?: "Could not solve the perspective guides." }
+            }
+        }
+    }
+
     fun updateHorizon(line: HorizonLine?, finish: Boolean) {
         val draft = cropDraft ?: return
         if (!drawingHorizon) return
@@ -1267,8 +1378,10 @@ internal class EditorState(
             val offAxis = direction - round(direction / 90f) * 90f
             if (abs(offAxis) > 0.01f) {
                 val angle = (draft.angle - offAxis).coerceIn(-maximumStraightenAngle, maximumStraightenAngle)
-                val crop = draft.crop.insideStraightenedPhoto(angle, imageAspect() ?: return)
-                replaceCropDraft(draft.copy(crop = crop, angle = angle))
+                pixels?.let { image ->
+                    runCatching { leveledDraft(draft, image, angle) }.onSuccess(::replaceCropDraft)
+                        .onFailure { notice = it.message }
+                }
             }
             drawingHorizon = false
             horizonLine = null
@@ -1278,10 +1391,23 @@ internal class EditorState(
         refreshViewport()
     }
 
+    private fun leveledDraft(draft: CropDraft, image: PreviewImage, angle: Float): CropDraft {
+        val crop = if (draft.perspective.isEmpty()) {
+            draft.crop.insideStraightenedPhoto(angle, image.sourceWidth.toFloat() / image.sourceHeight)
+        } else {
+            val bounds = guidedPerspectiveCrop(draft.perspective, image.sourceWidth, image.sourceHeight, angle)
+            val bounded = bounds?.let(draft.crop::fitInside)
+            check(bounded != null && bounded.width >= .012f && bounded.height >= .012f) {
+                "No usable crop for this angle and perspective correction."
+            }
+            bounded
+        }
+        return draft.copy(crop = crop, angle = angle)
+    }
+
     fun autoStraighten() {
         val draft = cropDraft ?: return
         val image = pixels ?: return
-        val aspect = imageAspect() ?: return
         if (straightening) return
         val lensFlags = edit.lensCorrections
         drawingHorizon = false
@@ -1290,18 +1416,19 @@ internal class EditorState(
         refreshViewport()
         straightenJob = io.launch {
             val request = coroutineContext[Job]
-            val result = runCatching { straightenAngle(image, draft.turns, lensFlags) }
+            val result = runCatching {
+                straightenAngle(image, draft.turns, lensFlags, draft.perspective)?.let { leveledDraft(draft, image, it) }
+            }
             ensureActive()
             EventQueue.invokeLater {
                 if (closed || straightenJob !== request) return@invokeLater
                 straightenJob = null
                 if (cropDraft !== draft || pixels !== image) return@invokeLater
-                result.onSuccess { angle ->
-                    if (angle == null) {
+                result.onSuccess { leveled ->
+                    if (leveled == null) {
                         notice = "No reliable lines found for automatic straightening."
                     } else {
-                        val crop = draft.crop.insideStraightenedPhoto(angle, aspect)
-                        replaceCropDraft(draft.copy(crop = crop, angle = angle))
+                        replaceCropDraft(leveled)
                         refreshViewport()
                     }
                 }.onFailure { notice = it.message ?: "Could not analyze straight lines." }
@@ -1316,6 +1443,7 @@ internal class EditorState(
 
     private fun replaceCropDraft(draft: CropDraft?) {
         cancelStraightenAnalysis()
+        if (draft == null && drawingPerspective) clearPerspectiveMode()
         cropDraft = draft
     }
 
@@ -1341,6 +1469,10 @@ internal class EditorState(
     }
 
     fun applyCrop() {
+        if (drawingPerspective) {
+            previewPerspective()
+            return
+        }
         val active = session ?: return
         val draft = cropDraft ?: return
         val updated = draft.applyTo(edit)
@@ -1380,6 +1512,8 @@ internal class EditorState(
             },
             drawingHorizon = drawingHorizon,
             horizon = horizonLine,
+            drawingPerspective = drawingPerspective,
+            perspectiveOverlay = if (drawingPerspective) activeGuide?.let(::withGuide) ?: perspectiveGuides else emptyList(),
             pickingWhiteBalance = pickingWhiteBalance,
             comparison = shownComparison,
             camera = cameraPixels,

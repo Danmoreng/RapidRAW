@@ -49,6 +49,7 @@ internal data class EditSelection(val edit: Edit, val groups: Set<AdjustmentGrou
         if (AdjustmentGroup.Geometry in groups) result = result.copy(
             crop = edit.crop,
             cropAspect = edit.cropAspect,
+            perspective = edit.perspective,
             angle = edit.angle,
             quarterTurns = edit.quarterTurns,
         )

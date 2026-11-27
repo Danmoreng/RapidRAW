@@ -2,6 +2,7 @@ package rapidraw.compose
 
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -9,7 +10,11 @@ import androidx.compose.ui.awt.ComposePanel
 import java.awt.Color
 import java.awt.Dimension
 import java.awt.EventQueue
+import java.awt.Frame
+import java.awt.GraphicsEnvironment
 import java.awt.event.ActionEvent
+import java.awt.event.ComponentAdapter
+import java.awt.event.ComponentEvent
 import java.awt.event.WindowAdapter
 import java.awt.event.WindowEvent
 import java.nio.file.Files
@@ -21,6 +26,7 @@ import javax.swing.JFrame
 import javax.swing.JLayeredPane
 import javax.swing.KeyStroke
 import javax.swing.WindowConstants
+import kotlin.concurrent.thread
 import kotlin.io.path.nameWithoutExtension
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -40,7 +46,9 @@ fun main(args: Array<String>) {
     val pattern = args.singleOrNull() == "--test-pattern"
     val initialFolder = args.singleOrNull()?.takeUnless { pattern }?.let(Path::of)
     require(args.size <= 1) { "Pass one photo folder or --test-pattern." }
-    EventQueue.invokeLater { openEditor(initialFolder, pattern) }
+    val layout = if (pattern) WorkspaceLayout() else WorkspaceLayout.load()
+    val folder = initialFolder?.toAbsolutePath()?.normalize() ?: layout.folder?.takeIf { Files.isDirectory(it) }
+    EventQueue.invokeLater { openEditor(folder, layout, pattern) }
 }
 
 internal enum class ExportFormat(val extension: String, val code: Int) {
@@ -48,7 +56,7 @@ internal enum class ExportFormat(val extension: String, val code: Int) {
     Tiff("tiff", 1),
 }
 
-private fun openEditor(initialFolder: Path?, pattern: Boolean) {
+private fun openEditor(initialFolder: Path?, layout: WorkspaceLayout, pattern: Boolean) {
     val windowBackground = Color(windowBackgroundRgb)
     val window = JFrame("RapidRAW Compose Desktop").apply {
         background = windowBackground
@@ -59,10 +67,12 @@ private fun openEditor(initialFolder: Path?, pattern: Boolean) {
         onFailure = { state.gpuError = it },
         onClosed = { window.dispose() },
         onCrop = { state.updateCrop(it) },
+        onFocusPhoto = { state.focusPhoto() },
         onViewChange = { state.changeView(it) },
         onWhiteBalance = { u, v, displayed -> state.pickWhiteBalance(u, v, displayed) },
     )
     state = EditorState(viewport, pattern)
+    val workspace = WorkspaceUi(layout)
 
     fun pickFolder(title: String): Path? {
         val chooser = JFileChooser(state.folder?.toFile()).apply {
@@ -81,7 +91,7 @@ private fun openEditor(initialFolder: Path?, pattern: Boolean) {
     }
     val compose = ComposePanel().apply {
         background = windowBackground
-        setContent { EditorScreen(state, viewport, chooseFolder, exportFolder) }
+        setContent { EditorScreen(state, viewport, workspace, chooseFolder, exportFolder) }
     }
     window.contentPane = object : JLayeredPane() {
         override fun doLayout() {
@@ -115,23 +125,54 @@ private fun openEditor(initialFolder: Path?, pattern: Boolean) {
     bind("PAGE_DOWN", { state.canStep(1) }) { state.step(1) }
 
     window.defaultCloseOperation = WindowConstants.DO_NOTHING_ON_CLOSE
-    window.minimumSize = Dimension(950, 610)
-    window.setSize(1360, 850)
+    val screen = GraphicsEnvironment.getLocalGraphicsEnvironment().maximumWindowBounds
+    val minimum = Dimension(950.coerceAtMost(screen.width), 610.coerceAtMost(screen.height))
+    window.minimumSize = minimum
+    var normalSize = Dimension(
+        layout.windowWidth.coerceIn(minimum.width, screen.width),
+        layout.windowHeight.coerceIn(minimum.height, screen.height),
+    )
+    window.size = normalSize
     window.setLocationRelativeTo(null)
+    window.addComponentListener(object : ComponentAdapter() {
+        override fun componentResized(event: ComponentEvent) {
+            if (window.extendedState == Frame.NORMAL) normalSize = window.size
+        }
+    })
+    if (layout.maximized) window.extendedState = Frame.MAXIMIZED_BOTH
+    var closing = false
     window.addWindowListener(object : WindowAdapter() {
         override fun windowClosing(event: WindowEvent) {
+            if (closing) return
             if (state.hasUnsavedEdits && javax.swing.JOptionPane.showConfirmDialog(
                     window, "Some photos have unsaved edits. Close without saving?",
                     "Unsaved edits", javax.swing.JOptionPane.OK_CANCEL_OPTION,
                 ) != javax.swing.JOptionPane.OK_OPTION
             ) return
+            closing = true
+            val windowState = window.extendedState
+            val size = if (windowState == Frame.NORMAL) window.size else normalSize
+            val saved = workspace.layout.copy(
+                windowWidth = size.width, windowHeight = size.height,
+                maximized = (windowState and Frame.MAXIMIZED_BOTH) == Frame.MAXIMIZED_BOTH,
+                folder = state.folder, photo = state.selected?.name,
+            )
             state.close()
-            viewport.close()
+            if (pattern) {
+                viewport.close()
+            } else {
+                thread(name = "save-workspace-layout") {
+                    runCatching { saved.save() }.onFailure {
+                        System.err.println("Could not save RapidRAW workspace layout: ${it.message}")
+                    }
+                    EventQueue.invokeLater { viewport.close() }
+                }
+            }
         }
     })
     window.isVisible = true
     state.refreshViewport()
-    initialFolder?.let(state::openFolder)
+    initialFolder?.let { folder -> state.openFolder(folder, layout.photo.takeIf { folder == layout.folder }) }
 }
 
 internal class EditorState(
@@ -149,6 +190,8 @@ internal class EditorState(
     private var closed = false
 
     var folder by mutableStateOf<Path?>(null)
+        private set
+    var photoFocusRequest by mutableIntStateOf(0)
         private set
     private var folderPhotos by mutableStateOf(emptyList<Photo>())
     val folderPhotoCount get() = folderPhotos.size
@@ -250,7 +293,7 @@ internal class EditorState(
         previous?.dispose()
     }
 
-    fun openFolder(path: Path) {
+    fun openFolder(path: Path, preferredPhoto: String? = null) {
         val directory = path.toAbsolutePath().normalize()
         val generation = ++folderGeneration
         folderJob?.cancel()
@@ -277,7 +320,7 @@ internal class EditorState(
                 result.onSuccess { entries ->
                     folderPhotos = entries
                     if (entries.isEmpty()) message = "No CR3, JPEG or PNG files in this folder."
-                    else updateFilteredPhotos()
+                    else updateFilteredPhotos(preferredPhoto)
                 }.onFailure { message = "Could not read the selected folder." }
             }
         }
@@ -291,14 +334,15 @@ internal class EditorState(
         if (folderPhotos.isNotEmpty()) updateFilteredPhotos()
     }
 
-    private fun updateFilteredPhotos() {
+    private fun updateFilteredPhotos(preferredPhoto: String? = null) {
         val selectedPath = selected?.path
         val priorIndex = selectedIndex
         photos = folderPhotos.filter { ratingOf(it) >= minimumRating }
         selectedIndex = photos.indexOfFirst { it.path == selectedPath }
         if (selectedIndex >= 0) return
         if (photos.isNotEmpty()) {
-            select(priorIndex.coerceIn(0, photos.lastIndex))
+            val remembered = photos.indexOfFirst { it.name == preferredPhoto }
+            select(if (remembered >= 0) remembered else priorIndex.coerceIn(0, photos.lastIndex))
         } else {
             invalidateImage()
             message = "No photos match the rating filter."
@@ -307,6 +351,10 @@ internal class EditorState(
     }
 
     fun canStep(delta: Int): Boolean = !cropping && selectedIndex >= 0 && selectedIndex + delta in photos.indices
+
+    fun focusPhoto() {
+        photoFocusRequest++
+    }
 
     fun step(delta: Int) {
         if (canStep(delta)) select(selectedIndex + delta)

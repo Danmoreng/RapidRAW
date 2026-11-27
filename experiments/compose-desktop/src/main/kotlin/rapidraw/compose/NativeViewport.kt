@@ -51,6 +51,7 @@ internal class NativeViewport(
     private val onClosed: () -> Unit,
     private val onViewChange: (PreviewTransform) -> Unit,
     private val onCrop: (Crop) -> Unit,
+    private val onFocusPhoto: () -> Unit,
     private val onWhiteBalance: (Float, Float, Edit) -> Unit,
 ) {
     private data class Frame(
@@ -109,6 +110,7 @@ internal class NativeViewport(
         val pointer = object : MouseAdapter() {
             override fun mousePressed(event: MouseEvent) {
                 if (event.button != MouseEvent.BUTTON1 || state.image == null) return
+                onFocusPhoto()
                 if (state.pickingWhiteBalance) {
                     val uv = displayedPoint(event) ?: return
                     if (uv.x in 0f..1f && uv.y in 0f..1f) onWhiteBalance(uv.x, uv.y, state.edit)

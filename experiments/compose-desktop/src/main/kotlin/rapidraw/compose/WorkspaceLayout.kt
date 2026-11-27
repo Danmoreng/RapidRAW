@@ -1,0 +1,101 @@
+package rapidraw.compose
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.StandardCopyOption
+import java.util.Properties
+
+internal val composeConfigDirectory: Path
+    get() = (System.getenv("XDG_CONFIG_HOME")?.takeIf { it.isNotBlank() }?.let(Path::of)
+        ?: Path.of(System.getProperty("user.home"), ".config")).resolve("rapidraw-compose")
+
+internal enum class ToolSection(val label: String) {
+    Basic("Basic"), Curves("Curves"), Mixer("Color mixer"), Detail("Detail"), Lens("Lens correction"), File("File");
+
+    companion object {
+        val defaults = setOf(Basic, File)
+    }
+}
+
+internal data class WorkspaceLayout(
+    val libraryWidth: Float? = null,
+    val adjustmentWidth: Float? = null,
+    val expanded: Set<ToolSection> = ToolSection.defaults,
+    val curveChannel: CurveChannel = CurveChannel.Master,
+    val mixerColor: MixerColor = MixerColor.Red,
+    val windowWidth: Int = 1360,
+    val windowHeight: Int = 850,
+    val maximized: Boolean = false,
+    val folder: Path? = null,
+    val photo: String? = null,
+) {
+    companion object {
+        private val path: Path get() = composeConfigDirectory.resolve("workspace.properties")
+
+        fun load(): WorkspaceLayout = runCatching {
+            val values = Properties()
+            Files.newInputStream(path).use(values::load)
+            val defaults = WorkspaceLayout()
+            fun width(key: String) = values.getProperty(key)?.toFloatOrNull()?.takeIf { it in 100f..10000f }
+            WorkspaceLayout(
+                libraryWidth = width("libraryWidthDp"),
+                adjustmentWidth = width("adjustmentWidthDp"),
+                expanded = values.getProperty("tools")?.split(',')?.let { names ->
+                    ToolSection.entries.filter { it.name in names }.toSet()
+                } ?: defaults.expanded,
+                curveChannel = CurveChannel.entries.find { it.name == values.getProperty("curveChannel") } ?: defaults.curveChannel,
+                mixerColor = MixerColor.entries.find { it.name == values.getProperty("mixerColor") } ?: defaults.mixerColor,
+                windowWidth = values.getProperty("windowWidth")?.toIntOrNull()?.coerceIn(1, 20000) ?: defaults.windowWidth,
+                windowHeight = values.getProperty("windowHeight")?.toIntOrNull()?.coerceIn(1, 20000) ?: defaults.windowHeight,
+                maximized = values.getProperty("maximized") == "true",
+                folder = values.getProperty("folder")?.let { runCatching { Path.of(it) }.getOrNull() },
+                photo = values.getProperty("photo"),
+            )
+        }.getOrDefault(WorkspaceLayout())
+    }
+
+    fun save() {
+        val destination = path
+        val values = Properties().apply {
+            libraryWidth?.let { setProperty("libraryWidthDp", it.toString()) }
+            adjustmentWidth?.let { setProperty("adjustmentWidthDp", it.toString()) }
+            setProperty("tools", expanded.joinToString(",") { it.name })
+            setProperty("curveChannel", curveChannel.name)
+            setProperty("mixerColor", mixerColor.name)
+            setProperty("windowWidth", windowWidth.toString())
+            setProperty("windowHeight", windowHeight.toString())
+            setProperty("maximized", maximized.toString())
+            folder?.let { setProperty("folder", it.toString()) }
+            photo?.let { setProperty("photo", it) }
+        }
+        Files.createDirectories(destination.parent)
+        val temporary = Files.createTempFile(destination.parent, "workspace-", ".tmp")
+        try {
+            Files.newOutputStream(temporary).use { values.store(it, "RapidRAW Compose workspace") }
+            try {
+                Files.move(temporary, destination, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(temporary, destination, StandardCopyOption.REPLACE_EXISTING)
+            }
+        } finally {
+            Files.deleteIfExists(temporary)
+        }
+    }
+}
+
+internal class WorkspaceUi(initial: WorkspaceLayout) {
+    var layout by mutableStateOf(initial)
+        private set
+
+    fun update(transform: WorkspaceLayout.() -> WorkspaceLayout) {
+        layout = layout.transform()
+    }
+
+    fun toggle(section: ToolSection) {
+        update { copy(expanded = if (section in expanded) expanded - section else expanded + section) }
+    }
+}

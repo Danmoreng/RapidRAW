@@ -12,11 +12,11 @@ gradle run
 
 Gradle builds the Rust library and opens the editor. Use **Open folder…** or **Ctrl+O** to browse CR3, JPEG and PNG files. Full-resolution CR3 development uses RapidRAW and Rawler. When a matching JPEG is present, **Camera JPEG** switches to the camera reference. If RAW development fails, the matching JPEG appears with a fallback label.
 
-Drag either divider beside the preview to resize the library or the adjustment panel. A focused divider also responds to the left and right arrow keys.
+Drag either divider beside the preview to resize the library or the adjustment panel. A focused divider also responds to the left and right arrow keys. Closing the editor remembers the panel widths, open tool panels, window size and maximized state, and the last folder and selected photo. On the next launch, a folder passed on the command line takes precedence.
 
 Use **RAW profile** above the adjustment sliders to select the RAW rendering. EOS R6 Mark III files offer experimental **Canon Standard** and **Canon Neutral** matches alongside **RapidRAW Basic** and **RapidRAW AgX**. The profile is saved per photo and used for the preview, histogram and export. **Reset edits** resets the adjustments for that profile.
 
-The RGB histogram samples the current edit in sRGB. **Clipping** marks clipped shadows in blue and clipped highlights in red. Open **Detail** for sharpening and luminance noise reduction, then use **100%** to inspect a full-resolution RAW.
+The RGB histogram samples the current edit in sRGB and stays visible above the scrollable tools. **Clipping** marks clipped shadows in blue and clipped highlights in red. Click a tool panel's header to expand or collapse it. Open **Detail** for sharpening and luminance noise reduction, then use **100%** to inspect a full-resolution RAW.
 
 Use **White balance picker** on a developed RAW and click an area that should look neutral. This updates Temperature and Tint together. In **Curves**, RGB adjusts all three channels, and R, G and B adjust individual channels. Click the graph to add a point, drag to move it, or select an interior point and use **Remove point**. The **Color mixer** adjusts hue, saturation and luminance for each of eight overlapping color ranges. These adjustments are shared by the preview, histogram and export.
 
@@ -24,7 +24,7 @@ Scroll over the photo to zoom at the pointer. Drag a zoomed photo to pan. The zo
 
 Open **Crop** to see the full photo with a thirds grid over the crop frame. Drag a corner or edge to resize it, or drag inside the frame to move it. Reopen **Crop** to extend an existing crop. Both **90°** buttons and **Straighten** edit the same draft. **Apply** or **Enter** adds the geometry to the edit history. **Cancel** or **Esc** discards the draft.
 
-Use **Page Up** and **Page Down** to move through the library, or select a photo in the filmstrip. The rating filter applies to both lists. Use **Save** or **Ctrl+S** to save a photo's edits and rating to its sibling `.rrcompose.json` file. The editor can read a subset of legacy RapidRAW sidecar fields.
+Use **Left Arrow** and **Right Arrow**, **Page Up** and **Page Down**, or the buttons at the ends of the filmstrip to select the previous or next photo. Drag the scrollbar or use the mouse wheel anywhere over the filmstrip to browse the thumbnails. The rating filter applies to both lists. Use **Save** or **Ctrl+S** to save a photo's edits and rating to its sibling `.rrcompose.json` file. The editor can read a subset of legacy RapidRAW sidecar fields.
 
 Use **Edits → Copy edits…** to pick adjustment groups, then **Paste edits…** to apply them to the current photo or the marked photos. **Save preset…** stores the chosen groups for use after restart, and **Apply preset…** lets you narrow the selection further. Presets live in the RapidRAW Compose config directory. Light, color and detail are selected by default. Crop and lens correction are opt-in. Each target has its own undo step and retains its rating. Use **Save all edits** in the same menu to save changes across the open folder.
 

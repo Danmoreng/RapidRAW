@@ -9,6 +9,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.semantics.contentDescription
@@ -35,11 +36,16 @@ private val channelColors = listOf(Color(0xFFF17872), Color(0xFF7FC788), Color(0
 
 @Composable
 internal fun HistogramPlot(histogram: PhotoHistogram?) {
+    val colors = MaterialTheme.colorScheme
     Canvas(
-        Modifier.fillMaxWidth().height(49.dp).clip(RoundedCornerShape(4.dp))
-            .background(MaterialTheme.colorScheme.background)
+        Modifier.fillMaxWidth().height(88.dp).clip(RoundedCornerShape(5.dp))
+            .background(colors.background)
             .semantics { contentDescription = "RGB histogram" },
     ) {
+        for (division in 1..3) {
+            val x = size.width * division / 4f
+            drawLine(colors.outlineVariant, Offset(x, 0f), Offset(x, size.height), strokeWidth = 1.dp.toPx())
+        }
         histogram ?: return@Canvas
         for ((channel, color) in channelColors.withIndex()) {
             val plot = Path().apply {

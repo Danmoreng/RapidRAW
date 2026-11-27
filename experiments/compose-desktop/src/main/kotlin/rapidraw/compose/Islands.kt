@@ -1,20 +1,41 @@
 package rapidraw.compose
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Text
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -69,4 +90,41 @@ internal fun Island(
         verticalArrangement = Arrangement.spacedBy(spacing),
         content = content,
     )
+}
+
+@Composable
+internal fun ToolPanel(section: ToolSection, workspace: WorkspaceUi, content: @Composable ColumnScope.() -> Unit) {
+    val expanded = section in workspace.layout.expanded
+    val colors = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(7.dp)
+    val interactions = remember { MutableInteractionSource() }
+    val hovered by interactions.collectIsHoveredAsState()
+
+    Column(Modifier.fillMaxWidth().clip(shape).background(colors.surface).border(1.dp, colors.outlineVariant, shape)) {
+        Row(
+            Modifier.fillMaxWidth().height(31.dp)
+                .background(if (hovered) colors.outlineVariant else colors.surfaceVariant)
+                .hoverable(interactions)
+                .clickable(role = Role.Button) { workspace.toggle(section) }
+                .semantics { stateDescription = if (expanded) "Expanded" else "Collapsed" }
+                .padding(horizontal = 9.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(section.label, color = colors.onSurface, style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold)
+            Canvas(Modifier.size(9.dp)) {
+                val color = colors.onSurfaceVariant
+                val start = if (expanded) Offset(0f, size.height * 0.35f) else Offset(size.width * 0.35f, 0f)
+                val mid = if (expanded) Offset(size.width / 2f, size.height * 0.70f) else Offset(size.width * 0.70f, size.height / 2f)
+                val end = if (expanded) Offset(size.width, start.y) else Offset(start.x, size.height)
+                drawLine(color, start, mid, strokeWidth = 1.4.dp.toPx(), cap = StrokeCap.Round)
+                drawLine(color, mid, end, strokeWidth = 1.4.dp.toPx(), cap = StrokeCap.Round)
+            }
+        }
+        if (expanded) {
+            HorizontalDivider(color = colors.outlineVariant)
+            Column(Modifier.fillMaxWidth().padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp), content = content)
+        }
+    }
 }

@@ -30,25 +30,22 @@ import kotlin.math.abs
 import kotlin.math.hypot
 
 @Composable
-internal fun ColorTools(state: EditorState, photoViewport: Container) {
-    var curvesOpen by remember { mutableStateOf(false) }
-    var mixerOpen by remember { mutableStateOf(false) }
-    Action(if (curvesOpen) "Curves ▾" else "Curves ▸", { curvesOpen = !curvesOpen }, selected = curvesOpen)
-    if (curvesOpen) CurvePanel(state)
-    Action(if (mixerOpen) "Color mixer ▾" else "Color mixer ▸", { mixerOpen = !mixerOpen }, selected = mixerOpen)
-    if (mixerOpen) MixerPanel(state, photoViewport)
+internal fun ColorTools(state: EditorState, workspace: WorkspaceUi, photoViewport: Container) {
+    ToolPanel(ToolSection.Curves, workspace) { CurvePanel(state, workspace) }
+    ToolPanel(ToolSection.Mixer, workspace) { MixerPanel(state, workspace, photoViewport) }
 }
 
 @Composable
-private fun CurvePanel(state: EditorState) {
-    var channel by remember { mutableStateOf(CurveChannel.Master) }
+private fun CurvePanel(state: EditorState, workspace: WorkspaceUi) {
+    val channel = workspace.layout.curveChannel
     var selected by remember(channel, state.selected?.path) { mutableStateOf<Int?>(null) }
     val points = state.edit.curves[channel.ordinal].ifEmpty { CurveChannel.identity }
     val selection = selected?.takeIf { it in points.indices }
     val onChange = { value: List<CurvePoint> -> state.changeEdit(state.edit.withCurve(channel, value)) }
     Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
         for (item in CurveChannel.entries) {
-            Action(item.label, { channel = item }, selected = item == channel, description = "${item.name} curve")
+            Action(item.label, { workspace.update { copy(curveChannel = item) } },
+                selected = item == channel, description = "${item.name} curve")
         }
     }
     val colors = MaterialTheme.colorScheme
@@ -177,8 +174,8 @@ private fun curveY(points: List<CurvePoint>, x: Float): Float {
 }
 
 @Composable
-private fun MixerPanel(state: EditorState, photoViewport: Container) {
-    var color by remember { mutableStateOf(MixerColor.Red) }
+private fun MixerPanel(state: EditorState, workspace: WorkspaceUi, photoViewport: Container) {
+    val color = workspace.layout.mixerColor
     var open by remember { mutableStateOf(false) }
     val value = state.edit.mixer[color.ordinal]
     Box {
@@ -186,7 +183,7 @@ private fun MixerPanel(state: EditorState, photoViewport: Container) {
         EditorDropdown(open, { open = false }, photoViewport, Modifier) {
             for (item in MixerColor.entries) {
                 EditorDropdownItem(item.name, item == color) {
-                    color = item
+                    workspace.update { copy(mixerColor = item) }
                     open = false
                 }
             }

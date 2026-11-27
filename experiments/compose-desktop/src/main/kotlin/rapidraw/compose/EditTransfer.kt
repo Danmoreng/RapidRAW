@@ -2,7 +2,6 @@ package rapidraw.compose
 
 import java.nio.file.Files
 import java.nio.file.NoSuchFileException
-import java.nio.file.Path
 import kotlin.io.path.name
 
 internal enum class AdjustmentGroup(val bit: Int, val label: String) {
@@ -51,9 +50,7 @@ internal data class EditSelection(val edit: Edit, val groups: Set<AdjustmentGrou
 
 internal object Presets {
     private const val SUFFIX = ".rrpreset.json"
-    private val directory: Path
-        get() = (System.getenv("XDG_CONFIG_HOME")?.takeIf { it.isNotBlank() }?.let(Path::of)
-            ?: Path.of(System.getProperty("user.home"), ".config")).resolve("rapidraw-compose/presets")
+    private val directory get() = composeConfigDirectory.resolve("presets")
 
     fun names(): List<String> = try {
         Files.list(directory).use { files ->

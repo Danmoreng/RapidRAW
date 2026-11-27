@@ -1,6 +1,10 @@
 package rapidraw.compose
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.HorizontalScrollbar
+import androidx.compose.foundation.LocalScrollbarStyle
+import androidx.compose.foundation.VerticalScrollbar
+import androidx.compose.foundation.rememberScrollbarAdapter
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.Image
@@ -9,8 +13,11 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
@@ -21,16 +28,18 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -39,9 +48,6 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -61,6 +67,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -68,16 +77,24 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
@@ -86,7 +103,14 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
+import androidx.compose.ui.window.PopupProperties
 import java.awt.AWTEvent
 import java.awt.Container
 import java.awt.Cursor
@@ -98,6 +122,7 @@ import java.awt.event.KeyEvent as AwtKeyEvent
 import java.awt.event.MouseEvent
 import java.util.Locale
 import kotlin.io.path.name
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.withContext
 
@@ -111,12 +136,15 @@ private val minimumPreviewWidth = 300.dp
 internal fun EditorScreen(
     state: EditorState,
     viewport: NativeViewport,
+    workspace: WorkspaceUi,
     chooseFolder: () -> Unit,
     chooseExportFolder: (ExportOptions) -> Unit,
 ) {
     IslandsTheme {
         val colors = MaterialTheme.colorScheme
         var showExport by remember { mutableStateOf(false) }
+        val keyboardFocus = remember { FocusRequester() }
+        LaunchedEffect(state.photoFocusRequest) { keyboardFocus.requestFocus() }
         Column(
             modifier = Modifier.fillMaxSize().background(colors.background).padding(6.dp)
                 .onPreviewKeyEvent {
@@ -131,7 +159,20 @@ internal fun EditorScreen(
                         else -> return@onPreviewKeyEvent false
                     }
                     true
-                },
+                }
+                .onKeyEvent {
+                    if (showExport || it.type != KeyEventType.KeyDown || it.isCtrlPressed || it.isAltPressed ||
+                        it.isMetaPressed || it.isShiftPressed) return@onKeyEvent false
+                    val direction = when (it.key) {
+                        Key.DirectionLeft -> -1
+                        Key.DirectionRight -> 1
+                        else -> return@onKeyEvent false
+                    }
+                    if (!state.canStep(direction)) return@onKeyEvent false
+                    state.step(direction)
+                    true
+                }
+                .focusRequester(keyboardFocus).focusable(),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Island(Modifier.fillMaxWidth(), padding = 4.dp) {
@@ -158,7 +199,7 @@ internal fun EditorScreen(
                     Action("Open folder…", chooseFolder, primary = true)
                 }
             }
-            EditorPanels(state, viewport, Modifier.weight(1f).fillMaxWidth())
+            EditorPanels(state, viewport, workspace, Modifier.weight(1f).fillMaxWidth())
             Filmstrip(state, Modifier.fillMaxWidth())
             state.exportProgress?.let { progress -> ExportStatus(progress, state.exportCancelling, state::cancelExport) }
             state.notice?.let { Detail(it) }
@@ -174,41 +215,47 @@ internal fun EditorScreen(
 
 @Composable
 private fun EditorPanels(
-    state: EditorState, viewport: NativeViewport, modifier: Modifier,
+    state: EditorState, viewport: NativeViewport, workspace: WorkspaceUi, modifier: Modifier,
 ) {
-    var requestedLibraryWidth by remember { mutableStateOf(190.dp) }
-    var requestedAdjustmentWidth by remember { mutableStateOf(208.dp) }
-
     BoxWithConstraints(modifier) {
         val minimumPanelsWidth = minimumLibraryWidth + minimumAdjustmentWidth
         val availablePanelsWidth = (maxWidth - minimumPreviewWidth - panelHandleWidth * 2)
             .coerceAtLeast(minimumPanelsWidth)
-        val extraLibrary = requestedLibraryWidth - minimumLibraryWidth
-        val extraAdjustments = requestedAdjustmentWidth - minimumAdjustmentWidth
+        val defaultLibrary = (maxWidth * 0.15f).coerceIn(190.dp, 260.dp)
+        val defaultAdjustments = (maxWidth * 0.19f).coerceIn(256.dp, 360.dp)
+        val requestedLibrary = workspace.layout.libraryWidth?.dp ?: defaultLibrary
+        val requestedAdjustments = workspace.layout.adjustmentWidth?.dp ?: defaultAdjustments
+        val extraLibrary = requestedLibrary.coerceAtLeast(minimumLibraryWidth) - minimumLibraryWidth
+        val extraAdjustments = requestedAdjustments.coerceAtLeast(minimumAdjustmentWidth) - minimumAdjustmentWidth
         val requestedExtra = extraLibrary + extraAdjustments
         val availableExtra = availablePanelsWidth - minimumPanelsWidth
         val scale = if (requestedExtra > availableExtra) availableExtra / requestedExtra else 1f
         val libraryWidth = minimumLibraryWidth + extraLibrary * scale
         val adjustmentWidth = minimumAdjustmentWidth + extraAdjustments * scale
         val startResize = {
-            requestedLibraryWidth = libraryWidth
-            requestedAdjustmentWidth = adjustmentWidth
+            if (scale < 1f) workspace.update { copy(libraryWidth = libraryWidth.value, adjustmentWidth = adjustmentWidth.value) }
         }
 
         Row(Modifier.fillMaxSize()) {
             LibraryPanel(state, viewport.component, Modifier.width(libraryWidth).fillMaxHeight())
             PanelHandle("Resize library", startResize) { delta ->
-                val limit = (availablePanelsWidth - requestedAdjustmentWidth).coerceAtLeast(minimumLibraryWidth)
-                requestedLibraryWidth = (requestedLibraryWidth + delta)
-                    .coerceIn(minimumLibraryWidth, limit)
+                workspace.update {
+                    val limit = (availablePanelsWidth - (this.adjustmentWidth?.dp ?: defaultAdjustments))
+                        .coerceAtLeast(minimumLibraryWidth)
+                    copy(libraryWidth = ((this.libraryWidth?.dp ?: defaultLibrary) + delta)
+                        .coerceIn(minimumLibraryWidth, limit).value)
+                }
             }
             PreviewPanel(state, viewport, Modifier.weight(1f).fillMaxHeight())
             PanelHandle("Resize adjustments", startResize) { delta ->
-                val limit = (availablePanelsWidth - requestedLibraryWidth).coerceAtLeast(minimumAdjustmentWidth)
-                requestedAdjustmentWidth = (requestedAdjustmentWidth - delta)
-                    .coerceIn(minimumAdjustmentWidth, limit)
+                workspace.update {
+                    val limit = (availablePanelsWidth - (this.libraryWidth?.dp ?: defaultLibrary))
+                        .coerceAtLeast(minimumAdjustmentWidth)
+                    copy(adjustmentWidth = ((this.adjustmentWidth?.dp ?: defaultAdjustments) - delta)
+                        .coerceIn(minimumAdjustmentWidth, limit).value)
+                }
             }
-            AdjustmentPanel(state, viewport, Modifier.width(adjustmentWidth).fillMaxHeight())
+            AdjustmentPanel(state, viewport, workspace, Modifier.width(adjustmentWidth).fillMaxHeight())
         }
     }
 }
@@ -279,7 +326,7 @@ private fun LibraryPanel(state: EditorState, photoViewport: Container, modifier:
         }
         if (state.folderPhotoCount > 0) RatingFilter(state, photoViewport)
         val listState = rememberLazyListState()
-        LaunchedEffect(state.selectedIndex) {
+        LaunchedEffect(state.selectedIndex, state.selected?.path) {
             if (state.selectedIndex >= 0 && listState.layoutInfo.visibleItemsInfo.none { it.index == state.selectedIndex }) {
                 listState.scrollToItem(state.selectedIndex)
             }
@@ -404,106 +451,122 @@ private fun ZoomMenu(state: EditorState, photoViewport: Container) {
 
 @Composable
 private fun AdjustmentPanel(
-    state: EditorState, viewport: NativeViewport, modifier: Modifier,
+    state: EditorState, viewport: NativeViewport, workspace: WorkspaceUi, modifier: Modifier,
 ) {
-    var detailOpen by remember { mutableStateOf(false) }
-    Island(modifier, padding = 8.dp, spacing = 4.dp) {
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            if (state.pixels != null) {
-                val histogram = viewport.histogram
-                HistogramPlot(histogram)
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Action("Clipping", state::toggleClipping, selected = state.clipping,
-                        description = "Show clipped shadows in blue and highlights in red")
-                    Spacer(Modifier.weight(1f))
-                    if (histogram != null) {
-                        val shadows = String.format(Locale.ROOT, "%.0f%%", histogram.clippedShadows)
-                        val highlights = String.format(Locale.ROOT, "%.0f%%", histogram.clippedHighlights)
-                        Box(Modifier.semantics { contentDescription = "Shadows clipped $shadows, highlights clipped $highlights" }) {
-                            Detail("$shadows / $highlights", numeric = true)
-                        }
-                    }
-                }
-            }
-            if (state.canAdjust) {
-                val edit = state.edit
-                val developed = state.pixels as? DevelopedRaw
-                if (developed != null) {
-                    RawProfileMenu(state, developed.hasCanonProfiles, viewport.component)
-                }
-                EditSlider("Exposure", edit.exposure, -5f..5f, String.format(Locale.ROOT, "%+.2f EV", edit.exposure),
-                    state::finishEdit) { state.changeEdit(edit.copy(exposure = it)) }
-                if (!state.pattern) {
-                    if (developed != null) {
-                        Action("White balance picker", state::toggleWhiteBalancePicker,
-                            enabled = state.canPickWhiteBalance, selected = state.pickingWhiteBalance)
-                        if (state.pickingWhiteBalance) Detail("Click a neutral area in the photo.")
-                    }
-                    EditSlider("Temperature", edit.temperature, -100f..100f, offset(edit.temperature), state::finishEdit) {
-                        state.changeEdit(edit.copy(temperature = it))
-                    }
-                    EditSlider("Tint", edit.tint, -100f..100f, offset(edit.tint), state::finishEdit) {
-                        state.changeEdit(edit.copy(tint = it))
-                    }
-                    EditSlider("Contrast", edit.contrast, -100f..100f, offset(edit.contrast), state::finishEdit) {
-                        state.changeEdit(edit.copy(contrast = it))
-                    }
-                    EditSlider("Highlights", edit.highlights, -100f..100f, offset(edit.highlights), state::finishEdit) {
-                        state.changeEdit(edit.copy(highlights = it))
-                    }
-                    EditSlider("Shadows", edit.shadows, -100f..100f, offset(edit.shadows), state::finishEdit) {
-                        state.changeEdit(edit.copy(shadows = it))
-                    }
-                    EditSlider("Blacks", edit.blacks, -100f..100f, offset(edit.blacks), state::finishEdit) {
-                        state.changeEdit(edit.copy(blacks = it))
-                    }
-                    EditSlider("Saturation", edit.saturation, -100f..100f, offset(edit.saturation), state::finishEdit) {
-                        state.changeEdit(edit.copy(saturation = it))
-                    }
-                    ColorTools(state, viewport.component)
-                    Action(if (detailOpen) "Detail ▾" else "Detail ▸", { detailOpen = !detailOpen },
-                        selected = detailOpen, description = if (detailOpen) "Hide detail controls" else "Show detail controls")
-                    if (detailOpen) {
-                        EditSlider("Sharpening", edit.sharpening, 0f..100f, edit.sharpening.roundToInt().toString(),
-                            state::finishEdit) { state.changeEdit(edit.copy(sharpening = it)) }
-                        EditSlider("Luma noise reduction", edit.lumaNoiseReduction, 0f..100f, edit.lumaNoiseReduction.roundToInt().toString(),
-                            state::finishEdit) { state.changeEdit(edit.copy(lumaNoiseReduction = it)) }
-                    }
-                    if (developed != null) LensPanel(state, developed.lens)
-                    Action("Reset edits", state::reset,
-                        enabled = !state.cropping && edit != Edit(rawProfile = edit.rawProfile))
-                } else {
-                    Action("Reset", state::reset, enabled = edit.exposure != 0f)
-                }
-            } else {
-                PanelTitle("Adjustments")
-                Detail(if (state.camera) "Camera JPEG reference" else "Select a photo to adjust the preview.")
-            }
-
-            val photo = state.selected
-            if (photo != null) {
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                PanelTitle("File")
-                FileDetail("Format", photo.format.label)
-                state.previewLabel?.let { Detail(it) }
-                state.pixels?.let { FileDetail("Source size", "${it.sourceWidth} × ${it.sourceHeight}") }
-                val rating = state.session?.current?.rating
-                if (rating != null) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                        for (number in 1..5) {
-                            Action(
-                                if (number <= rating) "★" else "☆",
-                                { state.rate(if (rating == number) 0 else number) },
-                                selected = number <= rating,
-                                description = "Rate $number stars",
-                                horizontalPadding = 4.dp,
-                            )
-                        }
+    val colors = MaterialTheme.colorScheme
+    Island(modifier, padding = 8.dp, spacing = 6.dp) {
+        if (state.folder != null || state.pattern) {
+            val histogram = viewport.histogram
+            HistogramPlot(histogram)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Action("Clipping", state::toggleClipping, enabled = state.pixels != null, selected = state.clipping,
+                    description = "Show clipped shadows in blue and highlights in red")
+                Spacer(Modifier.weight(1f))
+                if (histogram != null) {
+                    val shadows = String.format(Locale.ROOT, "%.0f%%", histogram.clippedShadows)
+                    val highlights = String.format(Locale.ROOT, "%.0f%%", histogram.clippedHighlights)
+                    Box(Modifier.semantics { contentDescription = "Shadows clipped $shadows, highlights clipped $highlights" }) {
+                        Detail("$shadows / $highlights", numeric = true)
                     }
                 }
             }
         }
+
+        val scroll = rememberScrollState()
+        Box(Modifier.fillMaxWidth().weight(1f)) {
+            Column(
+                Modifier.fillMaxSize().padding(end = 7.dp).verticalScroll(scroll),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                val edit = state.edit
+                val developed = state.pixels as? DevelopedRaw
+                if (state.canAdjust) {
+                    ToolPanel(ToolSection.Basic, workspace) { BasicAdjustments(state, viewport.component, developed) }
+                    if (!state.pattern) {
+                        ColorTools(state, workspace, viewport.component)
+                        ToolPanel(ToolSection.Detail, workspace) {
+                            EditSlider("Sharpening", edit.sharpening, 0f..100f, edit.sharpening.roundToInt().toString(),
+                                state::finishEdit) { state.changeEdit(state.edit.copy(sharpening = it)) }
+                            EditSlider("Luma noise reduction", edit.lumaNoiseReduction, 0f..100f, edit.lumaNoiseReduction.roundToInt().toString(),
+                                state::finishEdit) { state.changeEdit(state.edit.copy(lumaNoiseReduction = it)) }
+                        }
+                        if (developed != null) ToolPanel(ToolSection.Lens, workspace) { LensPanel(state, developed.lens) }
+                    }
+                } else {
+                    Detail(if (state.camera) "Camera JPEG reference" else "Select a photo to adjust the preview.")
+                }
+
+                val photo = state.selected
+                if (photo != null) {
+                    ToolPanel(ToolSection.File, workspace) {
+                        FileDetail("Format", photo.format.label)
+                        state.previewLabel?.let { Detail(it) }
+                        state.pixels?.let { FileDetail("Source size", "${it.sourceWidth} × ${it.sourceHeight}") }
+                        val rating = state.session?.current?.rating
+                        if (rating != null) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                for (number in 1..5) {
+                                    Action(
+                                        if (number <= rating) "★" else "☆",
+                                        { state.rate(if (rating == number) 0 else number) },
+                                        selected = number <= rating,
+                                        description = "Rate $number stars",
+                                        horizontalPadding = 4.dp,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            VerticalScrollbar(
+                adapter = rememberScrollbarAdapter(scroll),
+                modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight(),
+                style = LocalScrollbarStyle.current.copy(
+                    unhoverColor = colors.outline.copy(alpha = 0.35f),
+                    hoverColor = colors.outline,
+                    thickness = 5.dp,
+                ),
+            )
+        }
     }
+}
+
+@Composable
+private fun BasicAdjustments(state: EditorState, photoViewport: Container, developed: DevelopedRaw?) {
+    val edit = state.edit
+    if (developed != null) RawProfileMenu(state, developed.hasCanonProfiles, photoViewport)
+    EditSlider("Exposure", edit.exposure, -5f..5f, String.format(Locale.ROOT, "%+.2f EV", edit.exposure),
+        state::finishEdit) { state.changeEdit(state.edit.copy(exposure = it)) }
+    if (!state.pattern) {
+        if (developed != null) {
+            Action("White balance picker", state::toggleWhiteBalancePicker,
+                enabled = state.canPickWhiteBalance, selected = state.pickingWhiteBalance)
+            if (state.pickingWhiteBalance) Detail("Click a neutral area in the photo.")
+        }
+        EditSlider("Temperature", edit.temperature, -100f..100f, offset(edit.temperature), state::finishEdit) {
+            state.changeEdit(state.edit.copy(temperature = it))
+        }
+        EditSlider("Tint", edit.tint, -100f..100f, offset(edit.tint), state::finishEdit) {
+            state.changeEdit(state.edit.copy(tint = it))
+        }
+        EditSlider("Contrast", edit.contrast, -100f..100f, offset(edit.contrast), state::finishEdit) {
+            state.changeEdit(state.edit.copy(contrast = it))
+        }
+        EditSlider("Highlights", edit.highlights, -100f..100f, offset(edit.highlights), state::finishEdit) {
+            state.changeEdit(state.edit.copy(highlights = it))
+        }
+        EditSlider("Shadows", edit.shadows, -100f..100f, offset(edit.shadows), state::finishEdit) {
+            state.changeEdit(state.edit.copy(shadows = it))
+        }
+        EditSlider("Blacks", edit.blacks, -100f..100f, offset(edit.blacks), state::finishEdit) {
+            state.changeEdit(state.edit.copy(blacks = it))
+        }
+        EditSlider("Saturation", edit.saturation, -100f..100f, offset(edit.saturation), state::finishEdit) {
+            state.changeEdit(state.edit.copy(saturation = it))
+        }
+    }
+    Action("Reset edits", state::reset, enabled = !state.cropping && edit != Edit(rawProfile = edit.rawProfile))
 }
 
 @Composable
@@ -563,37 +626,33 @@ private fun ExportStatus(progress: ExportProgress, cancelling: Boolean, cancel: 
 
 @Composable
 private fun LensPanel(state: EditorState, lens: LensInfo) {
-    var expanded by remember { mutableStateOf(false) }
-    Action(if (expanded) "Lens correction ▾" else "Lens correction ▸", { expanded = !expanded }, selected = expanded)
-    if (expanded) {
-        Detail(lens.name.ifBlank { "Lens metadata unavailable" })
-        val focal = lens.focal
-        val range = lens.range
-        if (focal != null) Detail("${millimeters(focal)} mm")
-        if (range != null) Detail("Measured ${millimeters(range.start)}–${millimeters(range.endInclusive)} mm")
-        val mask = state.edit.lensCorrections
-        val active = mask and lens.available
-        if (lens.available == 0) {
-            Detail(when {
-                range == null -> "No calibrated profile"
-                focal == null -> "Focal length unavailable"
-                focal !in range -> "Outside the measured range"
-                else -> "No calibration for this exposure"
-            })
-            if (mask != 0) Action("Off", { state.setLensCorrections(0) })
-        } else {
-            Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                Action("Off", { state.setLensCorrections(0) }, selected = active == 0)
-                Action("Auto", { state.setLensCorrections(lens.available) }, selected = active == lens.available)
-            }
-            for (correction in LensCorrection.entries) {
-                if ((lens.available and correction.bit) == 0) continue
-                Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
-                    val checked = (active and correction.bit) != 0
-                    Action(if (checked) "✓" else "○", { state.setLensCorrections(active xor correction.bit) },
-                        selected = checked, description = "${correction.label}, ${if (checked) "on" else "off"}")
-                    Detail(correction.label)
-                }
+    Detail(lens.name.ifBlank { "Lens metadata unavailable" })
+    val focal = lens.focal
+    val range = lens.range
+    if (focal != null) Detail("${millimeters(focal)} mm")
+    if (range != null) Detail("Measured ${millimeters(range.start)}–${millimeters(range.endInclusive)} mm")
+    val mask = state.edit.lensCorrections
+    val active = mask and lens.available
+    if (lens.available == 0) {
+        Detail(when {
+            range == null -> "No calibrated profile"
+            focal == null -> "Focal length unavailable"
+            focal !in range -> "Outside the measured range"
+            else -> "No calibration for this exposure"
+        })
+        if (mask != 0) Action("Off", { state.setLensCorrections(0) })
+    } else {
+        Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            Action("Off", { state.setLensCorrections(0) }, selected = active == 0)
+            Action("Auto", { state.setLensCorrections(lens.available) }, selected = active == lens.available)
+        }
+        for (correction in LensCorrection.entries) {
+            if ((lens.available and correction.bit) == 0) continue
+            Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                val checked = (active and correction.bit) != 0
+                Action(if (checked) "✓" else "○", { state.setLensCorrections(active xor correction.bit) },
+                    selected = checked, description = "${correction.label}, ${if (checked) "on" else "off"}")
+                Detail(correction.label)
             }
         }
     }
@@ -617,12 +676,8 @@ private fun RawProfileMenu(state: EditorState, hasCanonProfiles: Boolean, photoV
                     expanded = false
                 }
             }
-            if (hasCanonProfiles) {
-                Box(Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) { Detail("Experimental Canon matches") }
-            }
         }
     }
-    if (current.canon) Detail("Experimental Canon match")
     if (current != stored) Detail("Saved profile requires EOS R6 Mark III")
 }
 
@@ -634,57 +689,105 @@ internal fun EditorDropdown(
     modifier: Modifier,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    if (!expanded) return
     val dismiss by rememberUpdatedState(onDismiss)
-    if (expanded) {
-        DisposableEffect(photoViewport) {
-            // On X11 either the popup or the editor window can receive Escape.
-            val keyboard = KeyboardFocusManager.getCurrentKeyboardFocusManager()
-            val escape = KeyEventDispatcher { event ->
-                if (event.id != AwtKeyEvent.KEY_PRESSED || event.keyCode != AwtKeyEvent.VK_ESCAPE) {
-                    return@KeyEventDispatcher false
-                }
+    DisposableEffect(photoViewport) {
+        // On X11 either the popup or the editor window can receive Escape.
+        val keyboard = KeyboardFocusManager.getCurrentKeyboardFocusManager()
+        val escape = KeyEventDispatcher { event ->
+            if (event.id != AwtKeyEvent.KEY_PRESSED || event.keyCode != AwtKeyEvent.VK_ESCAPE) {
+                return@KeyEventDispatcher false
+            }
+            dismiss()
+            true
+        }
+        // The photo canvas is an AWT sibling outside the Compose input tree.
+        val toolkit = Toolkit.getDefaultToolkit()
+        val photoPress = AWTEventListener { event ->
+            if (event is MouseEvent && event.id == MouseEvent.MOUSE_PRESSED &&
+                (event.component === photoViewport || photoViewport.isAncestorOf(event.component))) {
                 dismiss()
-                true
             }
-            // The photo canvas is an AWT sibling outside the Compose input tree.
-            val toolkit = Toolkit.getDefaultToolkit()
-            val photoPress = AWTEventListener { event ->
-                if (event is MouseEvent && event.id == MouseEvent.MOUSE_PRESSED &&
-                    (event.component === photoViewport || photoViewport.isAncestorOf(event.component))) {
-                    dismiss()
+        }
+        keyboard.addKeyEventDispatcher(escape)
+        toolkit.addAWTEventListener(photoPress, AWTEvent.MOUSE_EVENT_MASK)
+        onDispose {
+            keyboard.removeKeyEventDispatcher(escape)
+            toolkit.removeAWTEventListener(photoPress)
+        }
+    }
+    val gap = with(LocalDensity.current) { 3.dp.roundToPx() }
+    val position = remember(gap) {
+        object : PopupPositionProvider {
+            override fun calculatePosition(
+                anchorBounds: IntRect,
+                windowSize: IntSize,
+                layoutDirection: LayoutDirection,
+                popupContentSize: IntSize,
+            ): IntOffset {
+                val left = if (layoutDirection == LayoutDirection.Ltr) anchorBounds.left
+                    else anchorBounds.right - popupContentSize.width
+                val rightLimit = (windowSize.width - popupContentSize.width).coerceAtLeast(0)
+                val bottomLimit = (windowSize.height - popupContentSize.height).coerceAtLeast(0)
+                val below = anchorBounds.bottom + gap
+                val above = anchorBounds.top - popupContentSize.height - gap
+                val top = when {
+                    below <= bottomLimit -> below
+                    above >= 0 -> above
+                    else -> below.coerceIn(0, bottomLimit)
                 }
-            }
-            keyboard.addKeyEventDispatcher(escape)
-            toolkit.addAWTEventListener(photoPress, AWTEvent.MOUSE_EVENT_MASK)
-            onDispose {
-                keyboard.removeKeyEventDispatcher(escape)
-                toolkit.removeAWTEventListener(photoPress)
+                return IntOffset(left.coerceIn(0, rightLimit), top)
             }
         }
     }
-    DropdownMenu(
-        expanded = expanded,
+    // Keep hover updates inside a single popup surface of fixed bounds.
+    Popup(
+        popupPositionProvider = position,
         onDismissRequest = onDismiss,
-        modifier = modifier,
-        shape = RoundedCornerShape(6.dp),
-        containerColor = MaterialTheme.colorScheme.surfaceVariant,
-        tonalElevation = 0.dp,
-        content = content,
-    )
+        properties = PopupProperties(focusable = true),
+    ) {
+        val colors = MaterialTheme.colorScheme
+        val shape = RoundedCornerShape(6.dp)
+        val focus = LocalFocusManager.current
+        val requester = remember { FocusRequester() }
+        Column(
+            modifier.widthIn(min = 80.dp).width(IntrinsicSize.Max).heightIn(max = 320.dp)
+                .clip(shape).background(colors.surfaceVariant).border(1.dp, colors.outlineVariant, shape)
+                .onPreviewKeyEvent {
+                    if (it.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                    when (it.key) {
+                        Key.DirectionDown -> focus.moveFocus(FocusDirection.Next)
+                        Key.DirectionUp -> focus.moveFocus(FocusDirection.Previous)
+                        else -> false
+                    }
+                }
+                .focusRequester(requester).focusable()
+                .verticalScroll(rememberScrollState()).padding(4.dp),
+            content = content,
+        )
+        LaunchedEffect(Unit) { requester.requestFocus() }
+    }
 }
 
 @Composable
 internal fun EditorDropdownItem(label: String, selected: Boolean, enabled: Boolean = true, onClick: () -> Unit) {
-    DropdownMenuItem(
-        text = {
-            Text(label, style = MaterialTheme.typography.labelMedium,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
-        },
-        onClick = onClick,
-        enabled = enabled,
-        modifier = Modifier.height(32.dp).semantics { this.selected = selected },
-        contentPadding = PaddingValues(horizontal = 8.dp),
-    )
+    val colors = MaterialTheme.colorScheme
+    val interactions = remember { MutableInteractionSource() }
+    val hovered by interactions.collectIsHoveredAsState()
+    val focused by interactions.collectIsFocusedAsState()
+    Box(
+        Modifier.fillMaxWidth().height(30.dp).clip(RoundedCornerShape(4.dp))
+            .background(if (enabled && (hovered || focused)) colors.primary.copy(alpha = 0.12f) else Color.Transparent)
+            .hoverable(interactions, enabled = enabled)
+            .clickable(interactionSource = interactions, indication = null, enabled = enabled, onClick = onClick)
+            .semantics { this.selected = selected }
+            .padding(horizontal = 7.dp),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Text(label, color = if (enabled) colors.onSurface else colors.onSurfaceVariant.copy(alpha = 0.7f),
+            style = MaterialTheme.typography.labelMedium, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
 }
 
 internal fun offset(value: Float): String = String.format(Locale.ROOT, "%+.0f", value)
@@ -696,6 +799,7 @@ internal fun EditSlider(
     onFinished: () -> Unit, onChanged: (Float) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
+    val focus = remember { FocusRequester() }
     Column(Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(label, Modifier.weight(1f), color = colors.onSurface, style = MaterialTheme.typography.bodyMedium)
@@ -705,7 +809,14 @@ internal fun EditSlider(
             Slider(
                 value = value.coerceIn(range), valueRange = range,
                 onValueChange = onChanged, onValueChangeFinished = onFinished,
-                modifier = Modifier.fillMaxWidth().height(22.dp).semantics { contentDescription = label },
+                modifier = Modifier.fillMaxWidth().height(22.dp).focusRequester(focus)
+                    .pointerInput(focus) {
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                            focus.requestFocus()
+                        }
+                    }
+                    .semantics { contentDescription = label },
                 thumb = {
                     Box(Modifier.size(8.dp, 13.dp).clip(RoundedCornerShape(3.dp)).background(colors.primary))
                 },
@@ -735,36 +846,108 @@ private fun FileDetail(label: String, value: String) {
 @Composable
 private fun Filmstrip(state: EditorState, modifier: Modifier) {
     if (state.photos.isEmpty()) return
-    Island(modifier, padding = 4.dp) {
-        val stripState = rememberLazyListState()
-        LaunchedEffect(state.selectedIndex) {
-            if (state.selectedIndex >= 0 && stripState.layoutInfo.visibleItemsInfo.none { it.index == state.selectedIndex }) {
-                stripState.scrollToItem(state.selectedIndex)
-            }
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            LazyRow(
-                modifier = Modifier.weight(1f),
-                state = stripState,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                itemsIndexed(state.photos, key = { _, photo -> photo.path.toString() }) { index, photo ->
-                    Thumbnail(photo, index == state.selectedIndex, onSelect = { state.select(index) })
+    val stripState = rememberLazyListState()
+    val colors = MaterialTheme.colorScheme
+    val scrollbar = LocalScrollbarStyle.current.copy(
+        thickness = 7.dp,
+        shape = RoundedCornerShape(4.dp),
+        unhoverColor = colors.outline.copy(alpha = 0.55f),
+        hoverColor = colors.outline,
+    )
+    Island(
+        modifier.pointerInput(stripState) {
+            awaitPointerEventScope {
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    if (event.type != PointerEventType.Scroll) continue
+                    val change = event.changes.firstOrNull() ?: continue
+                    val delta = change.scrollDelta
+                    // Let LazyRow handle a horizontal gesture directly.
+                    if (!change.isConsumed && abs(delta.y) > abs(delta.x)) {
+                        stripState.dispatchRawDelta(delta.y * 72.dp.toPx())
+                        change.consume()
+                    }
                 }
             }
-            Action("‹", { state.step(-1) }, enabled = state.canStep(-1), description = "Previous photo, Page Up")
-            Detail("${state.selectedIndex + 1} / ${state.photos.size}", numeric = true)
-            Action("›", { state.step(1) }, enabled = state.canStep(1), description = "Next photo, Page Down")
+        },
+        padding = 4.dp, spacing = 3.dp,
+    ) {
+        LaunchedEffect(state.selectedIndex, state.selected?.path) {
+            val index = state.selectedIndex
+            if (index >= 0) {
+                val layout = stripState.layoutInfo
+                val item = layout.visibleItemsInfo.firstOrNull { it.index == index }
+                if (item == null) {
+                    stripState.scrollToItem(index)
+                } else if (item.offset < layout.viewportStartOffset) {
+                    stripState.scrollBy((item.offset - layout.viewportStartOffset).toFloat())
+                } else if (item.offset + item.size > layout.viewportEndOffset) {
+                    stripState.scrollBy((item.offset + item.size - layout.viewportEndOffset).toFloat())
+                }
+            }
+        }
+        val buttonWidth = 21.dp
+        Box(Modifier.fillMaxWidth()) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = buttonWidth + 4.dp)) {
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    state = stripState,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    itemsIndexed(state.photos, key = { _, photo -> photo.path.toString() }) { index, photo ->
+                        Thumbnail(photo, state.ratingOf(photo), index == state.selectedIndex, onSelect = { state.select(index) })
+                    }
+                }
+                Box(Modifier.fillMaxWidth().height(15.dp), contentAlignment = Alignment.Center) {
+                    Box(Modifier.fillMaxWidth().height(scrollbar.thickness).clip(scrollbar.shape).background(colors.background))
+                    HorizontalScrollbar(
+                        adapter = rememberScrollbarAdapter(stripState),
+                        modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Filmstrip scroll bar" },
+                        style = scrollbar,
+                    )
+                }
+            }
+            Row(Modifier.matchParentSize(), horizontalArrangement = Arrangement.SpaceBetween) {
+                FilmstripStep(state, -1, Modifier.width(buttonWidth).fillMaxHeight())
+                FilmstripStep(state, 1, Modifier.width(buttonWidth).fillMaxHeight())
+            }
         }
     }
 }
 
 @Composable
-private fun Thumbnail(photo: Photo, selected: Boolean, onSelect: () -> Unit) {
+private fun FilmstripStep(state: EditorState, direction: Int, modifier: Modifier) {
+    val colors = MaterialTheme.colorScheme
+    val enabled = state.canStep(direction)
+    val interactions = remember { MutableInteractionSource() }
+    val hovered by interactions.collectIsHoveredAsState()
+    val focused by interactions.collectIsFocusedAsState()
+    val label = if (direction < 0) "Previous photo, Left Arrow" else "Next photo, Right Arrow"
+    val shape = RoundedCornerShape(6.dp)
+    Box(
+        modifier.clip(shape)
+            .background(if (enabled && (hovered || focused)) colors.primary.copy(alpha = 0.12f) else colors.surfaceVariant)
+            .border(1.dp, if (focused) colors.outline else colors.outlineVariant, shape)
+            .hoverable(interactions, enabled = enabled)
+            .clickable(interactionSource = interactions, indication = null, enabled = enabled, role = Role.Button) {
+                state.step(direction)
+            }
+            .semantics { contentDescription = label },
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(Modifier.size(7.dp, 11.dp)) {
+            val color = if (enabled) colors.onSurface else colors.onSurfaceVariant.copy(alpha = 0.45f)
+            val tipX = if (direction < 0) 0f else size.width
+            val baseX = size.width - tipX
+            val tip = Offset(tipX, center.y)
+            drawLine(color, Offset(baseX, 0f), tip, 1.4.dp.toPx(), cap = StrokeCap.Round)
+            drawLine(color, tip, Offset(baseX, size.height), 1.4.dp.toPx(), cap = StrokeCap.Round)
+        }
+    }
+}
+
+@Composable
+private fun Thumbnail(photo: Photo, rating: Int, selected: Boolean, onSelect: () -> Unit) {
     val raster = photo.raster
     val bitmap by produceState<ImageBitmap?>(null, raster) {
         value = raster?.let {
@@ -779,11 +962,17 @@ private fun Thumbnail(photo: Photo, selected: Boolean, onSelect: () -> Unit) {
     }
     val colors = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(6.dp)
+    val interactions = remember { MutableInteractionSource() }
+    val hovered by interactions.collectIsHoveredAsState()
     Column(
         Modifier.width(124.dp).clip(shape)
-            .background(if (selected) colors.primary.copy(alpha = 0.12f) else colors.surfaceVariant)
+            .background(when {
+                selected -> colors.primary.copy(alpha = 0.12f)
+                hovered -> colors.primary.copy(alpha = 0.06f)
+                else -> colors.surfaceVariant
+            })
             .border(1.dp, if (selected) colors.primary else colors.outlineVariant, shape)
-            .selectable(selected, role = Role.Tab, onClick = onSelect).padding(2.dp),
+            .hoverable(interactions).selectable(selected, role = Role.Tab, onClick = onSelect).padding(2.dp),
     ) {
         Box(
             Modifier.fillMaxWidth().height(44.dp).clip(RoundedCornerShape(3.dp)).background(matte),
@@ -793,11 +982,14 @@ private fun Thumbnail(photo: Photo, selected: Boolean, onSelect: () -> Unit) {
             if (image != null) Image(image, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
             else Detail(photo.format.label)
         }
-        Text(
-            photo.name, Modifier.padding(horizontal = 2.dp),
-            color = colors.onSurface, style = MaterialTheme.typography.bodySmall, maxLines = 1,
-            overflow = TextOverflow.MiddleEllipsis,
-        )
+        Row(Modifier.fillMaxWidth().padding(horizontal = 3.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                photo.name, Modifier.weight(1f),
+                color = colors.onSurface, style = MaterialTheme.typography.bodySmall, maxLines = 1,
+                overflow = TextOverflow.MiddleEllipsis,
+            )
+            if (rating > 0) Detail("$rating★", numeric = true)
+        }
     }
 }
 

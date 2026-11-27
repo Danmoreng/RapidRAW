@@ -21,7 +21,7 @@ internal enum class PhotoFormat(val label: String) {
     Png("PNG"),
 }
 
-internal data class Photo(val path: Path, val format: PhotoFormat, val raster: Path?) {
+internal data class Photo(val path: Path, val format: PhotoFormat, val raster: Path?, val storedRating: Int = 0) {
     val name: String get() = path.name
 
     val previewLabel: String

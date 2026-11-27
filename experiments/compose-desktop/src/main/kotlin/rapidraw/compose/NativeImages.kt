@@ -29,7 +29,8 @@ interface PreviewLibrary : Library {
     fun raw_release(frame: Pointer)
     fun sidecar_load_v2(path: String, edit: FloatArray, editLength: Long, rating: IntArray): Int
     fun sidecar_save_v2(path: String, edit: FloatArray, editLength: Long, rating: Int): Int
-    fun export_photo_v2(path: String, output: String, edit: FloatArray, editLength: Long, format: Int): Int
+    fun export_photo_configured(path: String, output: String, edit: FloatArray, editLength: Long,
+        settings: IntArray, request: Pointer): Int
 }
 
 internal val nativeImages: PreviewLibrary by lazy {

@@ -38,11 +38,14 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LocalMinimumInteractiveComponentSize
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -109,17 +112,21 @@ internal fun EditorScreen(
     state: EditorState,
     viewport: NativeViewport,
     chooseFolder: () -> Unit,
-    chooseExportFolder: (ExportFormat) -> Unit,
+    chooseExportFolder: (ExportOptions) -> Unit,
 ) {
     IslandsTheme {
         val colors = MaterialTheme.colorScheme
+        var showExport by remember { mutableStateOf(false) }
         Column(
             modifier = Modifier.fillMaxSize().background(colors.background).padding(6.dp)
                 .onPreviewKeyEvent {
-                    if (!state.cropping || it.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                    when (it.key) {
-                        Key.Escape -> state.cancelCrop()
-                        Key.Enter -> state.applyCrop()
+                    if (it.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                    val key = it.key
+                    when {
+                        state.cropping && key == Key.Escape -> state.cancelCrop()
+                        state.cropping && key == Key.Enter -> state.applyCrop()
+                        !showExport && key == Key.PageUp && state.canStep(-1) -> state.step(-1)
+                        !showExport && key == Key.PageDown && state.canStep(1) -> state.step(1)
                         else -> return@onPreviewKeyEvent false
                     }
                     true
@@ -145,12 +152,20 @@ internal fun EditorScreen(
                     Action("↶", state::undo, enabled = !state.cropping && state.session?.canUndo == true, description = "Undo")
                     Action("↷", state::redo, enabled = !state.cropping && state.session?.canRedo == true, description = "Redo")
                     Action("Save", state::save, enabled = state.canSave)
+                    Action("Export…", { showExport = true }, enabled = state.canExport)
                     Action("Open folder…", chooseFolder, primary = true)
                 }
             }
-            EditorPanels(state, viewport, Modifier.weight(1f).fillMaxWidth(), chooseExportFolder)
+            EditorPanels(state, viewport, Modifier.weight(1f).fillMaxWidth())
             Filmstrip(state, Modifier.fillMaxWidth())
+            state.exportProgress?.let { progress -> ExportStatus(progress, state.exportCancelling, state::cancelExport) }
             state.notice?.let { Detail(it) }
+        }
+        if (showExport && state.canExport) {
+            ExportDialog(state.exportOptions, state.exportCount, close = { showExport = false }) { options ->
+                showExport = false
+                chooseExportFolder(options)
+            }
         }
     }
 }
@@ -158,7 +173,6 @@ internal fun EditorScreen(
 @Composable
 private fun EditorPanels(
     state: EditorState, viewport: NativeViewport, modifier: Modifier,
-    chooseExportFolder: (ExportFormat) -> Unit,
 ) {
     var requestedLibraryWidth by remember { mutableStateOf(190.dp) }
     var requestedAdjustmentWidth by remember { mutableStateOf(208.dp) }
@@ -180,7 +194,7 @@ private fun EditorPanels(
         }
 
         Row(Modifier.fillMaxSize()) {
-            LibraryPanel(state, Modifier.width(libraryWidth).fillMaxHeight())
+            LibraryPanel(state, viewport.component, Modifier.width(libraryWidth).fillMaxHeight())
             PanelHandle("Resize library", startResize) { delta ->
                 val limit = (availablePanelsWidth - requestedAdjustmentWidth).coerceAtLeast(minimumLibraryWidth)
                 requestedLibraryWidth = (requestedLibraryWidth + delta)
@@ -192,7 +206,7 @@ private fun EditorPanels(
                 requestedAdjustmentWidth = (requestedAdjustmentWidth - delta)
                     .coerceIn(minimumAdjustmentWidth, limit)
             }
-            AdjustmentPanel(state, viewport, Modifier.width(adjustmentWidth).fillMaxHeight(), chooseExportFolder)
+            AdjustmentPanel(state, viewport, Modifier.width(adjustmentWidth).fillMaxHeight())
         }
     }
 }
@@ -241,7 +255,7 @@ private fun PanelHandle(label: String, startResize: () -> Unit, resizeBy: (Dp) -
 }
 
 @Composable
-private fun LibraryPanel(state: EditorState, modifier: Modifier) {
+private fun LibraryPanel(state: EditorState, photoViewport: Container, modifier: Modifier) {
     Island(modifier, padding = 7.dp, spacing = 4.dp) {
         val folder = state.folder
         if (folder == null) {
@@ -255,8 +269,13 @@ private fun LibraryPanel(state: EditorState, modifier: Modifier) {
                 .background(colors.surfaceVariant).padding(horizontal = 7.dp, vertical = 4.dp),
         ) {
             Text(folder.name.ifBlank { folder.toString() }, color = colors.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Detail(if (state.photos.size == 1) "1 photo" else "${state.photos.size} photos")
+            Detail(when {
+                state.minimumRating != 0 -> "${state.photos.size} / ${state.folderPhotoCount} photos"
+                state.photos.size == 1 -> "1 photo"
+                else -> "${state.photos.size} photos"
+            })
         }
+        if (state.folderPhotoCount > 0) RatingFilter(state, photoViewport)
         val listState = rememberLazyListState()
         LaunchedEffect(state.selectedIndex) {
             if (state.selectedIndex >= 0 && listState.layoutInfo.visibleItemsInfo.none { it.index == state.selectedIndex }) {
@@ -288,8 +307,28 @@ private fun LibraryPanel(state: EditorState, modifier: Modifier) {
                         photo.name, modifier = Modifier.weight(1f), color = colors.onSurface,
                         style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
+                    val rating = state.ratingOf(photo)
+                    if (rating > 0) Detail("$rating★", numeric = true)
                     Text(photo.format.label, style = MaterialTheme.typography.labelMedium,
                         color = if (selected) colors.primary else colors.onSurfaceVariant)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RatingFilter(state: EditorState, photoViewport: Container) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        val minimum = state.minimumRating
+        val label = if (minimum == 0) "All ratings" else "$minimum★ and up"
+        Action("$label ▾", { expanded = true }, description = "Rating filter, $label")
+        EditorDropdown(expanded, { expanded = false }, photoViewport, Modifier.width(112.dp)) {
+            for (rating in 0..5) {
+                EditorDropdownItem(if (rating == 0) "All ratings" else "$rating★ and up", minimum == rating) {
+                    state.filterByRating(rating)
+                    expanded = false
                 }
             }
         }
@@ -364,7 +403,6 @@ private fun ZoomMenu(state: EditorState, photoViewport: Container) {
 @Composable
 private fun AdjustmentPanel(
     state: EditorState, viewport: NativeViewport, modifier: Modifier,
-    chooseExportFolder: (ExportFormat) -> Unit,
 ) {
     var detailOpen by remember { mutableStateOf(false) }
     Island(modifier, padding = 8.dp, spacing = 4.dp) {
@@ -455,14 +493,63 @@ private fun AdjustmentPanel(
                         }
                     }
                 }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                PanelTitle(if (state.marked.isEmpty()) "Export photo" else "Export ${state.marked.size} selected")
-                Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    Action("JPEG…", { chooseExportFolder(ExportFormat.Jpeg) }, enabled = state.canExport)
-                    Action("TIFF…", { chooseExportFolder(ExportFormat.Tiff) }, enabled = state.canExport)
-                }
             }
         }
+    }
+}
+
+@Composable
+private fun ExportDialog(initial: ExportOptions, count: Int, close: () -> Unit, submit: (ExportOptions) -> Unit) {
+    var format by remember { mutableStateOf(initial.format) }
+    var size by remember { mutableStateOf(initial.longestEdge.takeIf { it > 0 }?.toString().orEmpty()) }
+    var quality by remember { mutableStateOf(initial.jpegQuality) }
+    val edge = size.toIntOrNull()
+    val validSize = size.isEmpty() || (edge != null && edge > 0)
+    AlertDialog(
+        onDismissRequest = close,
+        title = { PanelTitle(if (count == 1) "Export photo" else "Export $count photos") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Action("JPEG", { format = ExportFormat.Jpeg }, selected = format == ExportFormat.Jpeg)
+                    Action("16-bit TIFF", { format = ExportFormat.Tiff }, selected = format == ExportFormat.Tiff)
+                }
+                OutlinedTextField(
+                    value = size,
+                    onValueChange = { if (it.all(Char::isDigit)) size = it },
+                    label = { Text("Longest edge (px)") },
+                    placeholder = { Text("Original size") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    isError = !validSize,
+                )
+                if (format == ExportFormat.Jpeg) {
+                    EditSlider("JPEG quality", quality.toFloat(), 1f..100f, quality.toString(), {}) {
+                        quality = it.roundToInt()
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Action("Choose folder…", { submit(ExportOptions(format, edge ?: 0, quality)) },
+                enabled = validSize, primary = true)
+        },
+        dismissButton = { Action("Cancel", close) },
+        containerColor = MaterialTheme.colorScheme.surface,
+    )
+}
+
+@Composable
+private fun ExportStatus(progress: ExportProgress, cancelling: Boolean, cancel: () -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 5.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            if (cancelling) "Cancelling export…" else "Export ${progress.completed} / ${progress.total}  ${progress.current.orEmpty()}",
+            Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
+        )
+        LinearProgressIndicator(progress = { progress.completed.toFloat() / progress.total }, modifier = Modifier.width(96.dp))
+        Action("Cancel export", cancel, enabled = !cancelling)
     }
 }
 
@@ -660,11 +747,9 @@ private fun Filmstrip(state: EditorState, modifier: Modifier) {
                     Thumbnail(photo, index == state.selectedIndex, onSelect = { state.select(index) })
                 }
             }
-            Action("‹", { state.select(state.selectedIndex - 1) }, enabled = state.selectedIndex > 0,
-                description = "Previous photo")
+            Action("‹", { state.step(-1) }, enabled = state.canStep(-1), description = "Previous photo, Page Up")
             Detail("${state.selectedIndex + 1} / ${state.photos.size}", numeric = true)
-            Action("›", { state.select(state.selectedIndex + 1) }, enabled = state.selectedIndex < state.photos.lastIndex,
-                description = "Next photo")
+            Action("›", { state.step(1) }, enabled = state.canStep(1), description = "Next photo, Page Down")
         }
     }
 }

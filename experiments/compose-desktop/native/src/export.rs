@@ -1,10 +1,12 @@
 use std::ffi::{c_char, c_int};
 use std::path::Path;
-use std::sync::mpsc;
+use std::sync::{Arc, atomic::Ordering, mpsc};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, ensure};
-use image::{DynamicImage, ExtendedColorType, ImageDecoder, ImageEncoder, ImageReader};
+use image::{
+    DynamicImage, ExtendedColorType, ImageDecoder, ImageEncoder, ImageReader, Rgb32FImage,
+};
 use moxcms::{ColorProfile, Layout, TransformOptions};
 use rayon::prelude::*;
 use tiff::{
@@ -12,7 +14,7 @@ use tiff::{
     tags::Tag,
 };
 
-use crate::raw::{develop_file, ffi_result, ffi_string};
+use crate::raw::{DecodeRequest, develop_file, ffi_result, ffi_string};
 use crate::recipe::Edit;
 use crate::render::color_space::{OutputColorSpace, srgb_decode, srgb_encode};
 use crate::renderer::{Renderer, SourceColor, Viewing, vulkan_instance};
@@ -24,12 +26,12 @@ struct ExportSource {
     raw: Option<SourceColor>,
 }
 
-fn load_source(path: &Path) -> Result<ExportSource> {
+fn load_source(path: &Path, cancel: Option<(DecodeRequest, usize)>) -> Result<ExportSource> {
     if path
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("cr3"))
     {
-        let (decoded, color, _) = develop_file(path, None)?;
+        let (decoded, color, _) = develop_file(path, cancel)?;
         let (width, height) = decoded.dimensions();
         let rgba = decoded
             .as_raw()
@@ -91,9 +93,47 @@ fn load_source(path: &Path) -> Result<ExportSource> {
     })
 }
 
-fn export(source: &Path, destination: &Path, edit: Edit, tiff: bool) -> Result<()> {
+struct Options {
+    tiff: bool,
+    longest_edge: u32,
+    jpeg_quality: u8,
+}
+
+impl Options {
+    fn output_size(&self, width: u32, height: u32) -> (u32, u32) {
+        let max = width.max(height);
+        if self.longest_edge == 0 || self.longest_edge >= max {
+            return (width, height);
+        }
+        let scale = |value: u32| {
+            let numerator = u64::from(value) * u64::from(self.longest_edge);
+            ((numerator + u64::from(max / 2)) / u64::from(max)).max(1) as u32
+        };
+        (scale(width), scale(height))
+    }
+}
+
+fn export(
+    source: &Path,
+    destination: &Path,
+    edit: Edit,
+    options: Options,
+    cancel: Option<(DecodeRequest, usize)>,
+) -> Result<()> {
+    let check_cancel = || -> Result<()> {
+        ensure!(
+            !cancel.as_ref().is_some_and(|(request, generation)| {
+                request.load(Ordering::Acquire) != *generation
+            }),
+            "Export cancelled."
+        );
+        Ok(())
+    };
+    check_cancel()?;
     ensure!(!destination.exists(), "The output file already exists.");
-    let source = load_source(source).context("Could not load the export source.")?;
+    let source =
+        load_source(source, cancel.clone()).context("Could not load the export source.")?;
+    check_cancel()?;
     let [left, top, right, bottom] = edit.crop;
     let cropped_width = (source.width as f32 * (right - left)).round().max(1.0) as u32;
     let cropped_height = (source.height as f32 * (bottom - top)).round().max(1.0) as u32;
@@ -148,6 +188,7 @@ fn export(source: &Path, destination: &Path, edit: Edit, tiff: bool) -> Result<(
         Viewing::default(),
         source_mode,
     );
+    check_cancel()?;
 
     let extent = wgpu::Extent3d {
         width,
@@ -203,42 +244,87 @@ fn export(source: &Path, destination: &Path, edit: Edit, tiff: bool) -> Result<(
     receive
         .recv_timeout(Duration::from_secs(5))
         .context("The export buffer did not become readable.")??;
+    check_cancel()?;
     let mapped = readback.slice(..).get_mapped_range();
+    let (output_width, output_height) = options.output_size(width, height);
+    let resized = if (output_width, output_height) != (width, height) {
+        let linear = encode_pixels(&mapped, padded, width, |v| v);
+        let full = Rgb32FImage::from_raw(width, height, linear).context("Invalid export image.")?;
+        Some(image::imageops::resize(
+            &full,
+            output_width,
+            output_height,
+            image::imageops::FilterType::Lanczos3,
+        ))
+    } else {
+        None
+    };
+    check_cancel()?;
     let icc = OutputColorSpace::Srgb.icc_profile();
     let parent = destination
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     let mut file = tempfile::NamedTempFile::new_in(parent)?;
-    if tiff {
-        let pixels = encode_pixels(&mapped, padded, width, |linear| {
+    if options.tiff {
+        let pixels = encode_output(resized.as_ref(), &mapped, padded, width, |linear| {
             (srgb_encode(linear) * 65535.0).round() as u16
         });
         let mut encoder = TiffEncoder::new(file.as_file_mut())?;
-        let mut output = encoder.new_image::<RGB16>(width, height)?;
+        let mut output = encoder.new_image::<RGB16>(output_width, output_height)?;
         output.encoder().write_tag(Tag::IccProfile, icc)?;
         output.write_data(&pixels)?;
     } else {
-        let pixels = encode_pixels(&mapped, padded, width, |linear| {
+        let pixels = encode_output(resized.as_ref(), &mapped, padded, width, |linear| {
             (srgb_encode(linear) * 255.0).round() as u8
         });
-        let mut encoder =
-            image::codecs::jpeg::JpegEncoder::new_with_quality(file.as_file_mut(), 94);
+        let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(
+            file.as_file_mut(),
+            options.jpeg_quality,
+        );
         encoder.set_icc_profile(icc.to_vec())?;
-        encoder.encode(&pixels, width, height, ExtendedColorType::Rgb8)?;
+        encoder.encode(
+            &pixels,
+            output_width,
+            output_height,
+            ExtendedColorType::Rgb8,
+        )?;
     }
     drop(mapped);
     readback.unmap();
     file.as_file().sync_all()?;
+    check_cancel()?;
     file.persist_noclobber(destination)
         .context("Could not save export without overwriting an existing file.")?;
     if std::env::var_os("RAPIDRAW_COMPOSE_TRACE").is_some() {
         eprintln!(
-            "Exported {width}x{height} tagged sRGB {}",
-            if tiff { "TIFF RGB16" } else { "JPEG RGB8" }
+            "Exported {output_width}x{output_height} tagged sRGB {}",
+            if options.tiff {
+                "TIFF RGB16"
+            } else {
+                "JPEG RGB8"
+            }
         );
     }
     Ok(())
+}
+
+fn encode_output<T: Send>(
+    resized: Option<&Rgb32FImage>,
+    mapped: &[u8],
+    padded: u32,
+    width: u32,
+    encode: impl Fn(f32) -> T + Sync,
+) -> Vec<T> {
+    if let Some(photo) = resized {
+        photo
+            .as_raw()
+            .par_iter()
+            .map(|v| encode(v.clamp(0.0, 1.0)))
+            .collect()
+    } else {
+        encode_pixels(mapped, padded, width, encode)
+    }
 }
 
 fn encode_pixels<T: Send>(
@@ -280,7 +366,47 @@ unsafe extern "C" fn export_photo_v2(
             source,
             destination,
             Edit::from_values(unsafe { *edit })?,
-            format == 1,
+            Options {
+                tiff: format == 1,
+                longest_edge: 0,
+                jpeg_quality: 94,
+            },
+            None,
+        )?;
+        Ok(0)
+    })
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn export_photo_configured(
+    source: *const c_char,
+    destination: *const c_char,
+    edit: *const [f32; Edit::LENGTH],
+    edit_length: usize,
+    settings: *const [c_int; 3],
+    request: *const DecodeRequest,
+) -> c_int {
+    ffi_result(1, || {
+        ensure!(
+            !edit.is_null() && edit_length == Edit::LENGTH && !settings.is_null(),
+            "Invalid export parameters."
+        );
+        let [format, longest_edge, jpeg_quality] = unsafe { *settings };
+        ensure!(
+            (0..=1).contains(&format) && longest_edge >= 0 && (1..=100).contains(&jpeg_quality),
+            "Invalid export options."
+        );
+        let cancel = (!request.is_null()).then(|| (unsafe { Arc::clone(&*request) }, 0));
+        export(
+            Path::new(unsafe { ffi_string(source)? }),
+            Path::new(unsafe { ffi_string(destination)? }),
+            Edit::from_values(unsafe { *edit })?,
+            Options {
+                tiff: format == 1,
+                longest_edge: longest_edge as u32,
+                jpeg_quality: jpeg_quality as u8,
+            },
+            cancel,
         )?;
         Ok(0)
     })

@@ -74,8 +74,8 @@ private fun openEditor(initialFolder: Path?, pattern: Boolean) {
     }
 
     val chooseFolder = { pickFolder("Open photo folder")?.let(state::openFolder); Unit }
-    val exportFolder: (ExportFormat) -> Unit = { format ->
-        pickFolder("Choose export folder")?.let { state.export(it, format) }
+    val exportFolder: (ExportOptions) -> Unit = { options ->
+        EventQueue.invokeLater { pickFolder("Choose export folder")?.let { state.export(it, options) } }
     }
     val compose = ComposePanel().apply {
         background = windowBackground
@@ -107,6 +107,8 @@ private fun openEditor(initialFolder: Path?, pattern: Boolean) {
     bind("ctrl Y", action = state::redo)
     bind("ESCAPE", { state.cropping }, state::cancelCrop)
     bind("ENTER", { state.cropping }, state::applyCrop)
+    bind("PAGE_UP", { state.canStep(-1) }) { state.step(-1) }
+    bind("PAGE_DOWN", { state.canStep(1) }) { state.step(1) }
 
     window.defaultCloseOperation = WindowConstants.DO_NOTHING_ON_CLOSE
     window.minimumSize = Dimension(950, 610)
@@ -144,6 +146,10 @@ internal class EditorState(
 
     var folder by mutableStateOf<Path?>(null)
         private set
+    private var folderPhotos by mutableStateOf(emptyList<Photo>())
+    val folderPhotoCount get() = folderPhotos.size
+    var minimumRating by mutableStateOf(0)
+        private set
     var photos by mutableStateOf(emptyList<Photo>())
         private set
     var selectedIndex by mutableStateOf(-1)
@@ -176,7 +182,12 @@ internal class EditorState(
         private set
     var marked by mutableStateOf(emptySet<Path>())
         private set
-    var exporting by mutableStateOf(false)
+    private var exportRequest: ExportRequest? = null
+    var exportProgress by mutableStateOf<ExportProgress?>(null)
+        private set
+    var exportCancelling by mutableStateOf(false)
+        private set
+    var exportOptions by mutableStateOf(ExportOptions())
         private set
     var saving by mutableStateOf(false)
         private set
@@ -186,7 +197,8 @@ internal class EditorState(
     val canZoom: Boolean get() = gpuError == null && pixels != null && !cropping
     val edit: Edit get() = session?.current?.edit ?: Edit(exposure = patternExposure)
     val canSave: Boolean get() = selected != null && session?.let { it.current != it.saved } == true && !saving && !cropping
-    val canExport: Boolean get() = !exporting && !cropping && (marked.isNotEmpty() || selected != null)
+    val exportCount: Int get() = if (marked.isNotEmpty()) marked.size else if (selected != null) 1 else 0
+    val canExport: Boolean get() = exportProgress == null && !cropping && exportCount > 0
     val hasUnsavedEdits: Boolean get() = sessions.values.any { it.current != it.saved }
     val previewLabel: String? get() = when {
         camera -> "Camera JPEG reference"
@@ -222,10 +234,12 @@ internal class EditorState(
     }
 
     fun openFolder(path: Path) {
+        val directory = path.toAbsolutePath().normalize()
         val generation = ++folderGeneration
         folderJob?.cancel()
         invalidateImage()
-        folder = path.toAbsolutePath().normalize()
+        folder = directory
+        folderPhotos = emptyList()
         photos = emptyList()
         marked = emptySet()
         selectedIndex = -1
@@ -234,17 +248,51 @@ internal class EditorState(
         clearImage()
 
         folderJob = io.launch {
-            val result = runCatching { scanPhotos(path) }
+            val result = runCatching {
+                scanPhotos(directory).map { photo ->
+                    ensureActive()
+                    photo.copy(storedRating = runCatching { loadRecipe(photo.path).rating }.getOrDefault(0))
+                }
+            }
             ensureActive()
             EventQueue.invokeLater {
                 if (closed || generation != folderGeneration) return@invokeLater
                 result.onSuccess { entries ->
-                    photos = entries
+                    folderPhotos = entries
                     if (entries.isEmpty()) message = "No CR3, JPEG or PNG files in this folder."
-                    else select(0)
+                    else updateFilteredPhotos()
                 }.onFailure { message = "Could not read the selected folder." }
             }
         }
+    }
+
+    fun ratingOf(photo: Photo): Int = sessions[photo.path]?.current?.rating ?: photo.storedRating
+
+    fun filterByRating(rating: Int) {
+        if (minimumRating == rating) return
+        minimumRating = rating
+        if (folderPhotos.isNotEmpty()) updateFilteredPhotos()
+    }
+
+    private fun updateFilteredPhotos() {
+        val selectedPath = selected?.path
+        val priorIndex = selectedIndex
+        photos = folderPhotos.filter { ratingOf(it) >= minimumRating }
+        selectedIndex = photos.indexOfFirst { it.path == selectedPath }
+        if (selectedIndex >= 0) return
+        if (photos.isNotEmpty()) {
+            select(priorIndex.coerceIn(0, photos.lastIndex))
+        } else {
+            invalidateImage()
+            message = "No photos match the rating filter."
+            clearImage()
+        }
+    }
+
+    fun canStep(delta: Int): Boolean = !cropping && selectedIndex >= 0 && selectedIndex + delta in photos.indices
+
+    fun step(delta: Int) {
+        if (canStep(delta)) select(selectedIndex + delta)
     }
 
     fun select(index: Int) {
@@ -340,18 +388,23 @@ internal class EditorState(
 
     fun undo() {
         if (cropping) return
+        val rating = session?.current?.rating
         session?.undo()
+        if (rating != session?.current?.rating && minimumRating > 0) updateFilteredPhotos()
         refreshViewport()
     }
 
     fun redo() {
         if (cropping) return
+        val rating = session?.current?.rating
         session?.redo()
+        if (rating != session?.current?.rating && minimumRating > 0) updateFilteredPhotos()
         refreshViewport()
     }
 
     fun rate(stars: Int) {
         session?.let { it.replace(it.current.copy(rating = stars)) }
+        if (minimumRating > 0) updateFilteredPhotos()
     }
 
     fun mark(photo: Photo) {
@@ -379,34 +432,55 @@ internal class EditorState(
         }
     }
 
-    fun export(destination: Path, format: ExportFormat) {
+    fun export(destination: Path, options: ExportOptions) {
         if (!canExport) return
-        val paths = if (marked.isEmpty()) listOfNotNull(selected?.path) else photos.map { it.path }.filter { it in marked }
+        val paths = if (marked.isEmpty()) listOfNotNull(selected?.path) else folderPhotos.map { it.path }.filter { it in marked }
         val snapshots = paths.map { it to sessions[it]?.current?.edit }
-        exporting = true
-        notice = "Exporting…"
+        val request = ExportRequest()
+        exportRequest = request
+        exportOptions = options
+        exportProgress = ExportProgress(0, snapshots.size)
+        exportCancelling = false
+        notice = null
+        var completed = 0
+        var failure: Throwable? = null
         io.launch {
-            val result = runCatching {
-                for ((index, item) in snapshots.withIndex()) {
+            failure = runCatching {
+                for ((source, cached) in snapshots) {
                     ensureActive()
-                    val (source, cached) = item
+                    if (request.cancelled) break
+                    val progress = ExportProgress(completed, snapshots.size, source.fileName.toString())
+                    EventQueue.invokeLater { if (!closed && exportRequest === request) exportProgress = progress }
                     val effective = cached ?: loadRecipe(source).edit
                     val stem = source.nameWithoutExtension
+                    val format = options.format
                     var target = destination.resolve("$stem.${format.extension}")
                     var suffix = 1
                     while (Files.exists(target)) target = destination.resolve("${stem}_${suffix++}.${format.extension}")
-                    checkNative(nativeImages.export_photo_v2(source.toString(), target.toString(), effective.native(), Edit.NATIVE_LENGTH.toLong(), format.code),
-                        "Could not export photo ${index + 1}.")
-                    EventQueue.invokeLater { if (!closed) notice = "Exported ${index + 1} / ${snapshots.size}." }
+                    request.write(source, target, effective, options)
+                    completed++
+                }
+            }.exceptionOrNull()
+        }.invokeOnCompletion { cause ->
+            EventQueue.invokeLater {
+                request.close()
+                if (closed) return@invokeLater
+                exportRequest = null
+                exportProgress = null
+                exportCancelling = false
+                notice = when {
+                    completed == snapshots.size -> "Exported $completed ${options.format.name.uppercase()} file(s)."
+                    request.cancelled -> "Export cancelled after $completed / ${snapshots.size} photos."
+                    else -> (failure ?: cause)?.message ?: "Export failed after $completed / ${snapshots.size} photos."
                 }
             }
-            EventQueue.invokeLater {
-                if (closed) return@invokeLater
-                exporting = false
-                notice = result.fold({ "Exported ${snapshots.size} ${format.name.uppercase()} file(s)." },
-                    { it.message ?: "Export failed." })
-            }
         }
+    }
+
+    fun cancelExport() {
+        val request = exportRequest ?: return
+        exportCancelling = true
+        request.cancel()
     }
 
     fun toggleGuides() {
@@ -536,6 +610,7 @@ internal class EditorState(
 
     fun close() {
         closed = true
+        exportRequest?.cancel()
         invalidateImage()
         io.cancel()
         pixels?.dispose()

@@ -22,7 +22,9 @@ Scroll over the photo to zoom at the pointer. Drag a zoomed photo to pan. The zo
 
 Open **Crop** to see the full photo with a thirds grid over the crop frame. Drag a corner or edge to resize it, or drag inside the frame to move it. Reopen **Crop** to extend an existing crop. Both **90°** buttons and **Straighten** edit the same draft. **Apply** or **Enter** adds the geometry to the edit history. **Cancel** or **Esc** discards the draft.
 
-Use **Save** or **Ctrl+S** to save a photo's edits and rating to its sibling `.rrcompose.json` file. The editor can read a subset of legacy RapidRAW sidecar fields. Use the checkboxes in the library to mark a batch, then choose **JPEG…** or **TIFF…** and select an output folder. Export uses the current edits, including unsaved edits, and chooses a new name when the destination already exists.
+Use **Page Up** and **Page Down** to move through the library, or select a photo in the filmstrip. The rating filter applies to both lists. Use **Save** or **Ctrl+S** to save a photo's edits and rating to its sibling `.rrcompose.json` file. The editor can read a subset of legacy RapidRAW sidecar fields.
+
+Choose **Export…** for the current photo or use the library checkboxes to mark a batch. Export supports tagged sRGB JPEG and 16-bit TIFF, an optional pixel limit for the longest edge, and JPEG quality. Marked photos remain in the batch when a rating filter hides them. Export uses the current edits, including unsaved edits, and chooses a new name when the destination already exists. The progress bar shows the current photo. Cancelling leaves finished files in the destination.
 
 For diagnostics, `gradle run --args=--test-pattern` opens the synthetic GPU target. Set `RAPIDRAW_COMPOSE_TRACE=1` to log texture uploads and presented frames.
 

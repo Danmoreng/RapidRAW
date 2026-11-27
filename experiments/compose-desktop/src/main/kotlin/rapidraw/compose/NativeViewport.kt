@@ -52,6 +52,9 @@ internal data class ViewportState(
     val clipping: Boolean = false,
     val transform: PreviewTransform = PreviewTransform(),
     val cropping: Boolean = false,
+    val cropRatio: Float? = null,
+    val drawingHorizon: Boolean = false,
+    val horizon: HorizonLine? = null,
     val pickingWhiteBalance: Boolean = false,
     val comparison: Comparison = Comparison.Off,
     val camera: PreviewPixels? = null,
@@ -66,6 +69,7 @@ internal class NativeViewport(
     private val onClosed: () -> Unit,
     private val onViewChange: (PreviewTransform) -> Unit,
     private val onCrop: (Crop) -> Unit,
+    private val onHorizon: (HorizonLine?, Boolean) -> Unit,
     private val onFocusPhoto: () -> Unit,
     private val onSplitChange: (Float) -> Unit,
     private val onWhiteBalance: (Float, Float, Edit) -> Unit,
@@ -107,6 +111,7 @@ internal class NativeViewport(
     }
     private var state = ViewportState()
     private var cropDrag: CropDrag? = null
+    private var horizonStart: Point? = null
     private var lastPan: Point? = null
     private var panRightPane = false
     private var draggingSplit = false
@@ -140,6 +145,10 @@ internal class NativeViewport(
                 if (state.pickingWhiteBalance) {
                     val uv = displayedPoint(event) ?: return
                     if (uv.x in 0f..1f && uv.y in 0f..1f) onWhiteBalance(uv.x, uv.y, state.edit)
+                } else if (state.drawingHorizon) {
+                    val point = imagePoint(event) ?: return
+                    if (point.x !in 0f..1f || point.y !in 0f..1f) return
+                    horizonStart = point
                 } else if (state.cropping) {
                     val point = imagePoint(event) ?: return
                     val crop = state.edit.crop.oriented(state.edit.quarterTurns)
@@ -157,6 +166,10 @@ internal class NativeViewport(
             }
 
             override fun mouseDragged(event: MouseEvent) {
+                horizonStart?.let { start ->
+                    horizonLine(start, event)?.let { onHorizon(it, false) }
+                    return
+                }
                 if (draggingSplit) {
                     val viewport = viewportSize()
                     val frame = placement(state, viewport) ?: return
@@ -175,6 +188,8 @@ internal class NativeViewport(
                         val mx = dx.coerceIn(-crop.left, 1f - crop.right)
                         val my = dy.coerceIn(-crop.top, 1f - crop.bottom)
                         Crop(crop.left + mx, crop.top + my, crop.right + mx, crop.bottom + my)
+                    } else if (state.cropRatio != null) {
+                        crop.resizeLocked(checkNotNull(state.cropRatio), x, y, dx, dy)
                     } else {
                         val width = min(0.02f, crop.width)
                         val height = min(0.02f, crop.height)
@@ -202,6 +217,10 @@ internal class NativeViewport(
             }
 
             override fun mouseReleased(event: MouseEvent) {
+                horizonStart?.let { start ->
+                    horizonStart = null
+                    onHorizon(horizonLine(start, event), true)
+                }
                 cropDrag = null
                 lastPan = null
                 draggingSplit = false
@@ -209,7 +228,7 @@ internal class NativeViewport(
             }
 
             override fun mouseMoved(event: MouseEvent) {
-                if (!state.cropping) {
+                if (!state.cropping || state.drawingHorizon) {
                     syncCursor(nearSplit = overSplit(event))
                     return
                 }
@@ -343,6 +362,15 @@ internal class NativeViewport(
         )
     }
 
+    private fun horizonLine(start: Point, event: MouseEvent): HorizonLine? {
+        val end = imagePoint(event) ?: return null
+        val (width, height) = cropFit(event) ?: return null
+        val x = end.x.coerceIn(0f, 1f)
+        val y = end.y.coerceIn(0f, 1f)
+        val length = kotlin.math.hypot((x - start.x) * width, (y - start.y) * height)
+        return if (length >= 8f) HorizonLine(start.x, start.y, x, y) else null
+    }
+
     private fun displayedPoint(event: MouseEvent): Point? {
         val available = viewportSize()
         val geometry = placement(state, available) ?: return null
@@ -392,6 +420,7 @@ internal class NativeViewport(
 
     private fun syncCursor(handle: CropHandle? = cropDrag?.handle, nearSplit: Boolean = false) {
         canvas.cursor = Cursor.getPredefinedCursor(when {
+            state.drawingHorizon -> Cursor.CROSSHAIR_CURSOR
             state.cropping -> handle?.cursor ?: Cursor.DEFAULT_CURSOR
             state.pickingWhiteBalance -> Cursor.CROSSHAIR_CURSOR
             draggingSplit || nearSplit -> Cursor.E_RESIZE_CURSOR
@@ -402,7 +431,11 @@ internal class NativeViewport(
 
     fun update(viewport: ViewportState) {
         if (viewport.image !== state.image || viewport.comparison != state.comparison) histogram = null
-        if (viewport.image !== state.image || !viewport.cropping || viewport.edit.quarterTurns != state.edit.quarterTurns) cropDrag = null
+        if (viewport.image !== state.image || !viewport.cropping || viewport.edit.quarterTurns != state.edit.quarterTurns ||
+            viewport.cropRatio != state.cropRatio || viewport.drawingHorizon) cropDrag = null
+        if (!viewport.drawingHorizon || viewport.edit.quarterTurns != state.edit.quarterTurns || viewport.image !== state.image) {
+            horizonStart = null
+        }
         if (viewport.transform.zoom == 0f || viewport.image !== state.image) lastPan = null
         if (!viewport.comparison.split || viewport.image !== state.image) draggingSplit = false
         state = viewport
@@ -584,12 +617,14 @@ internal class NativeViewport(
                     val transform = geometry?.bounded(view.transform, available) ?: view.transform
                     val bounds = if (view.comparison.split && geometry != null) splitBounds(view, geometry, available) else null
                     val split = bounds?.let { it.start + view.splitPosition * (it.endInclusive - it.start) } ?: -1f
+                    val horizon = view.horizon
                     val position = floatArrayOf(
                         geometry?.textureScale ?: 0f, transform.panX, transform.panY,
                         area?.left ?: 0f, area?.top ?: 0f, area?.right ?: 0f, area?.bottom ?: 0f,
                         split.roundToInt().toFloat(),
+                        horizon?.x1 ?: 0f, horizon?.y1 ?: 0f, horizon?.x2 ?: 0f, horizon?.y2 ?: 0f,
                     )
-                    checkNative(nativeCall { nativeImages.preview_draw_v3(
+                    checkNative(nativeCall { nativeImages.preview_draw_v4(
                         preview, frame.width, frame.height, frame.surfaceWidth, frame.surfaceHeight, view.displayedEdit.native(), Edit.NATIVE_LENGTH.toLong(), position,
                         image?.mode ?: if (view.pattern) 1 else 0,
                         (if (view.guides) 1 else 0) + (if (view.clipping) 2 else 0),

@@ -32,6 +32,7 @@ const PROFILE_VERSION: u32 = 2;
 const LENS_VERSION: u32 = 3;
 const COLOR_VERSION: u32 = 4;
 const FLAG_VERSION: u32 = 5;
+const CROP_ASPECT_VERSION: u32 = 6;
 
 fn sibling(source: &Path, suffix: &str) -> PathBuf {
     let mut path = source.as_os_str().to_owned();
@@ -51,7 +52,8 @@ fn from_compose(bytes: &[u8]) -> Result<Sidecar> {
     let mut sidecar: Sidecar =
         serde_json::from_slice(bytes).context("Compose sidecar is damaged.")?;
     ensure!(
-        (BASE_VERSION..=FLAG_VERSION).contains(&sidecar.version)
+        (BASE_VERSION..=CROP_ASPECT_VERSION).contains(&sidecar.version)
+            && (sidecar.version >= CROP_ASPECT_VERSION || sidecar.edit.crop_aspect == 0.0)
             && (sidecar.version >= FLAG_VERSION || sidecar.flag.is_none())
             && (sidecar.version >= PROFILE_VERSION || sidecar.edit.raw_profile.is_none())
             && (sidecar.version >= LENS_VERSION || sidecar.edit.lens_corrections == 0)
@@ -107,7 +109,9 @@ fn save(source: &Path, edit: Edit, rating: u8, flag: Option<Flag>) -> Result<()>
         from_compose(&bytes)?;
     }
     let sidecar = Sidecar {
-        version: if flag.is_some() {
+        version: if edit.crop_aspect != 0.0 {
+            CROP_ASPECT_VERSION
+        } else if flag.is_some() {
             FLAG_VERSION
         } else if !curves_default(&edit.curves) || !mixer_default(&edit.color_mixer) {
             COLOR_VERSION

@@ -23,6 +23,8 @@ pub(crate) struct Edit {
     pub shadows: f32,
     pub angle: f32,
     pub crop: [f32; 4],
+    #[serde(skip_serializing_if = "is_zero")]
+    pub crop_aspect: f32,
     pub agx: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub raw_profile: Option<CanonProfile>,
@@ -37,6 +39,10 @@ pub(crate) struct Edit {
     pub curves: [Curve; 4],
     #[serde(skip_serializing_if = "mixer_default")]
     pub color_mixer: [[f32; 3]; COLOR_RANGES],
+}
+
+fn is_zero(value: &f32) -> bool {
+    *value == 0.0
 }
 
 fn lens_corrections_off(mask: &u8) -> bool {
@@ -54,6 +60,7 @@ impl Default for Edit {
             shadows: 0.0,
             angle: 0.0,
             crop: [0.0, 0.0, 1.0, 1.0],
+            crop_aspect: 0.0,
             agx: false,
             raw_profile: None,
             blacks: 0.0,
@@ -72,7 +79,8 @@ impl Edit {
     const BASE_LENGTH: usize = 18;
     const CURVE_LENGTH: usize = 1 + 2 * CURVE_POINTS;
     const MIXER_OFFSET: usize = Self::BASE_LENGTH + 4 * Self::CURVE_LENGTH;
-    pub const LENGTH: usize = Self::MIXER_OFFSET + COLOR_RANGES * 3;
+    const CROP_ASPECT_INDEX: usize = Self::MIXER_OFFSET + COLOR_RANGES * 3;
+    pub const LENGTH: usize = Self::CROP_ASPECT_INDEX + 1;
 
     pub fn profile_code(self) -> f32 {
         match self.raw_profile {
@@ -114,7 +122,8 @@ impl Edit {
                 target.copy_from_slice(point);
             }
         }
-        values[Self::MIXER_OFFSET..].copy_from_slice(self.color_mixer.as_flattened());
+        values[Self::MIXER_OFFSET..Self::CROP_ASPECT_INDEX].copy_from_slice(self.color_mixer.as_flattened());
+        values[Self::CROP_ASPECT_INDEX] = self.crop_aspect;
         values
     }
 
@@ -180,11 +189,16 @@ impl Edit {
             let points = slot[1..1 + count as usize * 2].as_chunks::<2>().0;
             *curve = Curve::new(points)?;
         }
+        let crop_aspect = values[Self::CROP_ASPECT_INDEX];
+        ensure!(
+            matches!(crop_aspect, -1.0 | 0.0) || (0.05..=20.0).contains(&crop_aspect),
+            "Invalid crop aspect ratio."
+        );
         let mut color_mixer = [[0.0; 3]; COLOR_RANGES];
         for (value, source) in color_mixer
             .as_flattened_mut()
             .iter_mut()
-            .zip(&values[Self::MIXER_OFFSET..])
+            .zip(&values[Self::MIXER_OFFSET..Self::CROP_ASPECT_INDEX])
         {
             *value = source.clamp(-100.0, 100.0);
         }
@@ -197,6 +211,7 @@ impl Edit {
             shadows: shadows.clamp(-100.0, 100.0),
             angle: angle.clamp(-30.0, 30.0),
             crop: [left, top, right, bottom],
+            crop_aspect,
             agx: profile_code == 1.0,
             raw_profile,
             blacks: blacks.clamp(-100.0, 100.0),

@@ -10,6 +10,7 @@ struct Parameters {
     finish: vec4f, // blacks, saturation, clipping warning, mixer active
     detail: vec4f, // sharpening, luma noise reduction, clockwise quarter-turns, curves active
     compare: vec4f, // split position (negative when hidden), pane x offset in physical viewport pixels
+    horizon: vec4f, // start and end in normalized oriented image coordinates
     lens_scales: vec4f, // correction flags, distortion scale, TCA scale, vignette scale
     lens_distortion: vec4f,
     lens_red: vec4f, // red TCA coefficients, automatic border crop
@@ -309,6 +310,15 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4f {
     }
     if settings.draft_crop.z > settings.draft_crop.x && settings.draft_crop.w > settings.draft_crop.y {
         color = crop_overlay(uv, extent, color);
+        let line = (settings.horizon.zw - settings.horizon.xy) * extent;
+        let len_sq = dot(line, line);
+        if len_sq > 1.0 {
+            let local = (uv - settings.horizon.xy) * extent;
+            let along = clamp(dot(local, line) / len_sq, 0.0, 1.0);
+            let distance = length(local - along * line);
+            if distance < 2.6 { color = vec3f(0.02); }
+            if distance < 1.2 { color = vec3f(0.95); }
+        }
     } else if settings.flags.y > 0.0 {
         color = mix(color, vec3f(0.9), thirds(uv, extent));
     }

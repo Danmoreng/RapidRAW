@@ -16,7 +16,7 @@ interface PreviewLibrary : Library {
     fun preview_clear_secondary(preview: Pointer)
     fun preview_draw_pair(preview: Pointer, extent: IntArray, primary: FloatArray, secondary: FloatArray,
         editLength: Long, transforms: FloatArray): Int
-    fun preview_draw_v3(preview: Pointer, width: Int, height: Int, surfaceWidth: Int, surfaceHeight: Int,
+    fun preview_draw_v4(preview: Pointer, width: Int, height: Int, surfaceWidth: Int, surfaceHeight: Int,
         edit: FloatArray, editLength: Long, view: FloatArray, mode: Int, flags: Int, compare: Int): Int
     fun preview_start_histogram_v3(preview: Pointer, edit: FloatArray, editLength: Long, mode: Int, compare: Int): Int
     fun preview_poll_histogram(preview: Pointer, counts: IntArray): Int

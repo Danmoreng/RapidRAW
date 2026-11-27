@@ -18,8 +18,8 @@ internal data class Crop(val left: Float = 0f, val top: Float = 0f, val right: F
     fun oriented(turns: Int): Crop = unrotated((-turns).mod(4))
 }
 
-internal data class CropDraft(val crop: Crop, val angle: Float, val turns: Int) {
-    fun applyTo(edit: Edit): Edit = edit.copy(crop = crop, angle = angle, quarterTurns = turns)
+internal data class CropDraft(val crop: Crop, val angle: Float, val turns: Int, val aspect: CropAspect) {
+    fun applyTo(edit: Edit): Edit = edit.copy(crop = crop, angle = angle, quarterTurns = turns, cropAspect = aspect)
 }
 
 internal enum class RawProfile(val code: Float, val label: String, val canon: Boolean = false) {
@@ -64,6 +64,7 @@ internal data class Edit(
     val lensCorrections: Int = 0,
     val curves: List<List<CurvePoint>> = List(CurveChannel.entries.size) { emptyList() },
     val mixer: List<MixerAdjustment> = List(MixerColor.entries.size) { MixerAdjustment() },
+    val cropAspect: CropAspect = CropAspect.Free,
 ) {
     val turnsSideways: Boolean get() = quarterTurns % 2 == 1
 
@@ -97,6 +98,7 @@ internal data class Edit(
             values[start + 1] = color.saturation
             values[start + 2] = color.luminance
         }
+        values[CROP_ASPECT_INDEX] = cropAspect.code
         return values
     }
 
@@ -104,7 +106,8 @@ internal data class Edit(
         private const val BASE_LENGTH = 18
         private const val CURVE_LENGTH = 1 + CurveChannel.MAX_POINTS * 2
         private const val MIXER_OFFSET = BASE_LENGTH + 4 * CURVE_LENGTH
-        const val NATIVE_LENGTH = MIXER_OFFSET + 8 * 3
+        private const val CROP_ASPECT_INDEX = MIXER_OFFSET + 8 * 3
+        const val NATIVE_LENGTH = CROP_ASPECT_INDEX + 1
 
         fun fromNative(v: FloatArray): Edit = Edit(
             v[0], v[1], v[2], v[3], v[4], v[5], v[6], Crop(v[7], v[8], v[9], v[10]),
@@ -121,6 +124,7 @@ internal data class Edit(
                 val start = MIXER_OFFSET + color.ordinal * 3
                 MixerAdjustment(v[start], v[start + 1], v[start + 2])
             },
+            cropAspect = CropAspect(v[CROP_ASPECT_INDEX]),
         )
     }
 }

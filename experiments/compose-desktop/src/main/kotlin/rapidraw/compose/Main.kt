@@ -28,6 +28,9 @@ import javax.swing.KeyStroke
 import javax.swing.WindowConstants
 import kotlin.concurrent.thread
 import kotlin.io.path.nameWithoutExtension
+import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.round
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -67,6 +70,7 @@ private fun openEditor(initialFolder: Path?, layout: WorkspaceLayout, pattern: B
         onFailure = { state.gpuError = it },
         onClosed = { window.dispose() },
         onCrop = { state.updateCrop(it) },
+        onHorizon = { line, finish -> state.updateHorizon(line, finish) },
         onFocusPhoto = { state.focusPhoto() },
         onSplitChange = { state.moveComparison(it) },
         onViewChange = { state.changeView(it) },
@@ -245,6 +249,9 @@ internal class EditorState(
     val cameraLoading: Boolean get() = comparison.camera && cameraPixels == null
     var cropDraft by mutableStateOf<CropDraft?>(null)
         private set
+    var drawingHorizon by mutableStateOf(false)
+        private set
+    private var horizonLine: HorizonLine? = null
     var pickingWhiteBalance by mutableStateOf(false)
         private set
     val cropping: Boolean get() = cropDraft != null
@@ -309,6 +316,8 @@ internal class EditorState(
         comparison = Comparison.Off
         splitPosition = 0.5f
         cropDraft = null
+        drawingHorizon = false
+        horizonLine = null
         pickingWhiteBalance = false
         viewTransform = PreviewTransform()
         session?.finish()
@@ -493,7 +502,7 @@ internal class EditorState(
     fun endCulling(photo: Photo? = null) {
         val (left, right) = cullPhotos ?: return
         val existingSession = photo?.let { sessions[it.path] }
-        val developed = if (existingSession != null) when (photo?.path) {
+        val developed = if (existingSession != null) when (photo.path) {
             left.path -> cullImages?.first
             right.path -> cullImages?.second
             else -> null
@@ -918,13 +927,63 @@ internal class EditorState(
         pickingWhiteBalance = false
         comparison = Comparison.Off
         val edit = edit
-        cropDraft = CropDraft(edit.crop, edit.angle, edit.quarterTurns)
+        cropDraft = CropDraft(edit.crop, edit.angle, edit.quarterTurns, edit.cropAspect)
         refreshViewport()
     }
 
     fun rotate(turns: Int) {
         val crop = cropDraft ?: return
         cropDraft = crop.copy(turns = (crop.turns + turns).mod(4))
+        refreshViewport()
+    }
+
+    private fun imageAspect(turns: Int = 0): Float? {
+        val image = pixels ?: return null
+        val ratio = image.sourceWidth.toFloat() / image.sourceHeight
+        return if (turns % 2 == 0) ratio else 1f / ratio
+    }
+
+    fun changeCropAspect(aspect: CropAspect) {
+        val draft = cropDraft ?: return
+        val ratio = aspect.normalized(imageAspect(draft.turns) ?: return)
+        if (ratio != null && ratio !in 0.012f..(1f / 0.012f)) {
+            notice = "That aspect would make the crop too narrow for this photo."
+            return
+        }
+        val bounded = if (ratio != null) {
+            draft.crop.oriented(draft.turns).withAspect(ratio).unrotated(draft.turns)
+        } else draft.crop
+        cropDraft = draft.copy(crop = bounded, aspect = aspect.oriented(draft.turns))
+        refreshViewport()
+    }
+
+    fun toggleHorizon() {
+        if (!cropping) return
+        drawingHorizon = !drawingHorizon
+        horizonLine = null
+        refreshViewport()
+    }
+
+    fun updateHorizon(line: HorizonLine?, finish: Boolean) {
+        val draft = cropDraft ?: return
+        if (!drawingHorizon) return
+        if (finish && line != null) {
+            val ratio = imageAspect(draft.turns) ?: return
+            val dx = (line.x2 - line.x1) * ratio
+            val dy = line.y2 - line.y1
+            val direction = Math.toDegrees(atan2(dy, dx).toDouble()).toFloat()
+            // The same line points either way, and a vertical edge can also level the frame.
+            val offAxis = direction - round(direction / 90f) * 90f
+            if (abs(offAxis) > 0.01f) {
+                val angle = (draft.angle - offAxis).coerceIn(-maximumStraightenAngle, maximumStraightenAngle)
+                val crop = draft.crop.insideStraightenedPhoto(angle, imageAspect() ?: return)
+                cropDraft = draft.copy(crop = crop, angle = angle)
+            }
+            drawingHorizon = false
+            horizonLine = null
+        } else {
+            horizonLine = line
+        }
         refreshViewport()
     }
 
@@ -944,6 +1003,8 @@ internal class EditorState(
     fun cancelCrop() {
         if (!cropping) return
         cropDraft = null
+        drawingHorizon = false
+        horizonLine = null
         refreshViewport()
     }
 
@@ -956,6 +1017,8 @@ internal class EditorState(
             viewTransform = PreviewTransform()
         }
         cropDraft = null
+        drawingHorizon = false
+        horizonLine = null
         refreshViewport()
     }
 
@@ -983,6 +1046,12 @@ internal class EditorState(
             clipping = clipping,
             transform = if (draft == null) viewTransform else PreviewTransform(),
             cropping = draft != null,
+            cropRatio = draft?.let {
+                val ratio = imageAspect(it.turns) ?: return@let null
+                it.aspect.oriented(it.turns).normalized(ratio)
+            },
+            drawingHorizon = drawingHorizon,
+            horizon = horizonLine,
             pickingWhiteBalance = pickingWhiteBalance,
             comparison = shownComparison,
             camera = cameraPixels,

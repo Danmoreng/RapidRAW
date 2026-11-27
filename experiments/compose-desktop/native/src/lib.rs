@@ -586,7 +586,7 @@ unsafe extern "C" fn preview_draw_pair(
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn preview_draw_v3(
+unsafe extern "C" fn preview_draw_v4(
     preview: *mut Preview,
     width: c_int,
     height: c_int,
@@ -594,7 +594,7 @@ unsafe extern "C" fn preview_draw_v3(
     surface_height: c_int,
     settings: *const [f32; Edit::LENGTH],
     edit_length: usize,
-    view: *const [f32; 8],
+    view: *const [f32; 12],
     mode: c_int,
     view_flags: c_int,
     compare: c_int,
@@ -618,11 +618,12 @@ unsafe extern "C" fn preview_draw_v3(
             values.iter().all(|value| value.is_finite()),
             "Viewport values must be finite."
         );
-        let [zoom, x, y, left, top, right, bottom, split] = values;
+        let [zoom, x, y, left, top, right, bottom, split, x1, y1, x2, y2] = values;
         let viewing = Viewing {
             zoom,
             pan: [x, y],
             draft: [left, top, right, bottom],
+            horizon: [x1, y1, x2, y2],
             guides: view_flags & 1 != 0,
             clipping: view_flags & 2 != 0,
             split: (split > 0.0 && split < width as f32).then_some(split as u32),

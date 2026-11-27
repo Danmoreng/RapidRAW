@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -492,16 +493,18 @@ private fun PreviewPanel(state: EditorState, viewport: NativeViewport, modifier:
             }
         }
         if (crop != null) {
-            Row(
+            FlowRow(
                 Modifier.fillMaxWidth().padding(horizontal = 3.dp),
-                verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
+                CropAspectMenu(crop.aspect.oriented(crop.turns), viewport.component, state::changeCropAspect)
                 Action("↶ 90°", { state.rotate(-1) }, description = "Rotate 90° counterclockwise")
                 Action("↷ 90°", { state.rotate(1) }, description = "Rotate 90° clockwise")
-                Spacer(Modifier.weight(1f))
+                Action("Horizon", state::toggleHorizon, selected = state.drawingHorizon,
+                    description = if (state.drawingHorizon) "Draw along the horizon or a vertical edge" else "Straighten with a line")
                 Box(Modifier.width(136.dp)) {
-                    EditSlider("Straighten", crop.angle, -20f..20f,
+                    EditSlider("Straighten", crop.angle, -maximumStraightenAngle..maximumStraightenAngle,
                         String.format(Locale.ROOT, "%+.1f°", crop.angle), {}, state::straighten)
                 }
             }
@@ -512,6 +515,52 @@ private fun PreviewPanel(state: EditorState, viewport: NativeViewport, modifier:
                 .onGloballyPositioned { viewport.place(it.boundsInRoot()) },
         )
     }
+}
+
+@Composable
+private fun CropAspectMenu(aspect: CropAspect, photoViewport: Container, select: (CropAspect) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    var custom by remember { mutableStateOf(false) }
+    Box {
+        Action("${aspect.label} ▾", { expanded = true }, description = "Crop aspect, ${aspect.label}")
+        EditorDropdown(expanded, { expanded = false }, photoViewport, Modifier.width(110.dp)) {
+            for ((name, ratio) in CropAspect.presets) {
+                EditorDropdownItem(name, selected = name == aspect.label) {
+                    select(ratio)
+                    expanded = false
+                }
+            }
+            EditorDropdownItem("Custom…", selected = CropAspect.presets.none { it.first == aspect.label }) {
+                expanded = false
+                custom = true
+            }
+        }
+    }
+    if (custom) CustomCropAspectDialog(aspect, { custom = false }) { ratio ->
+        select(ratio)
+        custom = false
+    }
+}
+
+@Composable
+private fun CustomCropAspectDialog(initial: CropAspect, close: () -> Unit, select: (CropAspect) -> Unit) {
+    val parts = initial.label.split(':')
+    var width by remember { mutableStateOf(parts.first().takeIf { initial.code > 0f }.orEmpty()) }
+    var height by remember { mutableStateOf(parts.getOrElse(1) { "1" }) }
+    val ratio = CropAspect.custom(width, height)
+    AlertDialog(
+        onDismissRequest = close,
+        title = { PanelTitle("Custom crop aspect") },
+        text = {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(width, { width = it }, Modifier.weight(1f), label = { Text("Width") }, singleLine = true)
+                OutlinedTextField(height, { height = it }, Modifier.weight(1f), label = { Text("Height") }, singleLine = true)
+            }
+        },
+        confirmButton = { Action("Set ratio", { ratio?.let(select) }, enabled = ratio != null, primary = true) },
+        dismissButton = { Action("Cancel", close) },
+        containerColor = MaterialTheme.colorScheme.surface,
+    )
 }
 
 @Composable

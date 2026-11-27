@@ -25,6 +25,7 @@ pub(crate) struct Viewing {
     pub monitor: bool,
     pub clipping: bool,
     pub draft: [f32; 4],
+    pub horizon: [f32; 4],
     pub geometry: Option<[u32; 2]>,
     pub split: Option<u32>,
     pub origin_x: u32,
@@ -101,7 +102,7 @@ pub(crate) struct Picture {
     lens: Option<LensWarp>,
 }
 
-const BASE_WORDS: usize = 40;
+const BASE_WORDS: usize = 44;
 const MIXER_START: usize = BASE_WORDS + LensWarp::LENGTH;
 const CURVE_START: usize = MIXER_START + COLOR_RANGES * 4;
 const PARAMETER_WORDS: usize = CURVE_START + CURVE_SAMPLES * 4;
@@ -305,6 +306,10 @@ impl Renderer {
             viewing.origin_x as f32,
             0.0,
             0.0,
+            viewing.horizon[0],
+            viewing.horizon[1],
+            viewing.horizon[2],
+            viewing.horizon[3],
         ];
         let mut values = [0.0; PARAMETER_WORDS];
         values[..BASE_WORDS].copy_from_slice(&base);

@@ -230,7 +230,7 @@ impl Catalog {
         let mut conn = self.connection()?;
         let tx = conn.transaction()?;
         require_binding(&tx, &location, &self.installation)?;
-        let asset = asset_at(&tx, &location)?;
+        let asset = asset_at(&tx, &location, &self.installation)?;
         let stored = variant(&tx, asset, copy)?;
         stored.require_supported()?;
         Ok(Some(RecipeSnapshot {
@@ -254,7 +254,7 @@ impl Catalog {
         let mut conn = self.connection()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         require_binding(&tx, &location, &self.installation)?;
-        let stored = variant(&tx, asset_at(&tx, &location)?, copy)?;
+        let stored = variant(&tx, asset_at(&tx, &location, &self.installation)?, copy)?;
         stored.require_version(expected)?;
         stored.require_supported()?;
         let next: i64 = tx.query_row(
@@ -292,7 +292,7 @@ impl Catalog {
         let mut conn = self.connection()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         require_binding(&tx, &location, &self.installation)?;
-        let asset = asset_at(&tx, &location)?;
+        let asset = asset_at(&tx, &location, &self.installation)?;
         let original = variant(&tx, asset, source_copy)?;
         original.require_version(expected)?;
         original.require_supported()?;
@@ -342,7 +342,7 @@ impl Catalog {
         let mut conn = self.connection()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         require_binding(&tx, &location, &self.installation)?;
-        let stored = variant(&tx, asset_at(&tx, &location)?, copy)?;
+        let stored = variant(&tx, asset_at(&tx, &location, &self.installation)?, copy)?;
         stored.require_version(expected)?;
         tx.execute(
             "UPDATE variant SET deleted_at = unixepoch(), revision = revision + 1 WHERE id = ?1",
@@ -395,14 +395,19 @@ pub(super) fn require_binding(
     Ok(())
 }
 
-fn asset_at(conn: &Connection, location: &LocatedPath) -> Result<i64> {
-    let (id, available, size, modified): (i64, bool, i64, Option<i64>) = conn.query_row(
-        "SELECT id, available, bytes, modified_ns FROM asset WHERE root_id = ?1 AND relative_path = ?2",
-        params![location.root, location.relative],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-    )
-    .optional()?
-    .context("This photo has not been added to the catalogue.")?;
+fn asset_at(conn: &Connection, location: &LocatedPath, installation: &str) -> Result<i64> {
+    let (id, available, size, modified): (i64, bool, i64, Option<i64>) = conn
+        .query_row(
+            "SELECT a.id, COALESCE(o.available, a.available), a.bytes,
+                CASE WHEN o.asset_id IS NULL THEN a.modified_ns ELSE o.modified_ns END
+         FROM asset a LEFT JOIN asset_observation o
+           ON o.asset_id = a.id AND o.installation = ?3 AND o.platform = ?4
+         WHERE a.root_id = ?1 AND a.relative_path = ?2",
+            params![location.root, location.relative, installation, PLATFORM],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .optional()?
+        .context("This photo has not been added to the catalogue.")?;
     ensure!(
         available && stamp(&location.canonical, &location.relative).ok() == Some((size, modified)),
         "This photo file is unavailable or has changed. Refresh its catalogue folder."

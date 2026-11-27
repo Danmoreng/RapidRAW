@@ -86,6 +86,10 @@ pub(super) fn stamp(root: &Path, relative: &str) -> Result<(i64, Option<i64>)> {
 
 pub(super) fn identify(root: &Path, relative: &str) -> Result<FileIdentity> {
     let path = checked_file(root, relative)?;
+    identify_file(&path)
+}
+
+pub(super) fn identify_file(path: &Path) -> Result<FileIdentity> {
     let mut file = File::open(path)?;
     let before = file.metadata()?;
     let mut hasher = blake3::Hasher::new();
@@ -93,7 +97,7 @@ pub(super) fn identify(root: &Path, relative: &str) -> Result<FileIdentity> {
     let after = file.metadata()?;
     ensure!(
         before.len() == after.len() && before.modified()? == after.modified()?,
-        "The photo {relative:?} changed during scanning."
+        "The photo {path:?} changed during scanning."
     );
     let modified_ns = after
         .modified()?

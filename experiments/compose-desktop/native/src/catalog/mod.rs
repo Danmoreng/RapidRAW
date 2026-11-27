@@ -19,13 +19,15 @@ mod imported_photo;
 mod inventory;
 mod migration;
 mod recipes;
+mod roots;
 
 const APPLICATION_ID: i64 = 0x5252_4157;
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 const MINIMUM_WAL_SQLITE: i32 = 3_051_003;
 const PLATFORM: &str = if cfg!(windows) { "windows" } else { "linux" };
 const SCHEMA: &str = include_str!("schema.sql");
 const V2: &str = include_str!("schema_v2.sql");
+const V3: &str = include_str!("schema_v3.sql");
 
 pub(crate) struct Catalog {
     connection: Mutex<Connection>,
@@ -104,6 +106,12 @@ enum Request {
     },
     ReconcileFolder {
         path: String,
+    },
+    RelinkRoot {
+        root: String,
+        path: String,
+        #[serde(default)]
+        allow_missing: bool,
     },
 }
 
@@ -237,6 +245,11 @@ impl Catalog {
             Request::ReconcileFolder { path } => {
                 serde_json::to_value(self.reconcile_folder(Path::new(&path))?)?
             }
+            Request::RelinkRoot {
+                root,
+                path,
+                allow_missing,
+            } => serde_json::to_value(self.relink_root(&root, Path::new(&path), allow_missing)?)?,
         })
     }
 }
@@ -279,6 +292,9 @@ fn prepare_schema(connection: &mut Connection) -> Result<()> {
             let (id, filename) = row?;
             update.execute(params![id, filename.to_lowercase()])?;
         }
+    }
+    if current < 3 {
+        transaction.execute_batch(V3)?;
     }
     transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     transaction.commit()?;

@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::sidecar::from_compose;
 
 use super::{
-    Catalog,
+    Catalog, PLATFORM,
     imported_photo::{self, ImportedPhoto},
     inventory::{self, resolve_relative},
     migration::store_photo,
@@ -106,9 +106,11 @@ impl Catalog {
         let tx = conn.transaction()?;
         require_binding(&tx, &location, &self.installation)?;
         let mut statement = tx.prepare(
-            "SELECT a.id, a.filename, a.kind, a.available, v.copy_number, v.id, v.revision,
+            "SELECT a.id, a.filename, a.kind, COALESCE(o.available, a.available), v.copy_number, v.id, v.revision,
                     v.saved_recipe, v.recipe_json, v.render_error
              FROM asset a JOIN variant v ON v.asset_id = a.id
+             LEFT JOIN asset_observation o
+               ON o.asset_id = a.id AND o.installation = ?9 AND o.platform = ?10
              WHERE a.root_id = ?1 AND a.parent_path = ?2 AND v.deleted_at IS NULL AND v.rating >= ?3
                AND (?4 IS NULL OR v.flag = ?4) AND (?5 IS NULL OR v.color_label = ?5)
                AND (?6 = '' OR instr(a.filename_folded, ?6) > 0 OR EXISTS (
@@ -127,6 +129,8 @@ impl Catalog {
                 filter.query.trim().to_lowercase(),
                 limit + 1,
                 offset,
+                self.installation,
+                PLATFORM,
             ],
             |row| {
                 Ok((
@@ -187,19 +191,31 @@ impl Catalog {
         let known = {
             let conn = self.connection()?;
             let mut statement = conn.prepare(
-                "SELECT id, relative_path, bytes, modified_ns, fingerprint
-                 FROM asset WHERE root_id = ?1 AND parent_path = ?2",
+                "SELECT a.id, a.relative_path, a.bytes,
+                        CASE WHEN o.asset_id IS NULL THEN a.modified_ns ELSE o.modified_ns END,
+                        a.fingerprint
+                 FROM asset a LEFT JOIN asset_observation o
+                   ON o.asset_id = a.id AND o.installation = ?3 AND o.platform = ?4
+                 WHERE a.root_id = ?1 AND a.parent_path = ?2",
             )?;
             statement
-                .query_map(params![location.root, location.relative], |row| {
-                    Ok(KnownAsset {
-                        id: row.get(0)?,
-                        path: row.get(1)?,
-                        len: row.get(2)?,
-                        modified_ns: row.get(3)?,
-                        fingerprint: row.get(4)?,
-                    })
-                })?
+                .query_map(
+                    params![
+                        location.root,
+                        location.relative,
+                        self.installation,
+                        PLATFORM
+                    ],
+                    |row| {
+                        Ok(KnownAsset {
+                            id: row.get(0)?,
+                            path: row.get(1)?,
+                            len: row.get(2)?,
+                            modified_ns: row.get(3)?,
+                            fingerprint: row.get(4)?,
+                        })
+                    },
+                )?
                 .collect::<rusqlite::Result<Vec<_>>>()?
         };
         let mut report = FolderReconciliation {
@@ -272,19 +288,28 @@ impl Catalog {
         let mut conn = self.connection()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         require_binding(&tx, &location, &self.installation)?;
-        for asset in &known {
-            let stamp = stamps.get(&asset.id);
-            tx.execute(
-                "UPDATE asset SET available = ?2, modified_ns = ?3
-                 WHERE id = ?1 AND relative_path = ?4 AND modified_ns IS ?5",
-                params![
+        {
+            let mut observe = tx.prepare(
+                "INSERT INTO asset_observation(asset_id, installation, platform, available, modified_ns)
+                 SELECT a.id, ?2, ?3, ?4, ?5 FROM asset a LEFT JOIN asset_observation o
+                   ON o.asset_id = a.id AND o.installation = ?2 AND o.platform = ?3
+                 WHERE a.id = ?1 AND a.relative_path = ?6
+                   AND (CASE WHEN o.asset_id IS NULL THEN a.modified_ns ELSE o.modified_ns END) IS ?7
+                 ON CONFLICT(asset_id, installation, platform)
+                 DO UPDATE SET available = excluded.available, modified_ns = excluded.modified_ns",
+            )?;
+            for asset in &known {
+                let stamp = stamps.get(&asset.id);
+                observe.execute(params![
                     asset.id,
+                    self.installation,
+                    PLATFORM,
                     stamp.is_some(),
                     stamp.copied().unwrap_or(asset.modified_ns),
                     asset.path,
                     asset.modified_ns,
-                ],
-            )?;
+                ])?;
+            }
         }
         for photo in new {
             let exists: Option<i64> = tx
@@ -307,14 +332,28 @@ impl Catalog {
                     let moved = tx.execute(
                         "UPDATE asset SET relative_path = ?2, parent_path = ?3, filename = ?4,
                          filename_folded = ?5, modified_ns = ?6, available = 1
-                         WHERE id = ?1 AND available = 0 AND relative_path = ?7 AND modified_ns IS ?8",
+                         WHERE id = ?1 AND relative_path = ?7
+                           AND EXISTS(SELECT 1 FROM asset_observation o
+                             WHERE o.asset_id = ?1 AND o.installation = ?8 AND o.platform = ?9
+                               AND o.available = 0 AND o.modified_ns IS ?10)",
                         params![
-                            prior.id, photo.relative_path, photo.parent, photo.filename,
-                            photo.filename.to_lowercase(), photo.identity.modified_ns,
-                            prior.path, prior.modified_ns,
+                            prior.id,
+                            photo.relative_path,
+                            photo.parent,
+                            photo.filename,
+                            photo.filename.to_lowercase(),
+                            photo.identity.modified_ns,
+                            prior.path,
+                            self.installation,
+                            PLATFORM,
+                            prior.modified_ns,
                         ],
                     )?;
                     if moved == 1 {
+                        tx.execute(
+                            "DELETE FROM asset_observation WHERE asset_id = ?1",
+                            [prior.id],
+                        )?;
                         report.renamed += 1;
                         continue;
                     }
@@ -324,8 +363,10 @@ impl Catalog {
             report.added += 1;
         }
         report.unavailable = tx.query_row(
-            "SELECT count(*) FROM asset WHERE root_id = ?1 AND parent_path = ?2 AND available = 0",
-            params![location.root, location.relative],
+            "SELECT count(*) FROM asset a LEFT JOIN asset_observation o
+               ON o.asset_id = a.id AND o.installation = ?3 AND o.platform = ?4
+             WHERE a.root_id = ?1 AND a.parent_path = ?2 AND COALESCE(o.available, a.available) = 0",
+            params![location.root, location.relative, self.installation, PLATFORM],
             |row| row.get(0),
         )?;
         tx.commit()?;

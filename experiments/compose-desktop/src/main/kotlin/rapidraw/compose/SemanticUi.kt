@@ -71,7 +71,7 @@ internal fun SemanticControls(state: EditorState, chooseModel: () -> Unit) {
     val folder = state.folder?.takeIf { search.currentFolderOnly && state.catalogRoot != null }
     val scope = SemanticFilters(folder, state.minimumRating, state.flagFilter, state.colorFilter)
     val finishedCount = if (search.indexing) null else status?.indexed
-    LaunchedEffect(search.query, search.similar, scope, search.modelDirectory, search.runtimeReady, finishedCount) {
+    LaunchedEffect(search.query, search.similar, scope, search.modelDirectory, search.runtimeReady, search.requestedProvider, finishedCount) {
         search.request(scope)
     }
     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -88,19 +88,41 @@ internal fun SemanticControls(state: EditorState, chooseModel: () -> Unit) {
             }
             Action("Choose model folder…", chooseModel, enabled = !search.indexing && !search.preparing && !search.searching)
             if (search.downloadProgress != null) {
-                Action("Pause download", search::pauseDownload)
+                Action(if (search.downloadPaused) "Pausing…" else "Pause download", search::pauseDownload,
+                    enabled = !search.downloadPaused)
             } else if (search.modelDirectory == null) {
-                Action("Download model · 1.8 GB", search::download, enabled = !search.preparing)
+                Action(if (search.downloadPaused) "Resume download" else "Download model · 1.8 GB",
+                    search::download, enabled = !search.preparing)
             } else {
                 Action("Forget model folder", search::forget, enabled = !search.indexing && !search.preparing && !search.searching)
             }
+        }
+        if (search.runtimeReady) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                for (provider in InferenceProvider.choices) {
+                    Action(provider.label, { search.chooseProvider(provider) }, selected = search.requestedProvider == provider,
+                        enabled = !search.searching && !search.indexing && !search.preparing,
+                        description = "${provider.label} inference")
+                }
+                search.actualProvider?.let { actual ->
+                    Box(Modifier.height(25.dp), contentAlignment = Alignment.CenterStart) {
+                        Detail(listOfNotNull("Inference ${actual.active.label}", actual.device).joinToString(" · "))
+                    }
+                }
+            }
+            search.actualProvider?.fallback?.let { Detail("CPU fallback · $it") }
         }
         search.similar?.let { Detail("Similar to ${it.name}") }
         if (search.searching && search.photoResults.isNotEmpty()) Detail("Searching…")
         when {
             search.downloadProgress != null -> {
                 val progress = checkNotNull(search.downloadProgress)
-                Detail("Downloading and verifying EmbeddingGemma 2 · ${progress.downloaded / 1_000_000} MB / ${progress.total / 1_000_000} MB")
+                val label = if (progress.total > 0) {
+                    "Downloading and verifying EmbeddingGemma 2 · ${progress.downloaded / 1_000_000} MB / ${progress.total / 1_000_000} MB"
+                } else {
+                    "Preparing EmbeddingGemma 2 download…"
+                }
+                Detail(label)
             }
             search.preparing -> Detail("Verifying EmbeddingGemma 2…")
             search.setupError != null -> Detail(checkNotNull(search.setupError), error = true)

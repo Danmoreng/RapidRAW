@@ -22,6 +22,21 @@ internal data class EmbeddingStatus(val indexed: Int, val pending: Int, val fail
 
 internal data class EmbeddingStep(val advanced: Boolean, val busy: Boolean, val status: EmbeddingStatus)
 
+internal enum class InferenceProvider(val wireName: String, val label: String) {
+    Auto("auto", "Auto"), Cpu("cpu", "CPU"), WebGpu("web_gpu", "WebGPU"), DirectMl("direct_ml", "DirectML");
+
+    companion object {
+        val choices = listOf(Auto, Cpu, if (Platform.isWindows()) DirectMl else WebGpu)
+        fun fromWire(value: String?) = entries.firstOrNull { it.wireName == value }
+    }
+}
+
+internal data class ProviderStatus(
+    val requested: InferenceProvider, val active: InferenceProvider, val device: String?, val fallback: String?,
+)
+
+internal data class SemanticConfiguration(val directory: Path?, val runtimeReady: Boolean, val provider: InferenceProvider)
+
 internal data class SemanticFilters(val folder: Path?, val rating: Int, val flags: FlagFilter, val label: PhotoColorLabel?) {
     fun wire() = buildJsonObject {
         folder?.let { put("folder", it.toString()) }
@@ -38,6 +53,7 @@ internal data class SemanticFilters(val folder: Path?, val rating: Int, val flag
 
 internal class SemanticSearch(private val catalogue: Catalog) : AutoCloseable {
     private val preferences = composeConfigDirectory.resolve("embedding-model.properties")
+    private val providerPreferences = composeConfigDirectory.resolve("embedding-provider.properties")
     private var model: Pointer? = null
     private var activeDirectory: Path? = null
 
@@ -49,6 +65,42 @@ internal class SemanticSearch(private val catalogue: Catalog) : AutoCloseable {
             val bundled = System.getProperty("compose.application.resources.dir")?.let { Path.of(it, "native", name) }
             return (configured ?: bundled)?.takeIf(Files::isRegularFile)
         }
+
+    private fun webGpuLibrary(): Path? {
+        if (!Platform.isLinux()) return null
+        val path = environmentPath("RAPIDRAW_ONNX_WEBGPU")
+        if (path != null) return path
+        return System.getProperty("compose.application.resources.dir")?.let { resources ->
+            Path.of(resources, "native", "libonnxruntime_providers_webgpu.so").takeIf(Files::isRegularFile)
+        }
+    }
+
+    private fun configuredProvider(): InferenceProvider {
+        if (!Files.isRegularFile(providerPreferences)) return InferenceProvider.Auto
+        val values = Properties().apply { Files.newInputStream(providerPreferences).use(::load) }
+        return InferenceProvider.fromWire(values.getProperty("provider")) ?: InferenceProvider.Auto
+    }
+
+    fun configuration() = SemanticConfiguration(configuredDirectory(), runtime != null, configuredProvider())
+
+    @Synchronized
+    fun selectProvider(provider: InferenceProvider) {
+        writeProperties(providerPreferences, Properties().apply {
+            setProperty("provider", provider.wireName)
+        }, "RapidRAW inference provider")
+        close()
+    }
+
+    @Synchronized
+    fun providerStatus(): ProviderStatus? {
+        val pointer = model ?: return null
+        val json = nativeReply { nativeImages.semantic_model_status(pointer, it) }.jsonObject
+        return ProviderStatus(
+            checkNotNull(InferenceProvider.fromWire(json.optionalText("requested"))),
+            checkNotNull(InferenceProvider.fromWire(json.optionalText("active"))),
+            json.optionalText("device"), json.optionalText("fallback"),
+        )
+    }
 
     fun configuredDirectory(): Path? {
         val given = System.getenv("RAPIDRAW_EMBEDDING_MODEL")?.takeIf { it.isNotBlank() }
@@ -78,7 +130,13 @@ internal class SemanticSearch(private val catalogue: Catalog) : AutoCloseable {
         val directory = configuredDirectory() ?: error("Choose the EmbeddingGemma 2 model files to use content search.")
         val runtime = runtime ?: error("The offline ONNX Runtime library is missing.")
         if (activeDirectory == directory) model?.let { return it }
-        val opened = nativeImages.semantic_model_open(directory.toString(), runtime.toString())
+        val options = buildJsonObject {
+            put("requested", configuredProvider().wireName)
+            webGpuLibrary()?.let { put("webgpu_library", it.toString()) }
+            environmentPath("RAPIDRAW_INFERENCE_PROFILE_DIR")?.let { put("profile_directory", it.toString()) }
+            System.getenv("RAPIDRAW_INFERENCE_DEVICE_ID")?.toUIntOrNull()?.let { put("device_id", it.toLong()) }
+        }
+        val opened = nativeImages.semantic_model_open_v2(directory.toString(), runtime.toString(), options.toString())
             ?: error(nativeImages.image_error() ?: "Could not open the EmbeddingGemma 2 model.")
         close()
         activeDirectory = directory
@@ -132,5 +190,9 @@ internal class SemanticSearch(private val catalogue: Catalog) : AutoCloseable {
     )
 }
 
+private fun environmentPath(key: String): Path? =
+    System.getenv(key)?.takeIf(String::isNotBlank)?.let { Path.of(it).toAbsolutePath().normalize() }
+
+private fun JsonObject.optionalText(key: String) = this[key]?.jsonPrimitive?.contentOrNull
 private fun JsonObject.number(key: String) = getValue(key).jsonPrimitive.int
 private fun JsonObject.flag(key: String) = getValue(key).jsonPrimitive.boolean

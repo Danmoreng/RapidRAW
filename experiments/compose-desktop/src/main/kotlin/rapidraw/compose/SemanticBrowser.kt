@@ -32,6 +32,10 @@ internal class SemanticBrowser(private val search: SemanticSearch, private val w
         private set
     var runtimeReady by mutableStateOf(false)
         private set
+    var requestedProvider by mutableStateOf(InferenceProvider.Auto)
+        private set
+    var actualProvider by mutableStateOf<ProviderStatus?>(null)
+        private set
     var indexing by mutableStateOf(false)
         private set
     var pausingIndex by mutableStateOf(false)
@@ -45,6 +49,8 @@ internal class SemanticBrowser(private val search: SemanticSearch, private val w
     var setupError by mutableStateOf<String?>(null)
         private set
     var downloadProgress by mutableStateOf<ModelDownloadProgress?>(null)
+        private set
+    var downloadPaused by mutableStateOf(false)
         private set
     private var indexJob: Job? = null
     private var queryJob: Job? = null
@@ -87,11 +93,12 @@ internal class SemanticBrowser(private val search: SemanticSearch, private val w
 
     fun refresh() {
         workers.launch {
-            val current = runCatching { Triple(search.configuredDirectory(), search.runtime != null, search.status()) }
+            val current = runCatching { search.configuration() to search.status() }
             onEventThread {
-                current.onSuccess { (directory, available, coverage) ->
-                    modelDirectory = directory
-                    runtimeReady = available
+                current.onSuccess { (configuration, coverage) ->
+                    modelDirectory = configuration.directory
+                    runtimeReady = configuration.runtimeReady
+                    requestedProvider = configuration.provider
                     status = coverage
                 }.onFailure { setupError = it.message }
             }
@@ -106,20 +113,31 @@ internal class SemanticBrowser(private val search: SemanticSearch, private val w
         changeModel(search::clearDirectory)
     }
 
+    fun chooseProvider(provider: InferenceProvider) {
+        if (provider == requestedProvider) return
+        changeModel { search.selectProvider(provider) }
+    }
+
     fun download() {
         if (preparing || indexing || searching) return
         preparing = true
         setupError = null
-        downloadProgress = ModelDownloadProgress(0, 1)
+        downloadPaused = false
+        downloadProgress = ModelDownloadProgress(0, 0)
         downloadJob = workers.launch {
             try {
                 val path = downloadEmbeddingModel { update -> onEventThread { downloadProgress = update } }
                 ensureActive()
                 search.selectDirectory(path)
-                onEventThread { modelDirectory = path }
+                onEventThread {
+                    modelDirectory = path
+                    actualProvider = null
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
+                // An interrupted HTTP read can surface as IOException or InterruptedException.
+                ensureActive()
                 onEventThread { setupError = failure.message }
             } finally {
                 onEventThread {
@@ -132,7 +150,9 @@ internal class SemanticBrowser(private val search: SemanticSearch, private val w
     }
 
     fun pauseDownload() {
-        downloadJob?.cancel()
+        val job = downloadJob ?: return
+        downloadPaused = true
+        job.cancel()
     }
 
     private fun changeModel(operation: () -> Unit) {
@@ -142,11 +162,16 @@ internal class SemanticBrowser(private val search: SemanticSearch, private val w
         workers.launch {
             val result = runCatching {
                 operation()
-                search.configuredDirectory()
+                search.configuration()
             }
             onEventThread {
                 preparing = false
-                result.onSuccess { modelDirectory = it }.onFailure { setupError = it.message }
+                result.onSuccess {
+                    modelDirectory = it.directory
+                    requestedProvider = it.provider
+                    runtimeReady = it.runtimeReady
+                    actualProvider = null
+                }.onFailure { setupError = it.message }
             }
         }
     }
@@ -163,7 +188,11 @@ internal class SemanticBrowser(private val search: SemanticSearch, private val w
                 while (true) {
                     ensureActive()
                     val step = search.indexOne()
-                    onEventThread { status = step.status }
+                    val provider = search.providerStatus()
+                    onEventThread {
+                        status = step.status
+                        actualProvider = provider
+                    }
                     if (step.busy) {
                         onEventThread { setupError = "Another RapidRAW window is indexing this catalogue." }
                         break
@@ -207,10 +236,12 @@ internal class SemanticBrowser(private val search: SemanticSearch, private val w
         queryJob = workers.launch {
             delay(260)
             val result = runCatching { search.find(text, source, filters) }
+            val provider = runCatching(search::providerStatus).getOrNull()
             ensureActive()
             onEventThread {
                 if (generation != request) return@onEventThread
                 searching = false
+                actualProvider = provider
                 result.onSuccess { photos ->
                     photoResults = photos
                     selected = photos.firstOrNull { it.id == chosenPhoto } ?: photos.firstOrNull()

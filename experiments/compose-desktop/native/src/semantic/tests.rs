@@ -50,4 +50,35 @@ fn agrees_with_fp32_reference() {
         );
         println!("FP32 reference maximum absolute error {largest}");
     }
+
+    // Inject a GPU-run error at the inference boundary without depending on a driver failure.
+    model.provider.status.active = provider::Preference::WebGpu;
+    let result = model
+        .run_with_cpu_fallback(|model| {
+            if model.provider.status.active == provider::Preference::WebGpu {
+                anyhow::bail!("test GPU execution failure");
+            }
+            let ids = model.tokens(&format!(
+                "{QUERY_PREFIX}ein dunkles Loch in einer bemoosten Baumrinde"
+            ))?;
+            model.backbone(&ids, &[])
+        })
+        .unwrap();
+    assert_eq!(result, query);
+    assert_eq!(model.provider.status.active, provider::Preference::Cpu);
+    assert!(
+        model
+            .provider
+            .status
+            .fallback
+            .as_deref()
+            .unwrap()
+            .contains("test GPU execution failure")
+    );
+    assert_eq!(
+        model
+            .embed_text("ein dunkles Loch in einer bemoosten Baumrinde")
+            .unwrap(),
+        query
+    );
 }

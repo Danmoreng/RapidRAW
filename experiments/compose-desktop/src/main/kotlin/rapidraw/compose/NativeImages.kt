@@ -39,7 +39,8 @@ interface PreviewLibrary : Library {
     fun catalog_semantic_request(catalog: Pointer, model: Pointer?, request: String, output: PointerByReference): Int
     fun semantic_model_manifest(): String
     fun semantic_verify_assets(directory: String): Int
-    fun semantic_model_open(directory: String, runtime: String): Pointer?
+    fun semantic_model_open_v2(directory: String, runtime: String, options: String): Pointer?
+    fun semantic_model_status(model: Pointer, output: PointerByReference): Int
     fun semantic_model_close(model: Pointer)
     fun raw_request_create(): Pointer
     fun raw_request_update(request: Pointer, generation: Long)

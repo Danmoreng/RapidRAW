@@ -1,14 +1,13 @@
 use std::{
-    ffi::{c_char, c_int},
-    path::{Path, PathBuf},
+    ffi::{CString, c_char, c_int},
+    path::Path,
     ptr,
     sync::Mutex,
 };
 
 use anyhow::{Context, Result, anyhow, ensure};
 use ort::{
-    environment::Environment,
-    session::{OutputSelector, RunOptions, Session},
+    session::{OutputSelector, RunOptions},
     value::{Outlet, TensorElementType, TensorRef, ValueType},
 };
 use tokenizers::Tokenizer;
@@ -23,6 +22,7 @@ use crate::{
 
 mod assets;
 mod image;
+mod provider;
 #[cfg(test)]
 mod tests;
 
@@ -36,27 +36,32 @@ const MAX_QUERY_TOKENS: usize = 512;
 const TEXT_OUTPUT: &str = "sentence_embedding";
 const IMAGE_FEATURES: &str = "image_features";
 const RESERVED_MODALITIES: [u32; 3] = [258880, 258881, 258884];
-static LOADED_RUNTIME: Mutex<Option<PathBuf>> = Mutex::new(None);
 
 pub(crate) type Embedding = [f32; DIMENSIONS];
 
 pub(crate) struct SemanticModel {
     tokenizer: Tokenizer,
-    text: Session,
-    vision: Session,
+    assets: assets::ModelAssets,
+    provider: provider::Provider,
+    sessions: Option<provider::Sessions>,
     raw: Option<ThumbnailRenderer>,
 }
 
 impl SemanticModel {
     pub(crate) fn open(directory: &Path, runtime: &Path) -> Result<Self> {
+        Self::open_with_provider(directory, runtime, provider::Options::cpu())
+    }
+
+    fn open_with_provider(
+        directory: &Path,
+        runtime: &Path,
+        options: provider::Options,
+    ) -> Result<Self> {
         let assets = assets::verify(directory)?;
-        let environment = runtime_environment(runtime)?;
-        let tokenizer = Tokenizer::from_file(assets.tokenizer)
+        let tokenizer = Tokenizer::from_file(&assets.tokenizer)
             .map_err(|error| anyhow!("Could not read the model tokenizer: {error}"))?;
-        let text = cpu_session(&environment, &assets.text)
-            .context("Could not open the text ONNX graph.")?;
-        let vision = cpu_session(&environment, &assets.vision)
-            .context("Could not open the vision ONNX graph.")?;
+        let (provider, sessions) = provider::Provider::activate(runtime, options, &assets)?;
+        let (text, vision) = (&sessions.text, &sessions.vision);
         ensure!(
             text.inputs().len() == 5 && vision.inputs().len() == 2,
             "Unexpected ONNX input count."
@@ -88,8 +93,9 @@ impl SemanticModel {
         )?;
         Ok(Self {
             tokenizer,
-            text,
-            vision,
+            assets,
+            provider,
+            sessions: Some(sessions),
             raw: None,
         })
     }
@@ -111,7 +117,7 @@ impl SemanticModel {
                 .all(|&id| !RESERVED_MODALITIES.contains(&(id as u32))),
             "The photo search query contains a reserved model token."
         );
-        self.backbone(ids, &[])
+        self.run_with_cpu_fallback(|model| model.backbone(&ids, &[]))
     }
 
     pub(crate) fn embed_image(&mut self, path: &Path) -> Result<Embedding> {
@@ -153,7 +159,35 @@ impl SemanticModel {
     }
 
     fn embed_tensors(&mut self, input: &image::ImageTensors) -> Result<Embedding> {
-        let outputs = self.vision.run(ort::inputs![
+        self.run_with_cpu_fallback(|model| model.infer_image(input))
+    }
+
+    fn run_with_cpu_fallback(
+        &mut self,
+        operation: impl Fn(&mut Self) -> Result<Embedding>,
+    ) -> Result<Embedding> {
+        if self.sessions.is_none() {
+            self.sessions = Some(self.provider.cpu(&self.assets)?);
+        }
+        match operation(self) {
+            Err(error) if self.provider.status.active != provider::Preference::Cpu => {
+                self.sessions = None;
+                self.sessions = Some(
+                    self.provider
+                        .fallback(&self.assets, format!("GPU inference failed: {error:#}"))?,
+                );
+                operation(self)
+            }
+            result => result,
+        }
+    }
+
+    fn infer_image(&mut self, input: &image::ImageTensors) -> Result<Embedding> {
+        let sessions = self
+            .sessions
+            .as_mut()
+            .context("The inference sessions are unavailable.")?;
+        let outputs = sessions.vision.run(ort::inputs![
             "pixel_values" => TensorRef::from_array_view(([1, image::PATCHES, image::RGB_PER_PATCH], input.pixels.as_slice()))?,
             "pixel_position_ids" => TensorRef::from_array_view(([1, image::PATCHES, 2], input.positions.as_slice()))?,
         ]).context("The vision graph could not embed the photo.")?;
@@ -179,17 +213,21 @@ impl SemanticModel {
                     .all(|&id| id == i64::from(RESERVED_MODALITIES[0])),
             "The image placeholders do not match the vision tokens."
         );
-        self.backbone(ids, &features)
+        self.backbone(&ids, &features)
     }
 
-    fn backbone(&mut self, tokens: Vec<i64>, features: &[f32]) -> Result<Embedding> {
+    fn backbone(&mut self, tokens: &[i64], features: &[f32]) -> Result<Embedding> {
         let mask = vec![1_i64; tokens.len()];
         let size = [1, tokens.len()];
         let empty = TensorRef::<f32>::from_array_view(([0, MODALITY_WIDTH], &[][..]))?;
         let options =
             RunOptions::new()?.with_outputs(OutputSelector::no_default().with(TEXT_OUTPUT));
-        let outputs = self.text.run_with_options(ort::inputs![
-            "input_ids" => TensorRef::from_array_view((size, tokens.as_slice()))?,
+        let sessions = self
+            .sessions
+            .as_mut()
+            .context("The inference sessions are unavailable.")?;
+        let outputs = sessions.text.run_with_options(ort::inputs![
+            "input_ids" => TensorRef::from_array_view((size, tokens))?,
             "attention_mask" => TensorRef::from_array_view((size, mask.as_slice()))?,
             IMAGE_FEATURES => TensorRef::from_array_view(([features.len() / MODALITY_WIDTH, MODALITY_WIDTH], features))?,
             "video_features" => &*empty,
@@ -219,48 +257,6 @@ pub(crate) fn validate_embedding(values: &[f32]) -> Result<()> {
         "The embedding is not L2-normalized."
     );
     Ok(())
-}
-
-fn runtime_environment(runtime: &Path) -> Result<Environment> {
-    let runtime = runtime
-        .canonicalize()
-        .context("The ONNX Runtime library is missing.")?;
-    ensure!(
-        runtime.is_file(),
-        "The ONNX Runtime location is not a library file."
-    );
-    let mut loaded = LOADED_RUNTIME
-        .lock()
-        .map_err(|_| anyhow!("The ONNX Runtime state is unavailable."))?;
-    if let Some(path) = loaded.as_ref() {
-        ensure!(
-            path == &runtime,
-            "Restart RapidRAW to select a different ONNX Runtime library."
-        );
-    }
-    let builder = ort::init_from(&runtime).context("Could not load the ONNX Runtime library.")?;
-    *loaded = Some(runtime);
-    Ok(builder
-        .with_name("RapidRAW semantic search")
-        .with_telemetry(false)
-        .build()?)
-}
-
-fn cpu_session(environment: &Environment, path: &Path) -> Result<Session> {
-    let builder = Session::builder(environment)?
-        .with_intra_threads(4)
-        .map_err(|error| anyhow!("{error}"))?
-        .with_inter_threads(1)
-        .map_err(|error| anyhow!("{error}"))?
-        .with_parallel_execution(false)
-        .map_err(|error| anyhow!("{error}"))?;
-    let mut builder = builder
-        .with_execution_providers([ort::ep::CPU::default()
-            .with_arena_allocator(true)
-            .build()
-            .error_on_failure()])
-        .map_err(|error| anyhow!("{error}"))?;
-    Ok(builder.commit_from_file(path)?)
 }
 
 fn tensor_contract(
@@ -307,6 +303,38 @@ unsafe extern "C" fn semantic_model_open(
         Ok(Box::into_raw(Box::new(Mutex::new(SemanticModel::open(
             directory, runtime,
         )?))))
+    })
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn semantic_model_open_v2(
+    directory: *const c_char,
+    runtime: *const c_char,
+    options: *const c_char,
+) -> *mut Mutex<SemanticModel> {
+    ffi_result(ptr::null_mut(), || {
+        let directory = Path::new(unsafe { ffi_string(directory)? });
+        let runtime = Path::new(unsafe { ffi_string(runtime)? });
+        let options = serde_json::from_str(unsafe { ffi_string(options)? })?;
+        Ok(Box::into_raw(Box::new(Mutex::new(
+            SemanticModel::open_with_provider(directory, runtime, options)?,
+        ))))
+    })
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn semantic_model_status(
+    handle: *const Mutex<SemanticModel>,
+    result: *mut *mut c_char,
+) -> c_int {
+    ffi_result(1, || {
+        let handle = unsafe { handle.as_ref() }.context("The embedding model is unavailable.")?;
+        let result = unsafe { result.as_mut() }.context("Missing provider status output.")?;
+        let model = handle
+            .lock()
+            .map_err(|_| anyhow!("The embedding model is unavailable."))?;
+        *result = CString::new(serde_json::to_vec(&model.provider.status)?)?.into_raw();
+        Ok(0)
     })
 }
 

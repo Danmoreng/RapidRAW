@@ -71,6 +71,13 @@ val stagePreview = tasks.register<Sync>("stagePreview") {
         val runtimeName = if (windowsX64) "onnxruntime.dll" else "libonnxruntime.so"
         from(runtime) { rename { runtimeName } }
         from(runtime.parentFile.resolve("ONNX-RUNTIME-LICENSE.txt"))
+        if (windowsX64) from(runtime.parentFile.resolve("DirectML.dll"))
+    }
+    if (!windowsX64) providers.environmentVariable("RAPIDRAW_ONNX_WEBGPU").orNull?.takeIf(String::isNotBlank)?.let { location ->
+        val plugin = file(location)
+        from(plugin) { rename { "libonnxruntime_providers_webgpu.so" } }
+        from(plugin.parentFile.resolve("LICENSE")) { rename { "WEBGPU-LICENSE.txt" } }
+        from(plugin.parentFile.resolve("ThirdPartyNotices.txt")) { rename { "WEBGPU-THIRD-PARTY-NOTICES.txt" } }
     }
     into(packageResources.map { it.dir("common/native") })
 }
@@ -82,7 +89,7 @@ compose.desktop {
             packageName = distributableName
             packageVersion = "0.1.0"
             appResourcesRootDir.set(packageResources)
-            modules("java.desktop", "java.logging", "java.net.http", "jdk.unsupported")
+            modules("java.desktop", "java.logging", "java.net.http", "jdk.crypto.ec", "jdk.unsupported")
         }
     }
 }
@@ -96,6 +103,11 @@ tasks.withType<JavaExec>().configureEach {
 
 tasks.matching { it.name == "prepareAppResources" }.configureEach {
     dependsOn(stagePreview)
+}
+
+tasks.matching { it.name == "createDistributable" }.configureEach {
+    dependsOn(stagePreview)
+    inputs.dir(packageResources)
 }
 
 if (windowsX64) {

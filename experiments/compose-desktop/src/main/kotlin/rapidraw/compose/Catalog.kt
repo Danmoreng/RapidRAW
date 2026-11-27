@@ -219,7 +219,7 @@ internal class Catalog : AutoCloseable {
     }
 }
 
-private fun nativeReply(call: (PointerByReference) -> Int): kotlinx.serialization.json.JsonElement {
+internal fun nativeReply(call: (PointerByReference) -> Int): kotlinx.serialization.json.JsonElement {
     val output = PointerByReference()
     checkNative(call(output), "Could not complete the catalogue operation.")
     val pointer = checkNotNull(output.value)

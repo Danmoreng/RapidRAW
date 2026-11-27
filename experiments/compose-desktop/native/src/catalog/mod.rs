@@ -1,0 +1,228 @@
+use std::{
+    ffi::{CString, c_char, c_int},
+    fs,
+    path::Path,
+    ptr,
+    sync::{Mutex, MutexGuard},
+    time::Duration,
+};
+
+use anyhow::{Context, Result, ensure};
+use rusqlite::{Connection, TransactionBehavior, params};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::raw::{ffi_result, ffi_string};
+
+mod imported_photo;
+mod inventory;
+mod migration;
+
+const APPLICATION_ID: i64 = 0x5252_4157;
+const SCHEMA_VERSION: i64 = 1;
+const MINIMUM_WAL_SQLITE: i32 = 3_051_003;
+const PLATFORM: &str = if cfg!(windows) { "windows" } else { "linux" };
+const SCHEMA: &str = include_str!("schema.sql");
+
+pub(crate) struct Catalog {
+    connection: Mutex<Connection>,
+    installation: String,
+}
+
+#[derive(Serialize)]
+struct Info {
+    id: String,
+    schema: i64,
+    sqlite: &'static str,
+    journal_mode: String,
+    foreign_keys: bool,
+}
+
+#[derive(Serialize)]
+struct Root {
+    id: String,
+    label: String,
+    phase: String,
+    path: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum Request {
+    Info,
+    Roots,
+    PlanImport { path: String },
+    BeginImport { path: String, label: Option<String> },
+    ImportBatch { root: String, limit: usize },
+    RetryImport { root: String },
+    ImportStatus { root: String },
+    ActivateRoot { root: String },
+}
+
+impl Catalog {
+    fn open(path: &Path, installation: String) -> Result<Self> {
+        ensure!(
+            !installation.is_empty()
+                && installation.len() <= 80
+                && installation
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-'),
+            "Invalid catalogue installation identifier."
+        );
+        ensure!(
+            rusqlite::version_number() >= MINIMUM_WAL_SQLITE,
+            "The embedded SQLite version must be at least 3.51.3."
+        );
+        if let Some(directory) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            fs::create_dir_all(directory).context("Could not create the catalogue directory.")?;
+        }
+        let mut connection =
+            Connection::open(path).context("Could not open the photo catalogue.")?;
+        connection.busy_timeout(Duration::from_secs(5))?;
+        connection.pragma_update(None, "foreign_keys", true)?;
+        connection.pragma_update(None, "trusted_schema", false)?;
+        prepare_schema(&mut connection)?;
+        let mode: String = connection.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))?;
+        ensure!(
+            mode == "wal",
+            "Could not enable WAL for the photo catalogue."
+        );
+        connection.pragma_update(None, "synchronous", "FULL")?;
+        Ok(Self {
+            connection: Mutex::new(connection),
+            installation,
+        })
+    }
+
+    fn connection(&self) -> Result<MutexGuard<'_, Connection>> {
+        self.connection
+            .lock()
+            .map_err(|_| anyhow::anyhow!("The photo catalogue connection is unavailable."))
+    }
+
+    fn info(&self) -> Result<Info> {
+        let conn = self.connection()?;
+        let id = conn.query_row("SELECT id FROM catalog_identity", [], |row| row.get(0))?;
+        let schema = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        let journal_mode = conn.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
+        let foreign_keys = conn.pragma_query_value(None, "foreign_keys", |row| row.get(0))?;
+        Ok(Info {
+            id,
+            schema,
+            sqlite: rusqlite::version(),
+            journal_mode,
+            foreign_keys,
+        })
+    }
+
+    fn roots(&self) -> Result<Vec<Root>> {
+        let conn = self.connection()?;
+        let mut query = conn.prepare(
+            "SELECT r.id, r.label, r.phase, b.path
+             FROM library_root r LEFT JOIN root_binding b
+                ON b.root_id = r.id AND b.installation = ?1 AND b.platform = ?2
+             ORDER BY r.label, r.id",
+        )?;
+        let rows = query.query_map(params![self.installation, PLATFORM], |row| {
+            Ok(Root {
+                id: row.get(0)?,
+                label: row.get(1)?,
+                phase: row.get(2)?,
+                path: row.get(3)?,
+            })
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(Into::into)
+    }
+
+    fn request(&self, request: Request) -> Result<Value> {
+        Ok(match request {
+            Request::Info => serde_json::to_value(self.info()?)?,
+            Request::Roots => serde_json::to_value(self.roots()?)?,
+            Request::PlanImport { path } => {
+                serde_json::to_value(inventory::scan(Path::new(&path))?.plan())?
+            }
+            Request::BeginImport { path, label } => {
+                serde_json::to_value(self.begin_import(Path::new(&path), label.as_deref())?)?
+            }
+            Request::ImportBatch { root, limit } => {
+                serde_json::to_value(self.import_batch(&root, limit)?)?
+            }
+            Request::RetryImport { root } => serde_json::to_value(self.retry_import(&root)?)?,
+            Request::ImportStatus { root } => serde_json::to_value(self.import_status(&root)?)?,
+            Request::ActivateRoot { root } => serde_json::to_value(self.activate_root(&root)?)?,
+        })
+    }
+}
+
+fn prepare_schema(connection: &mut Connection) -> Result<()> {
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let current: i64 = transaction.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    let app: i64 = transaction.pragma_query_value(None, "application_id", |row| row.get(0))?;
+    ensure!(
+        (app == APPLICATION_ID && (1..=SCHEMA_VERSION).contains(&current))
+            || (current == 0 && app == 0),
+        "This database is not a supported RapidRAW catalogue."
+    );
+    if current == SCHEMA_VERSION {
+        transaction.commit()?;
+        return Ok(());
+    }
+    let contents: bool = transaction.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%')",
+        [],
+        |row| row.get(0),
+    )?;
+    ensure!(
+        current == 0 && app == 0 && !contents,
+        "The database already contains data from another application."
+    );
+    transaction.execute_batch(SCHEMA)?;
+    transaction.pragma_update(None, "application_id", APPLICATION_ID)?;
+    transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    transaction.commit()?;
+    Ok(())
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn catalog_open(
+    path: *const c_char,
+    installation: *const c_char,
+) -> *mut Catalog {
+    ffi_result(ptr::null_mut(), || {
+        let path = Path::new(unsafe { ffi_string(path)? });
+        let installation = unsafe { ffi_string(installation)? }.to_owned();
+        Ok(Box::into_raw(Box::new(Catalog::open(path, installation)?)))
+    })
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn catalog_close(catalog: *mut Catalog) {
+    if !catalog.is_null() {
+        drop(unsafe { Box::from_raw(catalog) });
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn catalog_request(
+    catalog: *const Catalog,
+    request: *const c_char,
+    out: *mut *mut c_char,
+) -> c_int {
+    ffi_result(1, || {
+        let catalog = unsafe { catalog.as_ref() }.context("The photo catalogue is unavailable.")?;
+        let out = unsafe { out.as_mut() }.context("Missing catalogue result output.")?;
+        let request = serde_json::from_str(unsafe { ffi_string(request)? })
+            .context("Invalid catalogue request.")?;
+        let reply = serde_json::to_vec(&catalog.request(request)?)?;
+        *out = CString::new(reply)?.into_raw();
+        Ok(0)
+    })
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn catalog_free_result(value: *mut c_char) {
+    if !value.is_null() {
+        drop(unsafe { CString::from_raw(value) });
+    }
+}

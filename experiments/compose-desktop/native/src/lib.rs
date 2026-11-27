@@ -10,6 +10,7 @@ use std::time::Instant;
 use anyhow::{Context, Result, anyhow, ensure};
 use wgpu::CurrentSurfaceTexture;
 
+mod catalog;
 mod color_edits;
 #[allow(dead_code)]
 mod decode;
@@ -55,6 +56,8 @@ mod photo_exif;
 #[path = "../../../../src-tauri/src/metadata/tiff_metadata.rs"]
 mod tiff_metadata;
 mod white_balance_picker;
+#[path = "../../../../src-tauri/src/metadata/xmp_fields.rs"]
+mod xmp_fields;
 
 use healing::PreparedHealing;
 use histogram::Histogram;

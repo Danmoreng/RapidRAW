@@ -14,28 +14,28 @@ use crate::healing::{HealingStroke, parse_healing};
 use crate::raw::{ffi_result, ffi_string};
 use crate::recipe::Edit;
 
-#[derive(Deserialize, Serialize)]
-struct Sidecar {
-    version: u32,
-    edit: Edit,
-    rating: u8,
+#[derive(Clone, Deserialize, Serialize)]
+pub(crate) struct Sidecar {
+    pub version: u32,
+    pub edit: Edit,
+    pub rating: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    flag: Option<Flag>,
+    pub flag: Option<Flag>,
     #[serde(flatten)]
-    organization: Organization,
+    pub organization: Organization,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    healing: Vec<HealingStroke>,
+    pub healing: Vec<HealingStroke>,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
-enum Flag {
+pub(crate) enum Flag {
     Pick,
     Reject,
 }
 
 impl Flag {
-    fn code(flag: Option<Self>) -> c_int {
+    pub fn code(flag: Option<Self>) -> c_int {
         match flag {
             None => 0,
             Some(Self::Pick) => 1,
@@ -47,7 +47,7 @@ impl Flag {
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 #[repr(i32)]
-enum ColorLabel {
+pub(crate) enum ColorLabel {
     Red = 1,
     Yellow = 2,
     Green = 3,
@@ -56,7 +56,7 @@ enum ColorLabel {
 }
 
 impl ColorLabel {
-    fn from_code(code: c_int) -> Result<Option<Self>> {
+    pub fn from_code(code: c_int) -> Result<Option<Self>> {
         Ok(match code {
             0 => None,
             1 => Some(Self::Red),
@@ -69,12 +69,12 @@ impl ColorLabel {
     }
 }
 
-#[derive(Default, Deserialize, Serialize)]
-struct Organization {
+#[derive(Clone, Default, Deserialize, Serialize)]
+pub(crate) struct Organization {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    color_label: Option<ColorLabel>,
+    pub color_label: Option<ColorLabel>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    tags: Vec<String>,
+    pub tags: Vec<String>,
 }
 
 impl Organization {
@@ -83,7 +83,7 @@ impl Organization {
     }
 }
 
-fn clean_tags<'a>(tags: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+pub(crate) fn clean_tags<'a>(tags: impl IntoIterator<Item = &'a str>) -> Vec<String> {
     let mut seen = HashSet::new();
     tags.into_iter()
         .map(str::trim)
@@ -107,6 +107,20 @@ const HEALING_VERSION: u32 = 11;
 const GRADING_VERSION: u32 = 12;
 const MONOCHROME_VERSION: u32 = 13;
 const LUT_VERSION: u32 = 14;
+pub(crate) const CURRENT_RECIPE_VERSION: u32 = LUT_VERSION;
+
+impl Default for Sidecar {
+    fn default() -> Self {
+        Self {
+            version: BASE_VERSION,
+            edit: Edit::default(),
+            rating: 0,
+            flag: None,
+            organization: Organization::default(),
+            healing: Vec::new(),
+        }
+    }
+}
 
 fn sibling(source: &Path, suffix: &str) -> PathBuf {
     let mut path = source.as_os_str().to_owned();
@@ -122,7 +136,7 @@ fn read_optional(path: &Path) -> Result<Option<Vec<u8>>> {
     }
 }
 
-fn from_compose(bytes: &[u8]) -> Result<Sidecar> {
+pub(crate) fn from_compose(bytes: &[u8]) -> Result<Sidecar> {
     let mut sidecar: Sidecar =
         serde_json::from_slice(bytes).context("Compose sidecar is damaged.")?;
     ensure!(
@@ -154,10 +168,14 @@ fn from_compose(bytes: &[u8]) -> Result<Sidecar> {
 }
 
 fn legacy(path: &Path) -> Result<Option<Sidecar>> {
-    let Some(bytes) = read_optional(&sibling(path, ".rrdata"))? else {
-        return Ok(None);
-    };
-    let data: Value = serde_json::from_slice(&bytes).context("RapidRAW sidecar is damaged.")?;
+    read_optional(&sibling(path, ".rrdata"))?
+        .as_deref()
+        .map(from_legacy)
+        .transpose()
+}
+
+pub(crate) fn from_legacy(bytes: &[u8]) -> Result<Sidecar> {
+    let data: Value = serde_json::from_slice(bytes).context("RapidRAW sidecar is damaged.")?;
     let floats = &data["adjustments"];
     let number = |name: &str| floats[name].as_f64().unwrap_or_default() as f32;
     // RapidRAW's exposure UI uses 0.8 input units per EV. Geometry and other
@@ -177,7 +195,7 @@ fn legacy(path: &Path) -> Result<Option<Sidecar>> {
         .clone()
         .filter_map(|tag| tag.strip_prefix("color:"))
         .find_map(|name| ColorLabel::deserialize(Value::String(name.to_owned())).ok());
-    Ok(Some(Sidecar {
+    Ok(Sidecar {
         version: BASE_VERSION,
         edit: Edit::from_values(edit.values())?,
         rating: data["rating"].as_u64().unwrap_or(0).min(5) as u8,
@@ -191,7 +209,7 @@ fn legacy(path: &Path) -> Result<Option<Sidecar>> {
             tags: clean_tags(tags.filter_map(|tag| tag.strip_prefix("user:"))),
         },
         healing: Vec::new(),
-    }))
+    })
 }
 
 fn compose_sidecar(source: &Path, copy: u32) -> PathBuf {
@@ -210,17 +228,7 @@ fn load(source: &Path, copy: u32) -> Result<(Sidecar, bool)> {
     if let Some(sidecar) = legacy(source)? {
         return Ok((sidecar, true));
     }
-    Ok((
-        Sidecar {
-            version: BASE_VERSION,
-            edit: Edit::default(),
-            rating: 0,
-            flag: None,
-            organization: Organization::default(),
-            healing: Vec::new(),
-        },
-        false,
-    ))
+    Ok((Sidecar::default(), false))
 }
 
 fn save(

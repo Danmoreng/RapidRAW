@@ -136,7 +136,7 @@ pub fn encode_tiff_with_metadata(
     Ok(buffer.into_inner())
 }
 
-fn write_sub_ifd<W: Write + Seek>(
+pub(crate) fn write_sub_ifd<W: Write + Seek>(
     encoder: &mut TiffEncoder<W>,
     metadata: Option<&Metadata>,
     group: ExifTagGroup,
@@ -169,7 +169,7 @@ fn write_sub_ifd<W: Write + Seek>(
     Ok(Some(offset.pointer.0 as u32))
 }
 
-fn write_main_ifd<W: Write + Seek>(
+pub(crate) fn write_main_ifd<W: Write + Seek>(
     directory: &mut DirectoryEncoder<'_, W, tiff::encoder::TiffKindStandard>,
     metadata: Option<&Metadata>,
     exif_ifd: Option<u32>,

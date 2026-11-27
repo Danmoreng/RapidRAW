@@ -64,6 +64,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -122,10 +123,16 @@ import java.awt.Toolkit
 import java.awt.event.AWTEventListener
 import java.awt.event.KeyEvent as AwtKeyEvent
 import java.awt.event.MouseEvent
+import java.nio.file.FileAlreadyExistsException
+import java.nio.file.Path
+import java.time.LocalDateTime
 import java.util.Locale
 import kotlin.io.path.name
+import kotlin.io.path.nameWithoutExtension
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private val matte = Color(photoMatteChannel, photoMatteChannel, photoMatteChannel)
@@ -220,7 +227,10 @@ internal fun EditorScreen(
             state.notice?.let { Detail(it) }
         }
         if (showExport && state.canExport) {
-            ExportDialog(state.exportOptions, state.exportCount, close = { showExport = false }) { options ->
+            ExportDialog(
+                state.exportOptions, state.exportCount, state.exportExampleSource, viewport.component,
+                close = { showExport = false },
+            ) { options ->
                 showExport = false
                 chooseExportFolder(options)
             }
@@ -780,20 +790,100 @@ private fun BasicAdjustments(state: EditorState, photoViewport: Container, devel
 }
 
 @Composable
-private fun ExportDialog(initial: ExportOptions, count: Int, close: () -> Unit, submit: (ExportOptions) -> Unit) {
-    var format by remember { mutableStateOf(initial.format) }
+private fun ExportDialog(
+    initial: ExportOptions,
+    count: Int,
+    exampleSource: Path?,
+    photoViewport: Container,
+    close: () -> Unit,
+    submit: (ExportOptions) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    var options by remember { mutableStateOf(initial) }
     var size by remember { mutableStateOf(initial.longestEdge.takeIf { it > 0 }?.toString().orEmpty()) }
-    var quality by remember { mutableStateOf(initial.jpegQuality) }
+    var presets by remember { mutableStateOf(emptyList<String>()) }
+    var presetName by remember { mutableStateOf<String?>(null) }
+    var presetsOpen by remember { mutableStateOf(false) }
+    var tokensOpen by remember { mutableStateOf(false) }
+    var metadataOpen by remember { mutableStateOf(false) }
+    var working by remember { mutableStateOf(false) }
+    var presetMessage by remember { mutableStateOf<String?>(null) }
+    var captureTime by remember { mutableStateOf<LocalDateTime?>(null) }
     val edge = size.toIntOrNull()
     val validSize = size.isEmpty() || (edge != null && edge > 0)
+    val template = ExportNameTemplate.parse(options.filenameTemplate)
+    val valid = validSize && template != null
+    val current = options.copy(longestEdge = edge ?: 0)
+    LaunchedEffect(Unit) {
+        runCatching { withContext(Dispatchers.IO) { ExportPresets.names() } }
+            .onSuccess { presets = it }
+            .onFailure { presetMessage = "Could not read export presets." }
+    }
+    val needsCaptureTime = template?.needsCaptureTime == true
+    LaunchedEffect(exampleSource, needsCaptureTime) {
+        captureTime = if (exampleSource != null && needsCaptureTime) {
+            runCatching { withContext(Dispatchers.IO) { exportCaptureTime(exampleSource) } }.getOrNull()
+        } else null
+    }
+
     AlertDialog(
         onDismissRequest = close,
         title = { PanelTitle(if (count == 1) "Export photo" else "Export $count photos") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box {
+                        Action("Presets ▾", { presetsOpen = true }, enabled = presets.isNotEmpty() && !working)
+                        EditorDropdown(presetsOpen, { presetsOpen = false }, photoViewport, Modifier.widthIn(min = 145.dp)) {
+                            for (name in presets) {
+                                EditorDropdownItem(name, selected = false) {
+                                    presetsOpen = false
+                                    working = true
+                                    scope.launch {
+                                        runCatching { withContext(Dispatchers.IO) { ExportPresets.load(name) } }
+                                            .onSuccess { saved ->
+                                                options = saved
+                                                size = saved.longestEdge.takeIf { it > 0 }?.toString().orEmpty()
+                                                presetMessage = null
+                                            }.onFailure { presetMessage = it.message ?: "Could not load export preset." }
+                                        working = false
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Action("Save preset…", { presetName = "" }, enabled = valid && !working && presetName == null)
+                }
+                presetName?.let { name ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(name, { presetName = it }, Modifier.weight(1f),
+                            label = { Text("Preset name") }, singleLine = true, enabled = !working)
+                        Action("Cancel", { presetName = null }, enabled = !working)
+                        Action("Save", {
+                            working = true
+                            scope.launch {
+                                runCatching {
+                                    withContext(Dispatchers.IO) {
+                                        ExportPresets.save(name, current)
+                                        ExportPresets.names()
+                                    }
+                                }.onSuccess {
+                                    presets = it
+                                    presetName = null
+                                    presetMessage = null
+                                }.onFailure {
+                                    presetMessage = if (it is FileAlreadyExistsException) "A preset with that name already exists."
+                                        else it.message ?: "Could not save export preset."
+                                }
+                                working = false
+                            }
+                        }, enabled = valid && Presets.validName(name) && !working)
+                    }
+                }
+                presetMessage?.let { Detail(it, error = true) }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Action("JPEG", { format = ExportFormat.Jpeg }, selected = format == ExportFormat.Jpeg)
-                    Action("16-bit TIFF", { format = ExportFormat.Tiff }, selected = format == ExportFormat.Tiff)
+                    Action("JPEG", { options = options.copy(format = ExportFormat.Jpeg) }, selected = options.format == ExportFormat.Jpeg)
+                    Action("16-bit TIFF", { options = options.copy(format = ExportFormat.Tiff) }, selected = options.format == ExportFormat.Tiff)
                 }
                 OutlinedTextField(
                     value = size,
@@ -804,16 +894,49 @@ private fun ExportDialog(initial: ExportOptions, count: Int, close: () -> Unit, 
                     singleLine = true,
                     isError = !validSize,
                 )
-                if (format == ExportFormat.Jpeg) {
-                    EditSlider("JPEG quality", quality.toFloat(), 1f..100f, quality.toString(), {}) {
-                        quality = it.roundToInt()
+                if (options.format == ExportFormat.Jpeg) {
+                    EditSlider("JPEG quality", options.jpegQuality.toFloat(), 1f..100f, options.jpegQuality.toString(), {}) {
+                        options = options.copy(jpegQuality = it.roundToInt())
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        options.filenameTemplate, { options = options.copy(filenameTemplate = it) },
+                        Modifier.weight(1f), label = { Text("Filename template") }, singleLine = true,
+                        isError = template == null,
+                    )
+                    Box {
+                        Action("Insert token ▾", { tokensOpen = true })
+                        EditorDropdown(tokensOpen, { tokensOpen = false }, photoViewport, Modifier.width(175.dp)) {
+                            for (token in ExportNameTemplate.tokenNames) {
+                                EditorDropdownItem("{$token}", selected = false) {
+                                    val suffix = "{$token}"
+                                    val pattern = options.filenameTemplate
+                                    options = options.copy(filenameTemplate = if (pattern.isEmpty()) suffix else "${pattern}_$suffix")
+                                    tokensOpen = false
+                                }
+                            }
+                        }
+                    }
+                }
+                val example = template?.stem(exampleSource?.nameWithoutExtension ?: "4T1A0277", 1, count, captureTime)
+                if (example != null) Detail("${example}.${options.format.extension}")
+                else Detail("Use a filename without path separators and choose tokens from the list.", error = true)
+                Box {
+                    Action("Metadata · ${options.metadata.label} ▾", { metadataOpen = true })
+                    EditorDropdown(metadataOpen, { metadataOpen = false }, photoViewport, Modifier.width(154.dp)) {
+                        for (policy in ExportMetadata.entries) {
+                            EditorDropdownItem(policy.label, selected = options.metadata == policy) {
+                                options = options.copy(metadata = policy)
+                                metadataOpen = false
+                            }
+                        }
                     }
                 }
             }
         },
         confirmButton = {
-            Action("Choose folder…", { submit(ExportOptions(format, edge ?: 0, quality)) },
-                enabled = validSize, primary = true)
+            Action("Choose folder…", { submit(current) }, enabled = valid && !working, primary = true)
         },
         dismissButton = { Action("Cancel", close) },
         containerColor = MaterialTheme.colorScheme.surface,

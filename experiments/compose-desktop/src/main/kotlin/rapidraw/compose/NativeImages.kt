@@ -38,7 +38,8 @@ interface PreviewLibrary : Library {
     fun raw_thumbnail(path: String, pixels: ByteArray, length: Long, dimensions: IntArray): Int
     fun preset_load(path: String, edit: FloatArray, editLength: Long, groups: IntArray): Int
     fun preset_save(path: String, edit: FloatArray, editLength: Long, groups: Int): Int
-    fun export_photo_configured(path: String, output: String, edit: FloatArray, editLength: Long,
+    fun export_capture_time(source: String, timestamp: ByteArray): Int
+    fun export_photo_configured_v2(path: String, output: String, edit: FloatArray, editLength: Long,
         settings: IntArray, request: Pointer): Int
 }
 

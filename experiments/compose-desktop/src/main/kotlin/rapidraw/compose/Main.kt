@@ -18,6 +18,7 @@ import java.awt.event.ComponentEvent
 import java.awt.event.WindowAdapter
 import java.awt.event.WindowEvent
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
 import javax.swing.AbstractAction
 import javax.swing.JComponent
@@ -288,6 +289,8 @@ internal class EditorState(
         sessions[photo.path]?.let { it.current != it.saved } == true
     }
     val exportCount: Int get() = if (marked.isNotEmpty()) marked.size else if (selected != null) 1 else 0
+    val exportExampleSource: Path? get() = if (marked.isEmpty()) selected?.path
+        else folderPhotos.firstOrNull { it.path in marked }?.path
     val canExport: Boolean get() = exportProgress == null && !cropping && exportCount > 0
     val hasUnsavedEdits: Boolean get() = sessions.values.any { it.current != it.saved }
     val previewLabel: String? get() = when {
@@ -391,16 +394,29 @@ internal class EditorState(
             }
             toggle -> {
                 val current = if (marked.isEmpty() && previous != null) setOf(previous) else marked
-                if (photo.path in current) current - photo.path else current + photo.path
+                if (photo.path in current) current.minusElement(photo.path) else current.plusElement(photo.path)
             }
             else -> emptySet()
         }
         if (!extend || anchor < 0) selectionAnchor = photo.path
-        select(index)
+        if (toggle && !extend && photo.path !in marked) {
+            val next = photos.indexOfFirst { it.path in marked }
+            if (next >= 0) {
+                select(next)
+            } else {
+                invalidateImage()
+                selectedIndex = -1
+                clearImage()
+                message = null
+            }
+        } else {
+            select(index)
+        }
     }
 
     fun selectAllInGrid() {
         marked = photos.mapTo(linkedSetOf()) { it.path }
+        if (selected == null && photos.isNotEmpty()) select(0)
     }
 
     fun flagSelected(flag: PhotoFlag) {
@@ -823,6 +839,7 @@ internal class EditorState(
 
     fun export(destination: Path, options: ExportOptions) {
         if (!canExport) return
+        val template = ExportNameTemplate.parse(options.filenameTemplate) ?: return
         val paths = if (marked.isEmpty()) listOfNotNull(selected?.path) else folderPhotos.map { it.path }.filter { it in marked }
         val snapshots = paths.map { it to sessions[it]?.current?.edit }
         val request = ExportRequest()
@@ -835,17 +852,20 @@ internal class EditorState(
         var failure: Throwable? = null
         io.launch {
             failure = runCatching {
-                for ((source, cached) in snapshots) {
+                require(Files.isDirectory(destination)) { "Choose an existing export folder." }
+                for ((index, entry) in snapshots.withIndex()) {
+                    val (source, cached) = entry
                     ensureActive()
                     if (request.cancelled) break
                     val progress = ExportProgress(completed, snapshots.size, source.fileName.toString())
                     EventQueue.invokeLater { if (!closed && exportRequest === request) exportProgress = progress }
                     val effective = cached ?: loadRecipe(source).edit
-                    val stem = source.nameWithoutExtension
+                    val time = if (template.needsCaptureTime) exportCaptureTime(source) else null
+                    val stem = template.stem(source.nameWithoutExtension, index + 1, snapshots.size, time)
                     val format = options.format
                     var target = destination.resolve("$stem.${format.extension}")
                     var suffix = 1
-                    while (Files.exists(target)) target = destination.resolve("${stem}_${suffix++}.${format.extension}")
+                    while (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) target = destination.resolve("${stem}_${suffix++}.${format.extension}")
                     request.write(source, target, effective, options)
                     completed++
                 }

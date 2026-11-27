@@ -17,6 +17,7 @@ glam = "=0.33.5"
 half = { version = "=2.7.1", features = ["bytemuck"] }
 image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png"] }
 include_dir = "=0.7.4"
+little_exif = "=0.6.23"
 log = "=0.4.34"
 moxcms = "=0.8.1"
 pollster = "=1.0.1"

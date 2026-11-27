@@ -37,6 +37,8 @@ val buildPreview = tasks.register<Exec>("buildPreview") {
         upstream.file("src/shaders/detail.wgsl"),
         upstream.file("src/shaders/color.wgsl"),
         upstream.file("src/shaders/demosaic.wgsl"),
+        upstream.file("src/metadata/photo_exif.rs"),
+        upstream.file("src/metadata/tiff_metadata.rs"),
         upstream.file("src/shaders/develop.wgsl"),
     )
     inputs.dir(upstream.dir("icc"))

@@ -15,6 +15,7 @@ mod color_edits;
 #[allow(dead_code)]
 mod decode;
 mod export;
+mod export_metadata;
 mod global_adjustments;
 mod histogram;
 mod lens;
@@ -31,6 +32,11 @@ mod recipe;
 mod render;
 mod renderer;
 mod sidecar;
+#[path = "../../../../src-tauri/src/metadata/photo_exif.rs"]
+mod photo_exif;
+#[allow(dead_code)]
+#[path = "../../../../src-tauri/src/metadata/tiff_metadata.rs"]
+mod tiff_metadata;
 mod white_balance_picker;
 
 use histogram::Histogram;

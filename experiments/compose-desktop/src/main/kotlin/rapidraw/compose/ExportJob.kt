@@ -2,10 +2,18 @@ package rapidraw.compose
 
 import java.nio.file.Path
 
+internal enum class ExportMetadata(val label: String, val code: Int) {
+    None("None", 0),
+    Exif("EXIF without GPS", 1),
+    ExifAndGps("EXIF and GPS", 2),
+}
+
 internal data class ExportOptions(
     val format: ExportFormat = ExportFormat.Jpeg,
     val longestEdge: Int = 0,
     val jpegQuality: Int = 94,
+    val filenameTemplate: String = ExportNameTemplate.DEFAULT,
+    val metadata: ExportMetadata = ExportMetadata.None,
 )
 
 internal data class ExportProgress(val completed: Int, val total: Int, val current: String? = null)
@@ -23,8 +31,8 @@ internal class ExportRequest : AutoCloseable {
     }
 
     fun write(source: Path, target: Path, edit: Edit, options: ExportOptions) {
-        val settings = intArrayOf(options.format.code, options.longestEdge, options.jpegQuality)
-        checkNative(nativeImages.export_photo_configured(
+        val settings = intArrayOf(options.format.code, options.longestEdge, options.jpegQuality, options.metadata.code)
+        checkNative(nativeImages.export_photo_configured_v2(
             source.toString(), target.toString(), edit.native(), Edit.NATIVE_LENGTH.toLong(), settings, request,
         ), "Could not export ${source.fileName}.")
     }

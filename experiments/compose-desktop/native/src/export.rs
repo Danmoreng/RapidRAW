@@ -14,6 +14,10 @@ use tiff::{
     tags::Tag,
 };
 
+use little_exif::ifd::ExifTagGroup;
+
+use crate::export_metadata::{ExportMetadata, is_cr3};
+use crate::tiff_metadata::{write_main_ifd, write_sub_ifd};
 use crate::raw::{DecodeRequest, develop_file, ffi_result, ffi_string};
 use crate::recipe::Edit;
 use crate::render::color_space::{OutputColorSpace, srgb_decode, srgb_encode};
@@ -27,10 +31,7 @@ struct ExportSource {
 }
 
 fn load_source(path: &Path, cancel: Option<(DecodeRequest, usize)>) -> Result<ExportSource> {
-    if path
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("cr3"))
-    {
+    if is_cr3(path) {
         let (decoded, color, _) = develop_file(path, cancel)?;
         let (width, height) = decoded.dimensions();
         let rgba = decoded
@@ -97,6 +98,7 @@ struct Options {
     tiff: bool,
     longest_edge: u32,
     jpeg_quality: u8,
+    metadata: ExportMetadata,
 }
 
 impl Options {
@@ -131,8 +133,9 @@ fn export(
     };
     check_cancel()?;
     ensure!(!destination.exists(), "The output file already exists.");
+    let source_path = source;
     let source =
-        load_source(source, cancel.clone()).context("Could not load the export source.")?;
+        load_source(source_path, cancel.clone()).context("Could not load the export source.")?;
     check_cancel()?;
     let [left, top, right, bottom] = edit.crop;
     let cropped_width = (source.width as f32 * (right - left)).round().max(1.0) as u32;
@@ -260,6 +263,8 @@ fn export(
         None
     };
     check_cancel()?;
+    let metadata = options.metadata.collect(source_path, [output_width, output_height]);
+    check_cancel()?;
     let icc = OutputColorSpace::Srgb.icc_profile();
     let parent = destination
         .parent()
@@ -271,8 +276,17 @@ fn export(
             (srgb_encode(linear) * 65535.0).round() as u16
         });
         let mut encoder = TiffEncoder::new(file.as_file_mut())?;
+        let exif = write_sub_ifd(&mut encoder, metadata.as_ref(), ExifTagGroup::EXIF)
+            .map_err(|message| anyhow!("{message}"))?;
+        let gps = write_sub_ifd(&mut encoder, metadata.as_ref(), ExifTagGroup::GPS)
+            .map_err(|message| anyhow!("{message}"))?;
         let mut output = encoder.new_image::<RGB16>(output_width, output_height)?;
-        output.encoder().write_tag(Tag::IccProfile, icc)?;
+        if let Some(meta) = metadata.as_ref() {
+            write_main_ifd(output.encoder(), Some(meta), exif, gps, Some(icc))
+                .map_err(|message| anyhow!("{message}"))?;
+        } else {
+            output.encoder().write_tag(Tag::IccProfile, icc)?;
+        }
         output.write_data(&pixels)?;
     } else {
         let pixels = encode_output(resized.as_ref(), &mapped, padded, width, |linear| {
@@ -283,6 +297,9 @@ fn export(
             options.jpeg_quality,
         );
         encoder.set_icc_profile(icc.to_vec())?;
+        if let Some(metadata) = metadata {
+            encoder.set_exif_metadata(metadata.encode()?)?;
+        }
         encoder.encode(
             &pixels,
             output_width,
@@ -370,6 +387,7 @@ unsafe extern "C" fn export_photo_v2(
                 tiff: format == 1,
                 longest_edge: 0,
                 jpeg_quality: 94,
+                metadata: ExportMetadata::None,
             },
             None,
         )?;
@@ -386,12 +404,34 @@ unsafe extern "C" fn export_photo_configured(
     settings: *const [c_int; 3],
     request: *const DecodeRequest,
 ) -> c_int {
+    let settings = unsafe { settings.as_ref() }.map(|&[format, edge, quality]| [format, edge, quality, 0]);
+    configured_export(source, destination, edit, edit_length, settings, request)
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn export_photo_configured_v2(
+    source: *const c_char,
+    destination: *const c_char,
+    edit: *const [f32; Edit::LENGTH],
+    edit_length: usize,
+    settings: *const [c_int; 4],
+    request: *const DecodeRequest,
+) -> c_int {
+    configured_export(source, destination, edit, edit_length, unsafe { settings.as_ref().copied() }, request)
+}
+
+fn configured_export(
+    source: *const c_char,
+    destination: *const c_char,
+    edit: *const [f32; Edit::LENGTH],
+    edit_length: usize,
+    settings: Option<[c_int; 4]>,
+    request: *const DecodeRequest,
+) -> c_int {
     ffi_result(1, || {
-        ensure!(
-            !edit.is_null() && edit_length == Edit::LENGTH && !settings.is_null(),
-            "Invalid export parameters."
-        );
-        let [format, longest_edge, jpeg_quality] = unsafe { *settings };
+        ensure!(!edit.is_null() && edit_length == Edit::LENGTH, "Invalid export parameters.");
+        let [format, longest_edge, jpeg_quality, metadata] =
+            settings.context("Invalid export options.")?;
         ensure!(
             (0..=1).contains(&format) && longest_edge >= 0 && (1..=100).contains(&jpeg_quality),
             "Invalid export options."
@@ -405,6 +445,7 @@ unsafe extern "C" fn export_photo_configured(
                 tiff: format == 1,
                 longest_edge: longest_edge as u32,
                 jpeg_quality: jpeg_quality as u8,
+                metadata: ExportMetadata::from_code(metadata)?,
             },
             cancel,
         )?;

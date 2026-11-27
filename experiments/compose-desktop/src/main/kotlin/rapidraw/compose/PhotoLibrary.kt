@@ -68,20 +68,41 @@ internal data class Photo(
         }
 }
 
-internal enum class PhotoSort(val label: String) {
-    NameAscending("Name A–Z"), NameDescending("Name Z–A"),
-    CaptureNewest("Newest capture first"), CaptureOldest("Oldest capture first");
+internal enum class PhotoColumn(val label: String) {
+    Name("Photo"), Captured("Captured"), Iso("ISO"), Aperture("Aperture"), Shutter("Shutter"), FocalLength("Focal length"),
+}
+
+internal data class PhotoSort(val column: PhotoColumn, val descending: Boolean = false) {
+    val label: String get() = when (column) {
+        PhotoColumn.Name -> if (descending) "Name Z–A" else "Name A–Z"
+        PhotoColumn.Captured -> if (descending) "Newest capture first" else "Oldest capture first"
+        else -> "${column.label} ${if (descending) "↓" else "↑"}"
+    }
 
     fun order(photos: List<Photo>, metadata: Map<Path, PhotoMetadata>): List<Photo> {
         val name = compareBy<Photo>({ it.path.name.lowercase(Locale.ROOT) }, { it.path.name })
         val byName = name.thenBy { it.id.copy }
-        fun date(photo: Photo) = metadata[photo.path]?.captured
-        return when (this) {
-            NameAscending -> photos.sortedWith(byName)
-            NameDescending -> photos.sortedWith(name.reversed().thenBy { it.id.copy })
-            CaptureNewest -> photos.sortedWith(compareBy<Photo, LocalDateTime?>(nullsLast(reverseOrder()), ::date).then(byName))
-            CaptureOldest -> photos.sortedWith(compareBy<Photo, LocalDateTime?>(nullsLast(naturalOrder()), ::date).then(byName))
+        fun <T : Comparable<T>> exif(value: (PhotoMetadata) -> T?): Comparator<Photo> {
+            val direction = if (descending) reverseOrder<T>() else naturalOrder()
+            return compareBy<Photo, T?>(nullsLast(direction)) { metadata[it.path]?.let(value) }.then(byName)
         }
+        val order = when (column) {
+            PhotoColumn.Name -> if (descending) name.reversed().thenBy { it.id.copy } else byName
+            PhotoColumn.Captured -> exif(PhotoMetadata::captured)
+            PhotoColumn.Iso -> exif(PhotoMetadata::iso)
+            PhotoColumn.Aperture -> exif(PhotoMetadata::aperture)
+            PhotoColumn.Shutter -> exif(PhotoMetadata::seconds)
+            PhotoColumn.FocalLength -> exif(PhotoMetadata::focalLength)
+        }
+        return photos.sortedWith(order)
+    }
+
+    companion object {
+        val NameAscending = PhotoSort(PhotoColumn.Name)
+        val choices = listOf(
+            NameAscending, PhotoSort(PhotoColumn.Name, true),
+            PhotoSort(PhotoColumn.Captured, true), PhotoSort(PhotoColumn.Captured),
+        ) + PhotoColumn.entries.drop(2).flatMap { listOf(PhotoSort(it), PhotoSort(it, true)) }
     }
 }
 
@@ -89,16 +110,16 @@ internal data class PhotoMetadata(
     val captured: LocalDateTime?, val seconds: Double?, val aperture: Double?,
     val iso: Int?, val focalLength: Double?,
 ) {
-    val settings: String get() = listOfNotNull(
-        seconds?.let {
-            if (it >= 1.0) "${decimal(it)} s"
-            else if (1.0 / it < Int.MAX_VALUE) "1/${(1.0 / it).roundToInt()} s"
-            else null
-        },
-        aperture?.let { "ƒ/${decimal(it)}" },
-        iso?.let { "ISO $it" },
-        focalLength?.let { "${decimal(it)} mm" },
-    ).joinToString(" · ")
+    val shutterLabel: String? get() = seconds?.let {
+        if (it >= 1.0) "${decimal(it)} s"
+        else if (1.0 / it < Int.MAX_VALUE) "1/${(1.0 / it).roundToInt()} s"
+        else null
+    }
+    val apertureLabel: String? get() = aperture?.let { "ƒ/${decimal(it)}" }
+    val focalLengthLabel: String? get() = focalLength?.let { "${decimal(it)} mm" }
+    val captureLabel: String? get() = captured?.toString()?.replace('T', ' ')
+    val settings: String get() = listOfNotNull(shutterLabel, apertureLabel, iso?.let { "ISO $it" }, focalLengthLabel)
+        .joinToString(" · ")
 
     private fun decimal(value: Double): String = String.format(Locale.ROOT, "%.1f", value).removeSuffix(".0")
 }

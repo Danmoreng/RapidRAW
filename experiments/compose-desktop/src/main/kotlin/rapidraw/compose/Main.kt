@@ -51,7 +51,8 @@ fun main(args: Array<String>) {
     val pattern = args.singleOrNull() == "--test-pattern"
     val initialFolder = args.singleOrNull()?.takeUnless { pattern }?.let(Path::of)
     require(args.size <= 1) { "Pass one photo folder or --test-pattern." }
-    val layout = if (pattern) WorkspaceLayout() else WorkspaceLayout.load()
+    val saved = if (pattern) WorkspaceLayout() else WorkspaceLayout.load()
+    val layout = initialFolder?.let(saved::withSource) ?: saved
     val folder = initialFolder?.toAbsolutePath()?.normalize() ?: layout.folder?.takeIf { Files.isDirectory(it) }
     EventQueue.invokeLater { openEditor(folder, layout, pattern) }
 }
@@ -97,7 +98,10 @@ private fun openEditor(initialFolder: Path?, layout: WorkspaceLayout, pattern: B
 
     val dialogs = SystemDialogs(window, state::showNotice)
     val chooseFolder = {
-        dialogs.chooseFolder("Open photo folder", state.folder, "_Open") { state.openFolder(it) }
+        dialogs.chooseFolder("Open photo folder", state.folder, "_Open") { folder ->
+            workspace.addSource(folder)
+            state.openFolder(folder)
+        }
     }
     val exportFolder: (ExportOptions) -> Unit = { options ->
         EventQueue.invokeLater {
@@ -425,7 +429,7 @@ internal class EditorState(
                 EventQueue.invokeLater {
                     if (closed || generation != folderGeneration) return@invokeLater
                     photoMetadata = photoMetadata + metadata
-                    if (photoSort == PhotoSort.CaptureNewest || photoSort == PhotoSort.CaptureOldest) updateFilteredPhotos()
+                    if (photoSort.column != PhotoColumn.Name) updateFilteredPhotos()
                 }
                 yield()
             }

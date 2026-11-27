@@ -202,7 +202,7 @@ internal fun EditorScreen(
             if (culling != null) {
                 CullPanel(state, viewport, culling, Modifier.weight(1f).fillMaxWidth()) { showExport = true }
             } else if (state.libraryVisible) {
-                PhotoGrid(state, viewport.component, Modifier.weight(1f).fillMaxWidth(), chooseFolder) { showExport = true }
+                PhotoGrid(state, workspace, viewport.component, Modifier.weight(1f).fillMaxWidth(), chooseFolder) { showExport = true }
             } else {
                 EditorPanels(state, viewport, workspace, Modifier.weight(1f).fillMaxWidth(),
                     chooseFolder, { showExport = true }, fullscreen, toggleFullscreen)
@@ -257,7 +257,8 @@ private fun EditorPanels(
         val handle = Modifier.width(dockHandleSize).fillMaxHeight()
 
         Row(Modifier.fillMaxSize()) {
-            if (libraryOpen) LibraryPanel(state, viewport.component, Modifier.width(libraryWidth).fillMaxHeight(), chooseFolder)
+            if (libraryOpen) LibraryPanel(state, workspace, viewport.component,
+                Modifier.width(libraryWidth).fillMaxHeight(), chooseFolder)
             val libraryLimit = (availablePanelsWidth - adjustmentWidth).coerceAtLeast(minimumLibraryWidth)
             DockHandle(DockPanel.Library, workspace, handle, libraryWidth, minimumLibraryWidth..libraryLimit, startResize) { width ->
                 workspace.update { copy(libraryWidth = width.value) }
@@ -376,9 +377,12 @@ private fun DockHandle(
 }
 
 @Composable
-private fun LibraryPanel(state: EditorState, photoViewport: Container, modifier: Modifier, chooseFolder: () -> Unit) {
+private fun LibraryPanel(
+    state: EditorState, workspace: WorkspaceUi, photoViewport: Container, modifier: Modifier, chooseFolder: () -> Unit,
+) {
     Island(modifier, padding = 7.dp, spacing = 4.dp) {
         Action("Open folder…", chooseFolder)
+        FolderSources(workspace, state.folder, { state.openFolder(it) }, Modifier.fillMaxWidth(), compact = true)
         val folder = state.folder
         if (folder == null) {
             return@Island

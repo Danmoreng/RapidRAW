@@ -40,7 +40,15 @@ internal data class WorkspaceLayout(
     val maximized: Boolean = false,
     val folder: Path? = null,
     val photo: String? = null,
+    val sources: List<Path> = emptyList(),
+    val photoTable: Boolean = false,
 ) {
+    fun withSource(path: Path): WorkspaceLayout {
+        val source = path.toAbsolutePath().normalize()
+        if (sources.any { source.startsWith(it) }) return this
+        return copy(sources = sources + listOf(source))
+    }
+
     companion object {
         private val path: Path get() = composeConfigDirectory.resolve("workspace.properties")
 
@@ -49,6 +57,13 @@ internal data class WorkspaceLayout(
             Files.newInputStream(path).use(values::load)
             val defaults = WorkspaceLayout()
             fun width(key: String) = values.getProperty(key)?.toFloatOrNull()?.takeIf { it in 100f..10000f }
+            fun path(key: String): Path? = values.getProperty(key)?.let {
+                runCatching { Path.of(it).toAbsolutePath().normalize() }.getOrNull()
+            }
+            val folder = path("folder")
+            val sourceCount = values.getProperty("sourceCount")?.toIntOrNull()?.coerceIn(0, values.size)
+            val sources = if (sourceCount == null) listOfNotNull(folder)
+                else (0 until sourceCount).mapNotNull { path("source.$it") }.distinct()
             WorkspaceLayout(
                 libraryWidth = width("libraryWidthDp"),
                 adjustmentWidth = width("adjustmentWidthDp"),
@@ -65,8 +80,10 @@ internal data class WorkspaceLayout(
                 windowWidth = values.getProperty("windowWidth")?.toIntOrNull()?.coerceIn(1, 20000) ?: defaults.windowWidth,
                 windowHeight = values.getProperty("windowHeight")?.toIntOrNull()?.coerceIn(1, 20000) ?: defaults.windowHeight,
                 maximized = values.getProperty("maximized") == "true",
-                folder = values.getProperty("folder")?.let { runCatching { Path.of(it) }.getOrNull() },
+                folder = folder,
                 photo = values.getProperty("photo"),
+                sources = sources,
+                photoTable = values.getProperty("photoTable") == "true",
             )
         }.getOrDefault(WorkspaceLayout())
     }
@@ -86,6 +103,9 @@ internal data class WorkspaceLayout(
             setProperty("maximized", maximized.toString())
             folder?.let { setProperty("folder", it.toString()) }
             photo?.let { setProperty("photo", it) }
+            setProperty("sourceCount", sources.size.toString())
+            for ((index, source) in sources.withIndex()) setProperty("source.$index", source.toString())
+            setProperty("photoTable", photoTable.toString())
         }
         Files.createDirectories(destination.parent)
         val temporary = Files.createTempFile(destination.parent, "workspace-", ".tmp")
@@ -109,6 +129,10 @@ internal class WorkspaceUi(initial: WorkspaceLayout) {
     fun update(transform: WorkspaceLayout.() -> WorkspaceLayout) {
         layout = layout.transform()
     }
+
+    fun addSource(path: Path) = update { withSource(path) }
+
+    fun removeSource(path: Path) = update { copy(sources = sources.filterNot { it == path }) }
 
     fun toggle(section: ToolSection) {
         update { copy(expanded = if (section in expanded) expanded - section else expanded + section) }

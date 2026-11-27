@@ -38,6 +38,16 @@ pub(crate) struct ThumbnailRenderer {
 
 impl ThumbnailRenderer {
     pub(crate) fn new(luts: Option<SharedLuts>) -> Result<Self> {
+        Self::with_decode_threads(luts, 2)
+    }
+
+    pub(crate) fn for_semantic_index() -> Result<Self> {
+        let threads = std::thread::available_parallelism()
+            .map_or(2, |cores| cores.get().div_ceil(4).min(8));
+        Self::with_decode_threads(None, threads)
+    }
+
+    fn with_decode_threads(luts: Option<SharedLuts>, threads: usize) -> Result<Self> {
         let adapter = pollster::block_on(vulkan_instance().request_adapter(
             &wgpu::RequestAdapterOptions {
                 power_preference: wgpu::PowerPreference::HighPerformance,
@@ -46,7 +56,7 @@ impl ThumbnailRenderer {
         ))?;
         let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
         let renderer = Renderer::new(&device, TARGET_FORMAT, "export_main", luts.clone());
-        let decoding = rayon::ThreadPoolBuilder::new().num_threads(2).build()?;
+        let decoding = rayon::ThreadPoolBuilder::new().num_threads(threads).build()?;
         Ok(Self {
             decoding,
             device,

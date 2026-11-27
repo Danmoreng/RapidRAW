@@ -124,7 +124,7 @@ impl SemanticModel {
         let rgb = if is_cr3(path) {
             if self.raw.is_none() {
                 self.raw = Some(
-                    ThumbnailRenderer::new(None)
+                    ThumbnailRenderer::for_semantic_index()
                         .context("Could not initialize the RAW embedding preview.")?,
                 );
             }

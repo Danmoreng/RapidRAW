@@ -14,6 +14,7 @@ use serde_json::Value;
 
 use crate::raw::{ffi_result, ffi_string};
 
+mod backup;
 mod folder;
 mod imported_photo;
 mod inventory;
@@ -112,6 +113,10 @@ enum Request {
         path: String,
         #[serde(default)]
         allow_missing: bool,
+    },
+    Backup {
+        destination: String,
+        lut_directory: String,
     },
 }
 
@@ -250,6 +255,12 @@ impl Catalog {
                 path,
                 allow_missing,
             } => serde_json::to_value(self.relink_root(&root, Path::new(&path), allow_missing)?)?,
+            Request::Backup {
+                destination,
+                lut_directory,
+            } => serde_json::to_value(
+                self.backup(Path::new(&destination), Path::new(&lut_directory))?,
+            )?,
         })
     }
 }
@@ -342,4 +353,20 @@ unsafe extern "C" fn catalog_free_result(value: *mut c_char) {
     if !value.is_null() {
         drop(unsafe { CString::from_raw(value) });
     }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn catalog_restore_backup(
+    source: *const c_char,
+    destination: *const c_char,
+    out: *mut *mut c_char,
+) -> c_int {
+    ffi_result(1, || {
+        let source = Path::new(unsafe { ffi_string(source)? });
+        let destination = Path::new(unsafe { ffi_string(destination)? });
+        let out = unsafe { out.as_mut() }.context("Missing catalogue result output.")?;
+        let reply = serde_json::to_vec(&backup::restore(source, destination)?)?;
+        *out = CString::new(reply)?.into_raw();
+        Ok(0)
+    })
 }

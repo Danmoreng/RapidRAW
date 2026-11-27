@@ -222,15 +222,7 @@ impl LutStore {
         if let Some(asset) = self.lookup(id) {
             return Ok(asset);
         }
-        let bytes = read_bounded(&self.path(id), MAX_SOURCE_BYTES)
-            .context("The saved LUT is unavailable.")?;
-        let (name_end, _) = archive_name(&bytes)?;
-        let payload = &bytes[name_end..];
-        ensure!(
-            LutId::of(payload) == id,
-            "The saved LUT content does not match its identifier."
-        );
-        self.insert(id, asset_from_payload(payload)?)
+        self.insert(id, read_archive(&self.path(id), id)?)
     }
 
     fn import(&self, path: &Path) -> Result<LutId> {
@@ -275,6 +267,21 @@ impl LutStore {
         self.insert(id, asset)?;
         Ok(id)
     }
+}
+
+pub(crate) fn validate_archive(path: &Path, id: LutId) -> Result<()> {
+    read_archive(path, id).map(drop)
+}
+
+fn read_archive(path: &Path, id: LutId) -> Result<LutAsset> {
+    let bytes = read_bounded(path, MAX_SOURCE_BYTES).context("The saved LUT is unavailable.")?;
+    let (name_end, _) = archive_name(&bytes)?;
+    let payload = &bytes[name_end..];
+    ensure!(
+        LutId::of(payload) == id,
+        "The saved LUT content does not match its identifier."
+    );
+    asset_from_payload(payload)
 }
 
 fn read_bounded(path: &Path, max: u64) -> Result<Vec<u8>> {

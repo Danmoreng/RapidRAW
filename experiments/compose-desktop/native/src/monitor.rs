@@ -1,66 +1,8 @@
-use std::ffi::{c_char, c_int, c_long, c_uchar, c_ulong, c_void};
-use std::ptr;
-
 use anyhow::{Context, Result, anyhow};
 use half::f16;
 use moxcms::{ColorProfile, Layout, RenderingIntent, TransformOptions};
 
-#[link(name = "X11")]
-unsafe extern "C" {
-    fn XDefaultRootWindow(display: *mut c_void) -> c_ulong;
-    fn XInternAtom(display: *mut c_void, name: *const c_char, only_if_exists: c_int) -> c_ulong;
-    fn XGetWindowProperty(
-        display: *mut c_void,
-        window: c_ulong,
-        property: c_ulong,
-        offset: c_long,
-        length: c_long,
-        delete: c_int,
-        requested_type: c_ulong,
-        actual_type: *mut c_ulong,
-        format: *mut c_int,
-        count: *mut c_ulong,
-        bytes_after: *mut c_ulong,
-        value: *mut *mut c_uchar,
-    ) -> c_int;
-    fn XFree(ptr: *mut c_void) -> c_int;
-}
-
-fn root_profile(display: *mut c_void) -> Option<Vec<u8>> {
-    unsafe {
-        let property = XInternAtom(display, c"_ICC_PROFILE".as_ptr(), 1);
-        if property == 0 {
-            return None;
-        }
-        let mut actual_type = 0;
-        let mut format = 0;
-        let mut count = 0;
-        let mut remaining = 0;
-        let mut bytes = ptr::null_mut();
-        let status = XGetWindowProperty(
-            display,
-            XDefaultRootWindow(display),
-            property,
-            0,
-            4 * 1024 * 1024,
-            0,
-            0,
-            &mut actual_type,
-            &mut format,
-            &mut count,
-            &mut remaining,
-            &mut bytes,
-        );
-        if bytes.is_null() {
-            return None;
-        }
-        let result =
-            (status == 0 && actual_type != 0 && format == 8 && count > 0 && remaining == 0)
-                .then(|| std::slice::from_raw_parts(bytes, count as usize).to_vec());
-        XFree(bytes.cast());
-        result
-    }
-}
+use crate::platform::{NAME, PreviewWindow};
 
 fn build_lut(profile: &[u8], size: u32) -> Result<Vec<[f16; 4]>> {
     let target = ColorProfile::new_from_slice(profile).map_err(|e| anyhow!("{e}"))?;
@@ -107,12 +49,12 @@ pub(crate) struct MonitorLut {
 }
 
 impl MonitorLut {
-    pub fn new(display: *mut c_void, device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+    pub fn new(window: &PreviewWindow, device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
         let profile = match std::env::var_os("RAPIDRAW_MONITOR_PROFILE") {
             Some(path) => std::fs::read(path)
                 .context("Could not read the configured monitor profile")
                 .map(Some),
-            None => Ok(root_profile(display)),
+            None => Ok(window.monitor_profile()),
         };
         let lut = match profile.and_then(|profile| profile.map(|p| build_lut(&p, 33)).transpose()) {
             Ok(lut) => lut,
@@ -148,9 +90,9 @@ impl MonitorLut {
                 },
                 extent,
             );
-            eprintln!("Display color: monitor ICC applied on X11");
+            eprintln!("Display color: monitor ICC applied on {NAME}");
         } else {
-            eprintln!("Display color: sRGB (no usable X11 monitor ICC)");
+            eprintln!("Display color: sRGB (no usable {NAME} monitor ICC)");
         }
         Self {
             view: texture.create_view(&Default::default()),

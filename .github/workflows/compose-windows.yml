@@ -1,0 +1,70 @@
+name: Compose Windows Portable
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [experiment/compose-desktop]
+    paths:
+      - 'experiments/compose-desktop/**'
+      - 'src-tauri/**'
+      - '.github/workflows/compose-windows.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: windows-latest
+    env:
+      RUSTUP_TOOLCHAIN: '1.98.0'
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: experiments/compose-desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          architecture: x64
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.9.0'
+
+      - name: Build the portable editor
+        run: |
+          rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal
+          rustc -Vv
+          gradle --no-daemon packagePortableWindows
+
+      - name: Check the archive and load the packaged DLL
+        run: |
+          $archive = 'build/compose/portable/rapidraw-compose-windows-x64.zip'
+          $directory = Join-Path $env:RUNNER_TEMP 'RapidRAW Portable Prüfung'
+          Expand-Archive -LiteralPath $archive -DestinationPath $directory
+          $app = Join-Path $directory 'RapidRAW-Compose'
+          if (-not (Test-Path -LiteralPath (Join-Path $app 'RapidRAW-Compose.exe'))) {
+            throw 'The Compose launcher is missing.'
+          }
+          if (-not (Test-Path -LiteralPath (Join-Path $app 'runtime/bin/java.dll'))) {
+            throw 'The JVM is missing.'
+          }
+          $library = @(Get-ChildItem -LiteralPath $app -Recurse -File -Filter rapidraw_compose_preview.dll)
+          if ($library.Count -ne 1) {
+            throw 'Expected one staged Rust DLL.'
+          }
+          $handle = [System.Runtime.InteropServices.NativeLibrary]::Load($library[0].FullName)
+          try {
+            foreach ($symbol in @('preview_create', 'windows_choose_folder', 'export_photo_configured_v3')) {
+              [void][System.Runtime.InteropServices.NativeLibrary]::GetExport($handle, $symbol)
+            }
+          } finally {
+            [System.Runtime.InteropServices.NativeLibrary]::Free($handle)
+          }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rapidraw-compose-windows-x64
+          path: experiments/compose-desktop/build/compose/portable/rapidraw-compose-windows-x64.zip
+          if-no-files-found: error

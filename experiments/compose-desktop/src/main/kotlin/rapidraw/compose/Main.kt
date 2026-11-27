@@ -8,6 +8,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.awt.ComposePanel
 import androidx.compose.ui.graphics.ImageBitmap
+import com.sun.jna.Platform
 import java.awt.Color
 import java.awt.Dimension
 import java.awt.EventQueue
@@ -44,7 +45,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.yield
 
 fun main(args: Array<String>) {
-    check(System.getenv("DISPLAY")?.isNotBlank() == true) { "An X11 display is required." }
+    if (!Platform.isWindows()) {
+        check(System.getenv("DISPLAY")?.isNotBlank() == true) { "An X11 display is required on Linux." }
+    }
     // The renderers own their canvases. AWT must not paint over them during a resize.
     System.setProperty("sun.awt.noerasebackground", "true")
     // Dropdowns need their own window to appear above the native Vulkan canvas.

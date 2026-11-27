@@ -2,14 +2,14 @@ package rapidraw.compose
 
 import com.sun.jna.Library
 import com.sun.jna.Native
-import com.sun.jna.NativeLong
 import com.sun.jna.Pointer
 import com.sun.jna.ptr.PointerByReference
+import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.atomic.AtomicInteger
 
 interface PreviewLibrary : Library {
-    fun preview_create(window: NativeLong, clipWindow: NativeLong): Pointer?
+    fun preview_create(window: Pointer, clipWindow: Pointer): Pointer?
     fun preview_upload(preview: Pointer, width: Int, height: Int, rgba: ByteArray, length: Int): Int
     fun preview_upload_camera(preview: Pointer, width: Int, height: Int, rgba: ByteArray, length: Int): Int
     fun preview_upload_raw(preview: Pointer, raw: Pointer): Int
@@ -24,6 +24,10 @@ interface PreviewLibrary : Library {
     fun preview_start_histogram_v3(preview: Pointer, edit: FloatArray, editLength: Long, mode: Int, compare: Int): Int
     fun preview_poll_histogram(preview: Pointer, counts: IntArray): Int
     fun preview_destroy(preview: Pointer)
+    fun windows_choose_folder(owner: Pointer, title: String, initial: String?, accept: String,
+        output: PointerByReference): Int
+    fun windows_free_folder(path: Pointer)
+    fun windows_confirm_discard(owner: Pointer): Int
     fun image_error(): String?
     fun raw_request_create(): Pointer
     fun raw_request_update(request: Pointer, generation: Long)
@@ -72,8 +76,13 @@ interface PreviewLibrary : Library {
 }
 
 internal val nativeImages: PreviewLibrary by lazy {
-    val path = System.getProperty("rapidraw.preview.library") ?: error("Native preview library is missing.")
-    Native.load(path, PreviewLibrary::class.java)
+    val path = System.getProperty("rapidraw.preview.library")?.let(Path::of)
+        ?: System.getProperty("compose.application.resources.dir")?.let { resources ->
+            Path.of(resources, "native", System.mapLibraryName("rapidraw_compose_preview"))
+        }
+        ?: error("The native preview library location is missing.")
+    check(Files.isRegularFile(path)) { "Native preview library is missing: $path" }
+    Native.load(path.toAbsolutePath().toString(), PreviewLibrary::class.java, mapOf(Library.OPTION_STRING_ENCODING to "UTF-8"))
 }
 
 internal fun checkNative(status: Int, fallback: String) {

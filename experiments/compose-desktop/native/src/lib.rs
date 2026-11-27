@@ -1,5 +1,5 @@
-use std::ffi::{c_int, c_ulong, c_void};
-use std::ptr::{self, NonNull};
+use std::ffi::{c_int, c_void};
+use std::ptr;
 use std::slice;
 use std::sync::{
     Arc,
@@ -8,7 +8,6 @@ use std::sync::{
 use std::time::Instant;
 
 use anyhow::{Context, Result, anyhow, ensure};
-use raw_window_handle::{RawDisplayHandle, RawWindowHandle, XlibDisplayHandle, XlibWindowHandle};
 use wgpu::CurrentSurfaceTexture;
 
 mod color_edits;
@@ -35,6 +34,7 @@ mod lens_warp;
 mod line_math;
 mod monitor;
 mod perspective;
+mod platform;
 mod preset;
 mod raw;
 mod recipe;
@@ -57,36 +57,12 @@ mod white_balance_picker;
 use healing::PreparedHealing;
 use histogram::Histogram;
 use monitor::MonitorLut;
+use platform::PreviewWindow;
 use raw::{RawFrame, ffi_result};
 use recipe::Edit;
 use renderer::{Picture, Renderer, SourceColor, Viewing, photo_matte, vulkan_instance};
 
 const MAX_CULL_PHOTOS: usize = 6;
-
-#[link(name = "X11")]
-unsafe extern "C" {
-    fn XOpenDisplay(name: *const std::ffi::c_char) -> *mut c_void;
-    fn XDefaultScreen(display: *mut c_void) -> c_int;
-    fn XCloseDisplay(display: *mut c_void) -> c_int;
-    fn XSetWindowBackground(display: *mut c_void, window: c_ulong, pixel: c_ulong) -> c_int;
-    fn XFlush(display: *mut c_void) -> c_int;
-}
-
-struct X11Display(NonNull<c_void>);
-
-impl X11Display {
-    fn open() -> Result<Self> {
-        NonNull::new(unsafe { XOpenDisplay(ptr::null()) })
-            .map(Self)
-            .ok_or_else(|| anyhow!("Could not open the X11 display."))
-    }
-}
-
-impl Drop for X11Display {
-    fn drop(&mut self) {
-        unsafe { XCloseDisplay(self.0.as_ptr()) };
-    }
-}
 
 fn trace_vulkan<T>(enabled: bool, operation: &str, run: impl FnOnce() -> T) -> T {
     if !enabled {
@@ -119,9 +95,8 @@ struct Preview {
     device_lost: Arc<AtomicBool>,
     trace: bool,
     trace_vulkan_calls: bool,
-    // Resources and surface are dropped before the X connection.
-    _display: X11Display,
-    // The Vulkan loader must remain alive while X11 runs its driver close hooks.
+    // Drop graphics resources before the native window connection and Vulkan loader.
+    _window: PreviewWindow,
     _instance: wgpu::Instance,
 }
 
@@ -187,30 +162,11 @@ impl Compare {
 }
 
 impl Preview {
-    fn new(window: c_ulong, clip_window: c_ulong, trace_vulkan_calls: bool) -> Result<Self> {
-        let display = X11Display::open()?;
-        // The X11 child made visible by a moving clip must match the cleared swapchain.
-        unsafe {
-            for child in [window, clip_window]
-                .into_iter()
-                .filter(|child| *child != 0)
-            {
-                XSetWindowBackground(display.0.as_ptr(), child, 0x232323);
-            }
-            XFlush(display.0.as_ptr());
-        }
-        let screen = unsafe { XDefaultScreen(display.0.as_ptr()) };
+    fn new(window: *mut c_void, clip_window: *mut c_void, trace_vulkan_calls: bool) -> Result<Self> {
         let instance = vulkan_instance();
-        // The AWT Canvas peer is alive until preview_destroy.
-        let surface = unsafe {
-            instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
-                raw_display_handle: Some(RawDisplayHandle::Xlib(XlibDisplayHandle::new(
-                    Some(display.0),
-                    screen,
-                ))),
-                raw_window_handle: RawWindowHandle::Xlib(XlibWindowHandle::new(window)),
-            })
-        }?;
+        let window = PreviewWindow::new(window, clip_window)?;
+        // The window connection and AWT Canvas peer remain alive until preview_destroy.
+        let surface = unsafe { window.surface(&instance) }?;
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             compatible_surface: Some(&surface),
             power_preference: wgpu::PowerPreference::HighPerformance,
@@ -243,7 +199,7 @@ impl Preview {
                 eprintln!("RapidRAW Vulkan device lost: {message}");
             }
         });
-        let monitor = MonitorLut::new(display.0.as_ptr(), &device, &queue);
+        let monitor = MonitorLut::new(&window, &device, &queue);
         let renderer = Renderer::new(&device, config.format, "fragment_main");
         let reference = renderer.with_separate_parameters(&device);
         let histogram = Histogram::new(&device);
@@ -272,7 +228,7 @@ impl Preview {
             device_lost,
             trace: std::env::var_os("RAPIDRAW_COMPOSE_TRACE").is_some(),
             trace_vulkan_calls,
-            _display: display,
+            _window: window,
             _instance: instance,
         })
     }
@@ -607,7 +563,7 @@ impl Preview {
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn preview_create(window: c_ulong, clip_window: c_ulong) -> *mut Preview {
+extern "C" fn preview_create(window: *mut c_void, clip_window: *mut c_void) -> *mut Preview {
     ffi_result(ptr::null_mut(), || {
         let trace = std::env::var_os("RAPIDRAW_VULKAN_DIAGNOSTICS").is_some_and(|v| v == "1");
         let preview = trace_vulkan(trace, "preview.create", || {

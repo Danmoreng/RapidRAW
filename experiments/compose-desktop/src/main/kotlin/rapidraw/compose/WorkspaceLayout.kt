@@ -9,10 +9,6 @@ import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.util.Properties
 
-internal val composeConfigDirectory: Path
-    get() = (System.getenv("XDG_CONFIG_HOME")?.takeIf { it.isNotBlank() }?.let(Path::of)
-        ?: Path.of(System.getProperty("user.home"), ".config")).resolve("rapidraw-compose")
-
 internal enum class ToolSection(val label: String) {
     Basic("Basic"), Curves("Curves"), Mixer("Color mixer"), Detail("Detail"), Lens("Lens correction"), File("File");
 

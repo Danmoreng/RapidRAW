@@ -10,7 +10,21 @@ Use Linux x86-64 with an X11 session, a Vulkan-capable driver, the X11 client de
 gradle run
 ```
 
-Gradle builds the Rust library and opens the editor. Use **Open folder…** in the left panel or **Ctrl+O** to browse CR3, JPEG and PNG files. Folder selection, export destination selection, and the discard confirmation use the desktop GTK dialogs. Full-resolution CR3 development uses RapidRAW and Rawler. If RAW development fails, the matching JPEG appears with a fallback label.
+Gradle builds the Rust library and opens the editor. Use **Open folder…** in the left panel or **Ctrl+O** to browse CR3, JPEG and PNG files. Folder selection, export destination selection, and the discard confirmation use GTK on Linux and Windows system dialogs on Windows. Full-resolution CR3 development uses RapidRAW and Rawler. If RAW development fails, the matching JPEG appears with a fallback label.
+
+## Portable Windows x64 build
+
+Build on Windows x64 with an MSVC Rust toolchain (1.98), JDK 21 and Gradle 9.9 available. Run this from the Compose experiment directory.
+
+```powershell
+gradle --no-daemon packagePortableWindows
+```
+
+Extract `build\compose\portable\rapidraw-compose-windows-x64.zip` and open `RapidRAW-Compose.exe` inside it. The archive includes the Java runtime and the Rust DLL. The editor requires a Vulkan-capable Windows graphics driver. Settings are stored under `%LOCALAPPDATA%\RapidRAW Compose` and photo edits are stored alongside the photos. On the first run, open a folder containing a CR3, change exposure, resize the viewport, close and reopen the edit, and export a JPEG or TIFF.
+
+The **Compose Windows Portable** workflow builds the same archive and checks whether the staged native DLL loads on a Windows runner. Retrieve the ZIP from the workflow artifact when a run is available. The Win32 path still needs a runtime test on the target GPU.
+
+## Editor
 
 Use the arrow above the image or **Ctrl+G** to open the gallery. Double-click a thumbnail or a row, press Enter, or use **Editor** to open the active photo. **Open folder** adds a photo source. Use **Sources** in the gallery or editor library to switch folders and expand subfolders. The **×** beside a source removes it from the workspace. The gallery remembers its **Grid** or **List** view. In the list, click a column header to sort by filename, capture time, ISO, aperture, shutter speed, or focal length. Click it again to reverse the order. **Sort** applies that order to the gallery, library and filmstrip. **Ctrl+F** searches filenames and tags. CR3 thumbnails come from the embedded camera preview when there's no companion JPEG. Select individual photos with Ctrl-click or a range with Shift-click. **Pick**, **Reject**, and **Clear flag** apply to the selection.
 
@@ -52,7 +66,7 @@ For diagnostics, `gradle run --args=--test-pattern` opens the synthetic GPU targ
 
 ## Surface and lifecycle
 
-The JVM owns the top-level window and places the native AWT viewport above a continuously painted Compose matte. A native panel clips a screen-sized Canvas to the current viewport rectangle, keeping the Vulkan surface stable as the panel or window changes size. JNA supplies the X11 window IDs to Rust. A dedicated render thread owns the wgpu surface, device, queue and presentation. Normal window close drops the Rust surface before AWT disposes of the canvas. A stalled driver call triggers a viewport message. Closing after such a stall uses a bounded wait before exiting the application.
+The JVM owns the top-level window and places the native AWT viewport above a continuously painted Compose matte. A native panel clips a screen-sized Canvas to the current viewport rectangle, keeping the Vulkan surface stable as the panel or window changes size. JNA supplies the X11 window ID or the Win32 HWND to Rust. A dedicated render thread owns the wgpu surface, device, queue and presentation. Normal window close drops the Rust surface before AWT disposes of the canvas. A stalled driver call triggers a viewport message. Closing after such a stall uses a bounded wait before exiting the application.
 
 The JVM scans folders and decodes bounded JPEG/PNG previews and thumbnails off the event thread. Rust develops RAW sensor data on a background CPU worker and uploads a half-float Rec.2020 texture when the image is selected. A requested camera reference stays resident alongside the current RAW texture. The split view draws both sources on the same Vulkan surface. Slider and view changes send parameters to Vulkan. Exports render in float32 before encoding tagged sRGB JPEG or 16-bit TIFF.
 

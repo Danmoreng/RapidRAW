@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::ffi::{CString, c_char, c_int};
-use std::fs::{self, File};
+use std::fs;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::ptr;
@@ -292,7 +292,8 @@ pub(crate) fn write_json(
     } else {
         file.persist_noclobber(destination)?;
     }
-    File::open(parent)?.sync_all()?;
+    #[cfg(unix)]
+    fs::File::open(parent)?.sync_all()?;
     Ok(())
 }
 

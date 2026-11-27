@@ -1364,6 +1364,7 @@ dependencies = [
  "tempfile",
  "tiff",
  "wgpu",
+ "windows",
 ]
 
 [[package]]

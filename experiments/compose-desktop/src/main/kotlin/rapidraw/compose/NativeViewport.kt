@@ -5,7 +5,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Rect
 import com.sun.jna.Native
-import com.sun.jna.NativeLong
 import com.sun.jna.Pointer
 import java.awt.Canvas
 import java.awt.Color
@@ -368,7 +367,7 @@ internal class NativeViewport(
         addMouseWheelListener(pointer)
     }
 
-    // X11 clips the fixed-size Canvas to its native parent while the dividers move.
+    // The native parent clips the fixed-size Canvas while the dividers move.
     val component: Panel = object : Panel(null) {
         override fun doLayout() {
             val screen = graphicsConfiguration?.bounds
@@ -643,7 +642,7 @@ internal class NativeViewport(
             onClosed()
         } else {
             // A driver call that never returns cannot be interrupted safely.
-            // Process exit lets X11 release the peer without racing preview_destroy.
+            // Process exit releases the peer without racing preview_destroy.
             Timer(2000) {
                 if (workerActive) {
                     System.err.println("Vulkan preview did not stop. Exiting RapidRAW.")
@@ -658,9 +657,9 @@ internal class NativeViewport(
         started = true
         // The editor hosts this Canvas for the lifetime of the window.
         val (window, clipWindow) = runCatching {
-            NativeLong(Native.getComponentID(canvas)) to NativeLong(Native.getComponentID(component))
+            Native.getComponentPointer(canvas) to Native.getComponentPointer(component)
         }.getOrElse {
-            onFailure("Could not obtain the X11 preview window.")
+            onFailure("Could not obtain the native preview window.")
             return
         }
         workerActive = true
@@ -748,7 +747,7 @@ internal class NativeViewport(
         }
     }
 
-    private fun runViewport(window: NativeLong, clipWindow: NativeLong) {
+    private fun runViewport(window: Pointer, clipWindow: Pointer) {
         val preview = nativeCall { nativeImages.preview_create(window, clipWindow) }
             ?: error(nativeImages.image_error()?.takeIf { it.isNotBlank() } ?: "Could not initialize the Vulkan viewport.")
         val trace = System.getenv("RAPIDRAW_COMPOSE_TRACE") != null

@@ -17,7 +17,12 @@ dependencies {
 }
 
 val nativeProject = layout.projectDirectory.dir("native")
-val previewLibrary = nativeProject.file("target/debug/librapidraw_compose_preview.so")
+val windowsX64 = System.getProperty("os.name").startsWith("Windows", ignoreCase = true) &&
+    System.getProperty("os.arch") in listOf("amd64", "x86_64")
+val libraryName = System.mapLibraryName("rapidraw_compose_preview")
+val previewLibrary = nativeProject.file("target/debug/$libraryName")
+val packageResources = layout.buildDirectory.dir("generated/package-resources")
+val distributableName = "RapidRAW-Compose"
 val buildPreview = tasks.register<Exec>("buildPreview") {
     workingDir(nativeProject)
     commandLine("cargo", "build", "--locked", "--target-dir", nativeProject.dir("target").asFile.path)
@@ -49,13 +54,44 @@ val buildPreview = tasks.register<Exec>("buildPreview") {
     outputs.file(previewLibrary)
 }
 
+val stagePreview = tasks.register<Sync>("stagePreview") {
+    dependsOn(buildPreview)
+    from(previewLibrary)
+    into(packageResources.map { it.dir("common/native") })
+}
+
 compose.desktop {
     application {
         mainClass = "rapidraw.compose.MainKt"
-        jvmArgs += "-Drapidraw.preview.library=${previewLibrary.asFile.absolutePath}"
+        nativeDistributions {
+            packageName = distributableName
+            packageVersion = "0.1.0"
+            appResourcesRootDir.set(packageResources)
+            modules("java.desktop", "java.logging", "jdk.unsupported")
+        }
     }
 }
 
 tasks.withType<JavaExec>().configureEach {
-    if (name == "run") dependsOn(buildPreview)
+    if (name == "run") {
+        dependsOn(buildPreview)
+        jvmArgs("-Drapidraw.preview.library=${previewLibrary.asFile.absolutePath}")
+    }
+}
+
+tasks.matching { it.name == "prepareAppResources" }.configureEach {
+    dependsOn(stagePreview)
+}
+
+if (windowsX64) {
+    tasks.register<Zip>("packagePortableWindows") {
+        group = "distribution"
+        description = "Package the Windows x64 editor and its bundled runtime in a portable ZIP."
+        dependsOn("createDistributable")
+        from(layout.buildDirectory.dir("compose/binaries/main/app/$distributableName")) {
+            into(distributableName)
+        }
+        archiveFileName.set("rapidraw-compose-windows-x64.zip")
+        destinationDirectory.set(layout.buildDirectory.dir("compose/portable"))
+    }
 }

@@ -53,6 +53,8 @@ struct SearchFilter {
     hide_rejected: bool,
     color_label: Option<u8>,
     limit: Option<u32>,
+    #[serde(flatten)]
+    exif: super::exif::ExifFilter,
 }
 
 #[derive(Serialize)]
@@ -311,6 +313,7 @@ impl Catalog {
                 && filters.color_label.is_none_or(|label| label <= 5),
             "Invalid photo search filters."
         );
+        filters.exif.validate()?;
         let local = if let Some(path) = &filters.folder {
             Some(
                 self.locate(Path::new(path))?
@@ -331,10 +334,13 @@ impl Catalog {
                JOIN embedding_job j ON j.asset_id = a.id AND j.profile_id = ?3
                  AND j.state = 'indexed' AND j.fingerprint = a.fingerprint
                LEFT JOIN asset_observation o ON o.asset_id = a.id AND o.installation = ?1 AND o.platform = ?2
+               LEFT JOIN asset_exif e ON e.asset_id = a.id
                WHERE v.deleted_at IS NULL AND v.render_error IS NULL AND COALESCE(o.available, a.available) = 1
                  AND v.rating >= ?4 AND (?5 IS NULL OR v.flag = ?5) AND (NOT ?6 OR v.flag != 2)
                  AND (?7 IS NULL OR v.color_label = ?7) AND (?8 IS NULL OR a.id != ?8)
                  AND (?9 IS NULL OR (a.root_id = ?9 AND a.parent_path = ?10))
+                 AND (?11 IS NULL OR e.capture_date = ?11)
+                 AND (?12 IS NULL OR e.camera = ?12) AND (?13 IS NULL OR e.lens = ?13)
                  AND (a.kind != 'jpeg' OR v.copy_number > 0 OR v.saved_recipe = 1 OR v.rating > 0
                    OR v.flag > 0 OR v.color_label > 0
                    OR EXISTS(SELECT 1 FROM assigned_tag t WHERE t.variant_id = v.id AND t.accepted = 1)
@@ -356,7 +362,10 @@ impl Catalog {
             filters.color_label,
             exclude,
             local.as_ref().map(|path| &path.root),
-            local.as_ref().map(|path| &path.relative)
+            local.as_ref().map(|path| &path.relative),
+            filters.exif.capture_date,
+            filters.exif.camera,
+            filters.exif.lens,
         ])?;
         let mut results = BinaryHeap::<SearchHit>::with_capacity(limit);
         while let Some(row) = rows.next()? {

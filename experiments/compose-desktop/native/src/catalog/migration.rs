@@ -354,6 +354,7 @@ pub(super) fn store_photo(tx: &Transaction<'_>, root: &str, photo: ImportedPhoto
         ],
         |row| row.get::<_, i64>(0),
     )?;
+    photo.exif.store(tx, asset)?;
     for variant in photo.variants {
         let id: i64 = tx.query_row(
             "INSERT INTO variant(asset_id, copy_number, legacy_copy_key, saved_recipe, recipe_json,

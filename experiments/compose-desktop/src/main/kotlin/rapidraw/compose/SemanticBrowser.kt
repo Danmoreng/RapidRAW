@@ -36,6 +36,10 @@ internal class SemanticBrowser(private val search: SemanticSearch, private val w
         private set
     var actualProvider by mutableStateOf<ProviderStatus?>(null)
         private set
+    var captureChoices by mutableStateOf(CaptureChoices())
+        private set
+    var captureRevision by mutableStateOf(0)
+        private set
     var indexing by mutableStateOf(false)
         private set
     var pausingIndex by mutableStateOf(false)
@@ -55,6 +59,7 @@ internal class SemanticBrowser(private val search: SemanticSearch, private val w
     private var indexJob: Job? = null
     private var queryJob: Job? = null
     private var downloadJob: Job? = null
+    private var captureJob: Job? = null
     private var generation = 0
     private var chosenPhoto: PhotoId? = null
     @Volatile private var closed = false
@@ -101,6 +106,25 @@ internal class SemanticBrowser(private val search: SemanticSearch, private val w
                     requestedProvider = configuration.provider
                     status = coverage
                 }.onFailure { setupError = it.message }
+            }
+        }
+        if (captureJob?.isActive == true) return
+        captureJob = workers.launch {
+            try {
+                var cursor = 0L
+                while (true) {
+                    ensureActive()
+                    cursor = search.backfillCapture(cursor) ?: break
+                    yield()
+                }
+                val choices = search.captureChoices()
+                onEventThread {
+                    captureChoices = choices
+                    if (cursor != 0L) captureRevision++
+                }
+            } catch (failure: Exception) {
+                ensureActive()
+                onEventThread { setupError = failure.message }
             }
         }
     }

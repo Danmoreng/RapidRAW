@@ -69,9 +69,10 @@ internal fun SemanticControls(state: EditorState, chooseModel: () -> Unit) {
     val search = state.semantic
     val status = search.status
     val folder = state.folder?.takeIf { search.currentFolderOnly && state.catalogRoot != null }
-    val scope = SemanticFilters(folder, state.minimumRating, state.flagFilter, state.colorFilter)
+    val scope = SemanticFilters(folder, state.minimumRating, state.flagFilter, state.colorFilter, state.captureFilter)
     val finishedCount = if (search.indexing) null else status?.indexed
-    LaunchedEffect(search.query, search.similar, scope, search.modelDirectory, search.runtimeReady, search.requestedProvider, finishedCount) {
+    LaunchedEffect(search.query, search.similar, scope, search.modelDirectory, search.runtimeReady,
+        search.requestedProvider, finishedCount, search.captureRevision) {
         search.request(scope)
     }
     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {

@@ -37,7 +37,9 @@ internal data class ProviderStatus(
 
 internal data class SemanticConfiguration(val directory: Path?, val runtimeReady: Boolean, val provider: InferenceProvider)
 
-internal data class SemanticFilters(val folder: Path?, val rating: Int, val flags: FlagFilter, val label: PhotoColorLabel?) {
+internal data class SemanticFilters(
+    val folder: Path?, val rating: Int, val flags: FlagFilter, val label: PhotoColorLabel?, val capture: CaptureMetadata,
+) {
     fun wire() = buildJsonObject {
         folder?.let { put("folder", it.toString()) }
         put("minimum_rating", rating)
@@ -48,10 +50,15 @@ internal data class SemanticFilters(val folder: Path?, val rating: Int, val flag
             FlagFilter.All -> Unit
         }
         label?.let { put("color_label", it.ordinal) }
+        capture.writeTo(this)
     }
 }
 
 internal class SemanticSearch(private val catalogue: Catalog) : AutoCloseable {
+    fun captureChoices(): CaptureChoices = catalogue.captureChoices()
+
+    fun backfillCapture(after: Long): Long? = catalogue.backfillCapture(after)
+
     private val preferences = composeConfigDirectory.resolve("embedding-model.properties")
     private val providerPreferences = composeConfigDirectory.resolve("embedding-provider.properties")
     private var model: Pointer? = null

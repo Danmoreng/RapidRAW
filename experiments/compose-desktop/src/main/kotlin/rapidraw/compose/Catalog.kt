@@ -168,6 +168,13 @@ internal class Catalog : AutoCloseable {
         expected?.let { put("expected", it.wire()) }
     }.jsonPrimitive.boolean
 
+    fun captureChoices(): CaptureChoices = request("exif_choices").jsonObject.run {
+        CaptureChoices(strings("dates").asReversed(), strings("cameras"), strings("lenses"))
+    }
+
+    fun backfillCapture(after: Long): Long? = request("backfill_exif") { put("after", after) }
+        .takeUnless { it == JsonNull }?.jsonPrimitive?.long
+
     suspend fun folder(path: Path): CatalogFolder? {
         val reconciliation = request("reconcile_folder") { put("path", path.toString()) }
         if (reconciliation == JsonNull) return null
@@ -189,10 +196,14 @@ internal class Catalog : AutoCloseable {
                 val format = checkNotNull(photoFormat(source)) { "Unsupported catalogue photo type." }
                 val id = PhotoId(source, fields.int("copy"))
                 val recipe = fields["recipe"]?.takeUnless { it == JsonNull }?.jsonObject?.let(::recipe)
+                val capture = fields["exif"]?.jsonObject?.run {
+                    CaptureMetadata(optionalText("capture_date"), optionalText("camera"), optionalText("lens"))
+                } ?: CaptureMetadata()
                 matches += Photo(
                     id, format, if (format == PhotoFormat.Raw) null else source,
                     catalogVersion = fields.version(), available = fields.bool("available"),
                     recipeError = fields.optionalText("error"),
+                    capture = capture,
                 ).withSavedRecipe(recipe?.let { SavedRecipe(it, fields.bool("saved")) })
             }
             offset = page.optionalText("next_offset")?.toInt()

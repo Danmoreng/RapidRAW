@@ -337,6 +337,10 @@ internal class EditorState(
         private set
     var colorFilter by mutableStateOf<PhotoColorLabel?>(null)
         private set
+    var captureFilter by mutableStateOf(CaptureMetadata())
+        private set
+    var folderCaptureChoices by mutableStateOf(CaptureChoices())
+        private set
     var libraryVisible by mutableStateOf(false)
         private set
     private var selectionAnchor: PhotoId? = null
@@ -518,6 +522,7 @@ internal class EditorState(
             catalogImport = null
         }
         folderPhotos = emptyList()
+        folderCaptureChoices = CaptureChoices()
         photoMetadata = emptyMap()
         photoSearch = ""
         photos = emptyList()
@@ -549,6 +554,7 @@ internal class EditorState(
                         }
                     }
                     folderPhotos = entries
+                    folderCaptureChoices = CaptureChoices.from(entries)
                     if (warning != null) notice = warning
                     if (entries.isEmpty()) message = "No CR3, JPEG or PNG files in this folder."
                     else updateFilteredPhotos(preferredPhoto)
@@ -793,6 +799,12 @@ internal class EditorState(
         if (folderPhotos.isNotEmpty()) updateFilteredPhotos()
     }
 
+    fun filterByCapture(filter: CaptureMetadata) {
+        if (captureFilter == filter) return
+        captureFilter = filter
+        if (catalogRoot != null && folderPhotos.isNotEmpty()) updateFilteredPhotos()
+    }
+
     fun showLibrary(show: Boolean) {
         if (show == libraryVisible || cropping || cullPhotos != null || (!show && catalogImporting)) return
         if (show) {
@@ -969,6 +981,7 @@ internal class EditorState(
             if (ratingOf(photo) < minimumRating) minimumRating = 0
             if (!flagFilter.accepts(flagOf(photo))) flagFilter = FlagFilter.All
             if (colorFilter?.let { it != organizationOf(photo).color } == true) colorFilter = null
+            if (!captureFilter.accepts(photo.capture)) captureFilter = CaptureMetadata()
             if (!matchesSearch(photo, photoSearch.trim())) photoSearch = ""
         }
         updateFilteredPhotos()
@@ -995,7 +1008,7 @@ internal class EditorState(
     }
 
     private fun matchesSearch(photo: Photo, query: String): Boolean = photo.name.contains(query, ignoreCase = true) ||
-        organizationOf(photo).tags.any { it.contains(query, ignoreCase = true) }
+        photo.capture.matchesText(query) || organizationOf(photo).tags.any { it.contains(query, ignoreCase = true) }
 
     private fun updateFilteredPhotos(preferredPhoto: String? = null) {
         val selectedId = selected?.id
@@ -1003,7 +1016,8 @@ internal class EditorState(
         val query = photoSearch.trim()
         val matches = folderPhotos.filter {
             ratingOf(it) >= minimumRating && flagFilter.accepts(flagOf(it)) &&
-                (colorFilter == null || colorFilter == organizationOf(it).color) && matchesSearch(it, query)
+                (colorFilter == null || colorFilter == organizationOf(it).color) &&
+                (catalogRoot == null || captureFilter.accepts(it.capture)) && matchesSearch(it, query)
         }
         photos = photoSort.order(matches, photoMetadata)
         selectedIndex = photos.indexOfFirst { it.id == selectedId }

@@ -12,6 +12,7 @@ use crate::sidecar::from_compose;
 use super::{
     Catalog, PLATFORM,
     conflicts::SidecarConflicts,
+    exif::{ExifFilter, PhotoExif, store_matching},
     imported_photo::{self, ImportedPhoto},
     inventory::{self, resolve_relative},
     migration::store_photo,
@@ -20,24 +21,15 @@ use super::{
 
 const MAX_PAGE: u32 = 128;
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(default)]
 pub(super) struct FolderFilter {
     minimum_rating: u8,
     flag: Option<i32>,
     color_label: Option<i32>,
     query: String,
-}
-
-impl Default for FolderFilter {
-    fn default() -> Self {
-        Self {
-            minimum_rating: 0,
-            flag: None,
-            color_label: None,
-            query: String::new(),
-        }
-    }
+    #[serde(flatten)]
+    exif: ExifFilter,
 }
 
 #[derive(Serialize)]
@@ -58,6 +50,7 @@ struct FolderEntry {
     saved: bool,
     recipe: Option<RecipeData>,
     error: Option<String>,
+    exif: PhotoExif,
 }
 
 #[derive(Serialize)]
@@ -76,6 +69,7 @@ struct KnownAsset {
     len: i64,
     modified_ns: Option<i64>,
     fingerprint: Vec<u8>,
+    has_exif: bool,
 }
 
 impl Catalog {
@@ -98,6 +92,7 @@ impl Catalog {
                     .is_none_or(|value| (0..=5).contains(&value)),
             "Invalid catalogue filters."
         );
+        filter.exif.validate()?;
         let Some(location) = self.locate(path)? else {
             return Ok(None);
         };
@@ -109,13 +104,18 @@ impl Catalog {
         require_binding(&tx, &location, &self.installation)?;
         let mut statement = tx.prepare(
             "SELECT a.id, a.filename, a.kind, COALESCE(o.available, a.available), v.copy_number, v.id, v.revision,
-                    v.saved_recipe, v.recipe_json, v.render_error
+                    v.saved_recipe, v.recipe_json, v.render_error, e.capture_date, e.camera, e.lens
              FROM asset a JOIN variant v ON v.asset_id = a.id
+             LEFT JOIN asset_exif e ON e.asset_id = a.id
              LEFT JOIN asset_observation o
                ON o.asset_id = a.id AND o.installation = ?9 AND o.platform = ?10
              WHERE a.root_id = ?1 AND a.parent_path = ?2 AND v.deleted_at IS NULL AND v.rating >= ?3
                AND (?4 IS NULL OR v.flag = ?4) AND (?5 IS NULL OR v.color_label = ?5)
-               AND (?6 = '' OR instr(a.filename_folded, ?6) > 0 OR EXISTS (
+               AND (?11 IS NULL OR e.capture_date = ?11)
+               AND (?12 IS NULL OR e.camera = ?12) AND (?13 IS NULL OR e.lens = ?13)
+               AND (?6 = '' OR instr(a.filename_folded, ?6) > 0
+                           OR instr(e.capture_date, ?6) > 0
+                           OR instr(lower(e.camera), ?6) > 0 OR instr(lower(e.lens), ?6) > 0 OR EXISTS (
                  SELECT 1 FROM assigned_tag t WHERE t.variant_id = v.id
                        AND t.accepted = 1 AND instr(t.canonical, ?6) > 0
                ))
@@ -133,6 +133,9 @@ impl Catalog {
                 offset,
                 self.installation,
                 PLATFORM,
+                filter.exif.capture_date,
+                filter.exif.camera,
+                filter.exif.lens,
             ],
             |row| {
                 Ok((
@@ -149,6 +152,11 @@ impl Catalog {
                         saved: row.get(7)?,
                         recipe: None,
                         error: row.get(9)?,
+                        exif: PhotoExif {
+                            capture_date: row.get(10)?,
+                            camera: row.get(11)?,
+                            lens: row.get(12)?,
+                        },
                     },
                     row.get::<_, String>(8)?,
                 ))
@@ -195,7 +203,7 @@ impl Catalog {
             let mut statement = conn.prepare(
                 "SELECT a.id, a.relative_path, a.bytes,
                         CASE WHEN o.asset_id IS NULL THEN a.modified_ns ELSE o.modified_ns END,
-                        a.fingerprint
+                        a.fingerprint, EXISTS(SELECT 1 FROM asset_exif e WHERE e.asset_id = a.id)
                  FROM asset a LEFT JOIN asset_observation o
                    ON o.asset_id = a.id AND o.installation = ?3 AND o.platform = ?4
                  WHERE a.root_id = ?1 AND a.parent_path = ?2",
@@ -215,6 +223,7 @@ impl Catalog {
                             len: row.get(2)?,
                             modified_ns: row.get(3)?,
                             fingerprint: row.get(4)?,
+                            has_exif: row.get(5)?,
                         })
                     },
                 )?
@@ -295,6 +304,18 @@ impl Catalog {
             }
         }
         let renamed = detect_renames(&known, &actual_paths, &new);
+        let mut backfill = Vec::new();
+        for asset in known.iter().filter(|asset| !asset.has_exif) {
+            let Some(&verified_stamp) = stamps.get(&asset.id) else {
+                continue;
+            };
+            if let Ok(exif) = imported_photo::read_exif(&location.canonical, &asset.path)
+                && imported_photo::stamp(&location.canonical, &asset.path).ok()
+                    == Some((asset.len, verified_stamp))
+            {
+                backfill.push((asset, exif));
+            }
+        }
         let mut conn = self.connection()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         require_binding(&tx, &location, &self.installation)?;
@@ -320,6 +341,9 @@ impl Catalog {
                     asset.modified_ns,
                 ])?;
             }
+        }
+        for (asset, exif) in backfill {
+            store_matching(&tx, asset.id, &asset.fingerprint, &exif)?;
         }
         for photo in new {
             let exists: Option<i64> = tx
@@ -360,6 +384,7 @@ impl Catalog {
                         ],
                     )?;
                     if moved == 1 {
+                        photo.exif.store(&tx, prior.id)?;
                         tx.execute(
                             "DELETE FROM asset_observation WHERE asset_id = ?1",
                             [prior.id],

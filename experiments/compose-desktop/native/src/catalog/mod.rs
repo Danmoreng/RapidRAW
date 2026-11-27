@@ -16,6 +16,7 @@ use crate::raw::{ffi_result, ffi_string};
 
 mod backup;
 mod conflicts;
+mod exif;
 mod folder;
 mod imported_photo;
 mod inventory;
@@ -25,7 +26,7 @@ mod roots;
 mod semantic_index;
 
 const APPLICATION_ID: i64 = 0x5252_4157;
-const SCHEMA_VERSION: i64 = 5;
+const SCHEMA_VERSION: i64 = 6;
 const MINIMUM_WAL_SQLITE: i32 = 3_051_003;
 const PLATFORM: &str = if cfg!(windows) { "windows" } else { "linux" };
 const SCHEMA: &str = include_str!("schema.sql");
@@ -33,6 +34,7 @@ const V2: &str = include_str!("schema_v2.sql");
 const V3: &str = include_str!("schema_v3.sql");
 const V4: &str = include_str!("schema_v4.sql");
 const V5: &str = include_str!("schema_v5.sql");
+const V6: &str = include_str!("schema_v6.sql");
 
 pub(crate) struct Catalog {
     connection: Mutex<Connection>,
@@ -111,6 +113,10 @@ enum Request {
     },
     ReconcileFolder {
         path: String,
+    },
+    ExifChoices,
+    BackfillExif {
+        after: i64,
     },
     RelinkRoot {
         root: String,
@@ -254,6 +260,8 @@ impl Catalog {
             Request::ReconcileFolder { path } => {
                 serde_json::to_value(self.reconcile_folder(Path::new(&path))?)?
             }
+            Request::ExifChoices => serde_json::to_value(self.exif_choices()?)?,
+            Request::BackfillExif { after } => serde_json::to_value(self.backfill_exif(after)?)?,
             Request::RelinkRoot {
                 root,
                 path,
@@ -316,6 +324,9 @@ fn prepare_schema(connection: &mut Connection) -> Result<()> {
     }
     if current < 5 {
         transaction.execute_batch(V5)?;
+    }
+    if current < 6 {
+        transaction.execute_batch(V6)?;
     }
     transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     transaction.commit()?;

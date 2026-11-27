@@ -14,6 +14,7 @@ use crate::sidecar::{
 };
 use crate::xmp_fields::{extract_xmp_label, extract_xmp_rating, extract_xmp_tags};
 
+use super::exif::PhotoExif;
 use super::inventory::{SidecarFile, SidecarFormat, VariantKey, photo_kind, resolve_relative};
 
 const MAX_RECIPE_BYTES: u64 = 32 * 1024 * 1024;
@@ -30,6 +31,7 @@ pub(super) struct ImportedPhoto {
     pub parent: String,
     pub kind: &'static str,
     pub identity: FileIdentity,
+    pub exif: PhotoExif,
     pub variants: Vec<ImportedVariant>,
 }
 
@@ -87,6 +89,10 @@ pub(super) fn stamp(root: &Path, relative: &str) -> Result<(i64, Option<i64>)> {
 pub(super) fn identify(root: &Path, relative: &str) -> Result<FileIdentity> {
     let path = checked_file(root, relative)?;
     identify_file(&path)
+}
+
+pub(super) fn read_exif(root: &Path, relative: &str) -> Result<PhotoExif> {
+    Ok(PhotoExif::read(&checked_file(root, relative)?))
 }
 
 pub(super) fn identify_file(path: &Path) -> Result<FileIdentity> {
@@ -147,6 +153,11 @@ pub(super) fn read(
 ) -> Result<ImportedPhoto> {
     let kind = photo_kind(Path::new(&relative_path)).context("Unsupported photo type.")?;
     let identity = identify(root, &relative_path)?;
+    let exif = read_exif(root, &relative_path)?;
+    ensure!(
+        stamp(root, &relative_path)? == (identity.bytes, identity.modified_ns),
+        "The photo {relative_path:?} changed during scanning."
+    );
     let mut by_compose = BTreeMap::from([(0, Vec::new())]);
     let mut by_legacy = BTreeMap::new();
     for sidecar in sidecars {
@@ -177,6 +188,7 @@ pub(super) fn read(
         relative_path,
         kind,
         identity,
+        exif,
         variants,
     })
 }

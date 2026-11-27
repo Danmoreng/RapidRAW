@@ -79,6 +79,7 @@ internal data class Photo(
     val catalogVersion: CatalogVersion? = null,
     val available: Boolean = true,
     val recipeError: String? = null,
+    val capture: CaptureMetadata = CaptureMetadata(),
 ) {
     val path: Path get() = id.source
     val name: String get() = id.name

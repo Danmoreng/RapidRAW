@@ -132,6 +132,14 @@ internal fun PhotoGrid(
                 RatingFilter(state, viewport)
                 GridFlagFilter(state, viewport)
                 ColorLabelsFilter(state, viewport)
+                if (contentSearch || state.catalogRoot != null) {
+                    val choices = if (contentSearch && !state.semantic.currentFolderOnly) {
+                        state.semantic.captureChoices
+                    } else {
+                        state.folderCaptureChoices
+                    }
+                    CaptureFilters(state, viewport, choices)
+                }
                 if (!contentSearch) {
                     Action("Pick", { state.flagSelected(PhotoFlag.Pick) }, enabled = state.canApplyEdits)
                     Action("Reject", { state.flagSelected(PhotoFlag.Reject) }, enabled = state.canApplyEdits)
@@ -334,17 +342,24 @@ private fun PhotoSearch(state: EditorState, focus: FocusRequester) {
     val colors = MaterialTheme.colorScheme
     val style = MaterialTheme.typography.bodySmall
     val shape = RoundedCornerShape(6.dp)
+    val catalogue = state.catalogRoot != null
     BasicTextField(
         state.photoSearch, state::searchPhotos,
         modifier = Modifier.width(151.dp).height(25.dp).clip(shape)
             .background(colors.surfaceVariant).border(1.dp, colors.outlineVariant, shape)
-            .focusRequester(focus).semantics { contentDescription = "Search photos by filename or tag" },
+            .focusRequester(focus).semantics {
+                contentDescription = if (catalogue) "Search photos by filename, tag or EXIF"
+                    else "Search photos by filename or tag"
+            },
         singleLine = true,
         textStyle = style.copy(color = colors.onSurface),
         cursorBrush = SolidColor(colors.primary),
         decorationBox = { field ->
             Box(Modifier.fillMaxSize().padding(horizontal = 8.dp), contentAlignment = Alignment.CenterStart) {
-                if (state.photoSearch.isEmpty()) Text("Find filename or tag", color = colors.onSurfaceVariant, style = style)
+                if (state.photoSearch.isEmpty()) {
+                    Text(if (catalogue) "Filename, tag, EXIF…" else "Find filename or tag",
+                        color = colors.onSurfaceVariant, style = style)
+                }
                 field()
             }
         },

@@ -1792,6 +1792,7 @@ dependencies = [
  "anyhow",
  "blake3",
  "bytemuck",
+ "chrono",
  "fuzzy-matcher",
  "glam",
  "half",

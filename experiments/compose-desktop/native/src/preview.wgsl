@@ -25,6 +25,8 @@ struct Parameters {
     perspective_inverse: array<vec4f, 3>,
     perspective_guides: array<vec4f, 4>,
     perspective_kinds: vec4f,
+    grading: array<ColorGradeSettings, 4>,
+    grading_controls: vec4f, // blending, balance
 }
 
 @group(0) @binding(0) var<uniform> settings: Parameters;
@@ -228,6 +230,34 @@ fn apply_curves(linear: vec3f) -> vec3f {
     return srgb_to_linear(encoded);
 }
 
+fn get_luma(color: vec3f) -> f32 {
+    return dot(color, LUMA_COEFF);
+}
+
+fn raw_display_linear(color: vec3f) -> vec3f {
+    if settings.flags.w > 0.0 {
+        return agx_working_linear(color, 1.0);
+    }
+    return srgb_to_linear(basic_raw_curve(color));
+}
+
+fn canon_display_linear(color: vec3f) -> vec3f {
+    let base = fit_gamut(WORKING_TO_SRGB * color, OUTPUT_GAMUT.w, OUTPUT_GAMUT.xyz);
+    return canon_render(base, settings.flags.w == 3.0);
+}
+
+fn display_lightness(scene_lightness: f32) -> f32 {
+    let lightness = max(scene_lightness, 0.0);
+    var gray = vec3f(lightness * lightness * lightness);
+    if settings.flags.x == 3.0 {
+        gray = raw_display_linear(gray);
+        if settings.flags.w >= 2.0 {
+            return signed_cbrt(dot(clamp(canon_display_linear(gray), vec3f(0.0), vec3f(1.0)), SRGB_LUMA_COEFF));
+        }
+    }
+    return signed_cbrt(get_luma(clamp(gray, vec3f(0.0), vec3f(1.0))));
+}
+
 fn edited_pixel(uv: vec2f) -> vec4f {
     if settings.flags.x == 1.0 {
         return vec4f(test_pattern(uv) * exp2(settings.tone.x), 1.0);
@@ -260,17 +290,16 @@ fn edited_pixel(uv: vec2f) -> vec4f {
     if settings.finish.w > 0.0 {
         adjusted = mix_working_color(adjusted, settings.mixer);
     }
+    adjusted = apply_color_grading(
+        adjusted, settings.grading[0], settings.grading[1], settings.grading[2], settings.grading[3],
+        settings.grading_controls.x, settings.grading_controls.y,
+    );
     var display_linear = adjusted;
     if raw {
-        if settings.flags.w > 0.0 {
-            display_linear = agx_working_linear(adjusted, 1.0);
-        } else {
-            display_linear = srgb_to_linear(basic_raw_curve(adjusted));
-        }
+        display_linear = raw_display_linear(adjusted);
     }
     if raw && settings.flags.w >= 2.0 {
-        let base = fit_gamut(WORKING_TO_SRGB * display_linear, OUTPUT_GAMUT.w, OUTPUT_GAMUT.xyz);
-        let profile = canon_render(base, settings.flags.w == 3.0);
+        let profile = canon_display_linear(display_linear);
         return vec4f(apply_curves(finish_sdr(profile, SRGB_LUMA_COEFF, true)), source.a);
     }
     let adjusted_display = finish_sdr(display_linear, LUMA_COEFF, false);

@@ -41,6 +41,8 @@ val buildPreview = tasks.register<Exec>("buildPreview") {
         upstream.file("src/shaders/lens_warp.wgsl"),
         upstream.file("src/render/agx.rs"),
         upstream.file("src/render/color_space.rs"),
+        upstream.file("src/render/color_grading.rs"),
+        upstream.file("src/shaders/color_grading.wgsl"),
         upstream.file("src/render/hdr.rs"),
         upstream.file("src/shaders/raw_display.wgsl"),
         upstream.file("src/shaders/detail.wgsl"),

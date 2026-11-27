@@ -1,5 +1,7 @@
 #[path = "../../../../src-tauri/src/render/agx.rs"]
 pub mod agx;
+#[path = "../../../../src-tauri/src/render/color_grading.rs"]
+pub mod color_grading;
 #[path = "../../../../src-tauri/src/render/color_space.rs"]
 pub mod color_space;
 #[path = "../../../../src-tauri/src/render/hdr.rs"]

@@ -104,6 +104,7 @@ const DETAIL_VERSION: u32 = 8;
 const ORGANIZATION_VERSION: u32 = 9;
 const PERSPECTIVE_VERSION: u32 = 10;
 const HEALING_VERSION: u32 = 11;
+const GRADING_VERSION: u32 = 12;
 
 fn sibling(source: &Path, suffix: &str) -> PathBuf {
     let mut path = source.as_os_str().to_owned();
@@ -123,7 +124,8 @@ fn from_compose(bytes: &[u8]) -> Result<Sidecar> {
     let mut sidecar: Sidecar =
         serde_json::from_slice(bytes).context("Compose sidecar is damaged.")?;
     ensure!(
-        (BASE_VERSION..=HEALING_VERSION).contains(&sidecar.version)
+        (BASE_VERSION..=GRADING_VERSION).contains(&sidecar.version)
+            && (sidecar.version >= GRADING_VERSION || sidecar.edit.color_grading.is_default())
             && (sidecar.version >= HEALING_VERSION || sidecar.healing.is_empty())
             && (sidecar.version >= PERSPECTIVE_VERSION || sidecar.edit.perspective.is_empty())
             && (sidecar.version >= ORGANIZATION_VERSION || sidecar.organization.is_empty())
@@ -215,7 +217,8 @@ fn save(
     source: &Path,
     copy: u32,
     create: bool,
-    edit: Edit,
+    mut edit: Edit,
+    carries_grading: bool,
     rating: u8,
     flag: Option<Flag>,
     organization: Option<Organization>,
@@ -236,13 +239,18 @@ fn save(
             }
         }
     };
+    if !carries_grading && let Some(sidecar) = existing.as_ref() {
+        edit.color_grading = sidecar.edit.color_grading;
+    }
     let (base_organization, base_healing) = existing
         .map(|sidecar| (sidecar.organization, sidecar.healing))
         .unwrap_or_default();
     let organization = organization.unwrap_or(base_organization);
     let healing = healing.unwrap_or(base_healing);
     let sidecar = Sidecar {
-        version: if !healing.is_empty() {
+        version: if !edit.color_grading.is_default() {
+            GRADING_VERSION
+        } else if !healing.is_empty() {
             HEALING_VERSION
         } else if !edit.perspective.is_empty() {
             PERSPECTIVE_VERSION
@@ -544,6 +552,7 @@ unsafe fn save_wire(
         copy,
         create != 0,
         unsafe { Edit::read_wire(edit, edit_length) }?,
+        edit_length == Edit::LENGTH,
         rating as u8,
         flag,
         organization,

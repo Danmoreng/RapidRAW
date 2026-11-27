@@ -33,6 +33,7 @@ import kotlin.math.hypot
 internal fun ColorTools(state: EditorState, workspace: WorkspaceUi, photoViewport: Container) {
     ToolPanel(ToolSection.Curves, workspace) { CurvePanel(state, workspace) }
     ToolPanel(ToolSection.Mixer, workspace) { MixerPanel(state, workspace, photoViewport) }
+    ToolPanel(ToolSection.Grading, workspace) { GradingPanel(state, photoViewport) }
 }
 
 @Composable

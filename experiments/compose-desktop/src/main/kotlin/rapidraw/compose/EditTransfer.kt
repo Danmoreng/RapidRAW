@@ -36,6 +36,7 @@ internal data class EditSelection(val edit: Edit, val groups: Set<AdjustmentGrou
             vibrance = edit.vibrance,
             curves = edit.curves,
             mixer = edit.mixer,
+            grading = edit.grading,
         )
         if (AdjustmentGroup.Detail in groups) result = result.copy(
             sharpening = edit.sharpening,

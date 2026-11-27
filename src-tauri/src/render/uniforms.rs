@@ -2,9 +2,8 @@ use crate::decode::as_shot::AsShot;
 use crate::decode::white_balance::{self, WhiteBalance};
 use crate::masks::generation::MaskDefinition;
 use crate::render::adjustment_utils::{effective_baseline_exposure, is_tool_active};
-use crate::render::color_space::{
-    OutputTransform, TransferCurve, compression_uniform, srgb_decode, working_to_srgb,
-};
+use crate::render::color_grading::{grade_components, hue_to_linear_srgb, oklab_hue_direction};
+use crate::render::color_space::{OutputTransform, TransferCurve, compression_uniform, working_to_srgb};
 use crate::render::options::RenderOptions;
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat3, Vec2, Vec3};
@@ -281,8 +280,6 @@ struct AdjustmentScales {
     hsl_saturation: f32,
     hsl_luminance: f32,
 
-    color_grading_saturation: f32,
-    color_grading_luminance: f32,
     color_grading_blending: f32,
     color_grading_balance: f32,
 
@@ -331,8 +328,6 @@ const SCALES: AdjustmentScales = AdjustmentScales {
     hsl_saturation: 100.0,
     hsl_luminance: 100.0,
 
-    color_grading_saturation: 1000.0,
-    color_grading_luminance: 1000.0,
     color_grading_blending: 100.0,
     color_grading_balance: 200.0,
 
@@ -381,42 +376,17 @@ fn parse_color_grade_settings(js_cg: &serde_json::Value) -> ColorGradeSettings {
     if js_cg.is_null() {
         return ColorGradeSettings::default();
     }
-    let saturation = (js_cg["saturation"].as_f64().unwrap_or(0.0) as f32).clamp(0.0, 100.0);
-    let tint = oklab_hue_direction(js_cg["hue"].as_f64().unwrap_or(0.0) as f32)
-        * (saturation / SCALES.color_grading_saturation);
+    let [tint_a, tint_b, luminance] = grade_components(
+        js_cg["hue"].as_f64().unwrap_or(0.0) as f32,
+        js_cg["saturation"].as_f64().unwrap_or(0.0) as f32,
+        js_cg["luminance"].as_f64().unwrap_or(0.0) as f32,
+    );
     ColorGradeSettings {
-        tint_a: tint.x,
-        tint_b: tint.y,
-        luminance: js_cg["luminance"].as_f64().unwrap_or(0.0) as f32
-            / SCALES.color_grading_luminance,
+        tint_a,
+        tint_b,
+        luminance,
         _pad: 0.0,
     }
-}
-
-fn hue_to_linear_srgb(hue_degrees: f32) -> Vec3 {
-    let h = hue_degrees.rem_euclid(360.0) / 60.0;
-    let x = 1.0 - ((h % 2.0) - 1.0).abs();
-    let srgb = match h as u32 {
-        0 => Vec3::new(1.0, x, 0.0),
-        1 => Vec3::new(x, 1.0, 0.0),
-        2 => Vec3::new(0.0, 1.0, x),
-        3 => Vec3::new(0.0, x, 1.0),
-        4 => Vec3::new(x, 0.0, 1.0),
-        _ => Vec3::new(1.0, 0.0, x),
-    };
-    srgb.map(srgb_decode)
-}
-
-fn oklab_hue_direction(hue_degrees: f32) -> Vec2 {
-    let rgb = hue_to_linear_srgb(hue_degrees);
-    let l = (0.412_221_47 * rgb.x + 0.536_332_55 * rgb.y + 0.051_445_995 * rgb.z).cbrt();
-    let m = (0.211_903_5 * rgb.x + 0.680_699_5 * rgb.y + 0.107_396_96 * rgb.z).cbrt();
-    let s = (0.088_302_46 * rgb.x + 0.281_718_85 * rgb.y + 0.629_978_7 * rgb.z).cbrt();
-    let ab = Vec2::new(
-        1.977_998_5 * l - 2.428_592_2 * m + 0.450_593_7 * s,
-        0.025_904_037 * l + 0.782_771_77 * m - 0.808_675_77 * s,
-    );
-    ab.normalize_or_zero()
 }
 
 fn monochrome_film_response(film: &str) -> (Vec3, [f32; 8]) {

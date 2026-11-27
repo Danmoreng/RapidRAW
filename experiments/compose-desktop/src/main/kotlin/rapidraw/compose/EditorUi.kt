@@ -578,7 +578,7 @@ private fun PreviewPanel(
                     selected = crop.perspective.isNotEmpty(), description = "Guided perspective correction")
                 Box(Modifier.width(136.dp)) {
                     EditSlider("Straighten", crop.angle, -maximumStraightenAngle..maximumStraightenAngle,
-                        String.format(Locale.ROOT, "%+.1f°", crop.angle), {}, state::straighten)
+                        String.format(Locale.ROOT, "%+.1f°", crop.angle), {}, onChanged = state::straighten)
                 }
             }
         }
@@ -924,7 +924,8 @@ private fun AdjustmentPanel(
 
 @Composable
 private fun SignedSlider(label: String, value: Float, onFinish: () -> Unit, onChange: (Float) -> Unit) {
-    EditSlider(label, value, -100f..100f, String.format(Locale.ROOT, "%+d", value.roundToInt()), onFinish, onChange)
+    EditSlider(label, value, -100f..100f, String.format(Locale.ROOT, "%+d", value.roundToInt()), onFinish,
+        onChanged = onChange)
 }
 
 @Composable
@@ -1319,7 +1320,7 @@ internal fun offset(value: Float): String = String.format(Locale.ROOT, "%+.0f", 
 @Composable
 internal fun EditSlider(
     label: String, value: Float, range: ClosedFloatingPointRange<Float>, formatted: String,
-    onFinished: () -> Unit, onChanged: (Float) -> Unit,
+    onFinished: () -> Unit, trackStart: Float = 0.5f, onChanged: (Float) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val focus = remember { FocusRequester() }
@@ -1346,10 +1347,10 @@ internal fun EditSlider(
                 track = { slider ->
                     Canvas(Modifier.fillMaxWidth().height(3.dp)) {
                         val fraction = (slider.value - range.start) / (range.endInclusive - range.start)
-                        val middle = Offset(size.width / 2f, center.y)
+                        val start = Offset(size.width * trackStart, center.y)
                         drawLine(colors.outline, Offset(0f, center.y), Offset(size.width, center.y), size.height,
                             cap = StrokeCap.Round)
-                        drawLine(colors.primary, middle, Offset(size.width * fraction, center.y), size.height,
+                        drawLine(colors.primary, start, Offset(size.width * fraction, center.y), size.height,
                             cap = StrokeCap.Round)
                     }
                 },

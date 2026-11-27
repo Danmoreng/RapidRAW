@@ -50,6 +50,23 @@ internal enum class MixerColor {
 
 internal data class MixerAdjustment(val hue: Float = 0f, val saturation: Float = 0f, val luminance: Float = 0f)
 
+internal enum class GradeRange {
+    Shadows, Midtones, Highlights, Global;
+}
+
+internal data class GradeWheel(val hue: Float = 0f, val saturation: Float = 0f, val luminance: Float = 0f)
+
+internal data class ColorGrading(
+    val wheels: List<GradeWheel> = List(GradeRange.entries.size) { GradeWheel() },
+    val blending: Float = 50f,
+    val balance: Float = 0f,
+) {
+    operator fun get(range: GradeRange): GradeWheel = wheels[range.ordinal]
+
+    fun withWheel(range: GradeRange, wheel: GradeWheel): ColorGrading =
+        copy(wheels = wheels.mapIndexed { index, value -> if (index == range.ordinal) wheel else value })
+}
+
 internal data class Edit(
     val exposure: Float = 0f,
     val temperature: Float = 0f,
@@ -78,6 +95,7 @@ internal data class Edit(
     val dehaze: Float = 0f,
     val colorNoiseReduction: Float = 0f,
     val sharpeningThreshold: Float = 15f,
+    val grading: ColorGrading = ColorGrading(),
 ) {
     val turnsSideways: Boolean get() = quarterTurns % 2 == 1
 
@@ -116,6 +134,14 @@ internal data class Edit(
         values[DETAIL_OFFSET] = colorNoiseReduction
         values[DETAIL_OFFSET + 1] = sharpeningThreshold
         perspective.guideWire().copyInto(values, PERSPECTIVE_OFFSET)
+        grading.wheels.forEachIndexed { index, wheel ->
+            val start = GRADING_OFFSET + index * 3
+            values[start] = wheel.hue
+            values[start + 1] = wheel.saturation
+            values[start + 2] = wheel.luminance
+        }
+        values[GRADING_CONTROLS] = grading.blending
+        values[GRADING_CONTROLS + 1] = grading.balance
         return values
     }
 
@@ -127,7 +153,9 @@ internal data class Edit(
         private const val GLOBAL_OFFSET = CROP_ASPECT_INDEX + 1
         private const val DETAIL_OFFSET = GLOBAL_OFFSET + 6
         private const val PERSPECTIVE_OFFSET = DETAIL_OFFSET + 2
-        const val NATIVE_LENGTH = PERSPECTIVE_OFFSET + perspectiveGuideWords
+        private const val GRADING_OFFSET = PERSPECTIVE_OFFSET + perspectiveGuideWords
+        private const val GRADING_CONTROLS = GRADING_OFFSET + 12
+        const val NATIVE_LENGTH = GRADING_CONTROLS + 2
 
         fun fromNative(v: FloatArray): Edit = Edit(
             v[0], v[1], v[2], v[3], v[4], v[5], v[6], Crop(v[7], v[8], v[9], v[10]),
@@ -154,6 +182,14 @@ internal data class Edit(
             dehaze = v[GLOBAL_OFFSET + 5],
             colorNoiseReduction = v[DETAIL_OFFSET],
             sharpeningThreshold = v[DETAIL_OFFSET + 1],
+            grading = ColorGrading(
+                wheels = GradeRange.entries.map { range ->
+                    val start = GRADING_OFFSET + range.ordinal * 3
+                    GradeWheel(v[start], v[start + 1], v[start + 2])
+                },
+                blending = v[GRADING_CONTROLS],
+                balance = v[GRADING_CONTROLS + 1],
+            ),
         )
     }
 }
@@ -268,6 +304,11 @@ private fun describeChange(before: Recipe, after: Recipe): String {
     for (color in MixerColor.entries) {
         if (a.mixer[color.ordinal] != b.mixer[color.ordinal]) changes += "Mixer ${color.name}"
     }
+    for (range in GradeRange.entries) {
+        if (a.grading[range] != b.grading[range]) changes += "Grading ${range.name.lowercase()}"
+    }
+    number("Grading blending", a.grading.blending, b.grading.blending)
+    number("Grading balance", a.grading.balance, b.grading.balance)
     if (a.crop != b.crop || a.cropAspect != b.cropAspect) changes += "Crop"
     if (a.perspective != b.perspective) changes += "Guided perspective"
     if (before.healing != after.healing) changes += "Healing brush"

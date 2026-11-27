@@ -2,6 +2,7 @@ pub mod adjustment_utils;
 pub mod agx;
 pub mod analytics;
 pub mod cache_utils;
+pub(crate) mod color_grading;
 pub mod color_space;
 pub mod commands;
 pub mod display_color;

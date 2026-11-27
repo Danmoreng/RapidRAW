@@ -13,6 +13,69 @@ pub(crate) enum CanonProfile {
     Neutral,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct GradeWheel {
+    pub hue: f32,
+    pub saturation: f32,
+    pub luminance: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct ColorGrading {
+    // Shadows, midtones, highlights, global.
+    pub wheels: [GradeWheel; 4],
+    pub blending: f32,
+    pub balance: f32,
+}
+
+impl Default for ColorGrading {
+    fn default() -> Self {
+        Self {
+            wheels: [GradeWheel::default(); 4],
+            blending: Self::DEFAULT_BLENDING,
+            balance: 0.0,
+        }
+    }
+}
+
+impl ColorGrading {
+    const DEFAULT_BLENDING: f32 = 50.0;
+    const WORDS: usize = 14;
+
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    fn wire(self) -> [f32; Self::WORDS] {
+        let [shadows, midtones, highlights, global] = self.wheels;
+        [
+            shadows.hue, shadows.saturation, shadows.luminance,
+            midtones.hue, midtones.saturation, midtones.luminance,
+            highlights.hue, highlights.saturation, highlights.luminance,
+            global.hue, global.saturation, global.luminance,
+            self.blending, self.balance,
+        ]
+    }
+
+    fn from_wire(wire: &[f32]) -> Self {
+        let mut wheels = [GradeWheel::default(); 4];
+        for (wheel, values) in wheels.iter_mut().zip(wire[..12].chunks_exact(3)) {
+            *wheel = GradeWheel {
+                hue: values[0].rem_euclid(360.0),
+                saturation: values[1].clamp(0.0, 100.0),
+                luminance: values[2].clamp(-100.0, 100.0),
+            };
+        }
+        Self {
+            wheels,
+            blending: wire[12].clamp(0.0, 100.0),
+            balance: wire[13].clamp(-100.0, 100.0),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Edit {
@@ -58,6 +121,8 @@ pub(crate) struct Edit {
     pub curves: [Curve; 4],
     #[serde(skip_serializing_if = "mixer_default")]
     pub color_mixer: [[f32; 3]; COLOR_RANGES],
+    #[serde(skip_serializing_if = "ColorGrading::is_default")]
+    pub color_grading: ColorGrading,
 }
 
 fn is_zero(value: &f32) -> bool {
@@ -103,6 +168,7 @@ impl Default for Edit {
             lens_corrections: 0,
             curves: [Curve::default(); 4],
             color_mixer: [[0.0; 3]; COLOR_RANGES],
+            color_grading: ColorGrading::default(),
         }
     }
 }
@@ -115,17 +181,22 @@ impl Edit {
     const GLOBAL_OFFSET: usize = Self::CROP_ASPECT_INDEX + 1;
     const DETAIL_OFFSET: usize = Self::GLOBAL_OFFSET + 6;
     const PERSPECTIVE_OFFSET: usize = Self::DETAIL_OFFSET + 2;
-    pub const LENGTH: usize = Self::PERSPECTIVE_OFFSET + PerspectiveGuides::WORDS;
+    const GRADING_OFFSET: usize = Self::PERSPECTIVE_OFFSET + PerspectiveGuides::WORDS;
+    pub const LENGTH: usize = Self::GRADING_OFFSET + ColorGrading::WORDS;
     const DEFAULT_SHARPENING_THRESHOLD: f32 = 15.0;
 
     pub fn accepts_length(length: usize) -> bool {
-        matches!(length, Self::DETAIL_OFFSET | Self::PERSPECTIVE_OFFSET | Self::LENGTH)
+        matches!(
+            length,
+            Self::DETAIL_OFFSET | Self::PERSPECTIVE_OFFSET | Self::GRADING_OFFSET | Self::LENGTH
+        )
     }
 
     // Callers validate the pointer and the length before borrowing the FFI buffer.
     pub unsafe fn read_wire(pointer: *const f32, length: usize) -> Result<Self> {
         let mut values = [0.0; Self::LENGTH];
         values[Self::DETAIL_OFFSET + 1] = Self::DEFAULT_SHARPENING_THRESHOLD;
+        values[Self::GRADING_OFFSET..].copy_from_slice(&ColorGrading::default().wire());
         values[..length].copy_from_slice(unsafe { std::slice::from_raw_parts(pointer, length) });
         Self::from_values(values)
     }
@@ -194,7 +265,9 @@ impl Edit {
         values[Self::GLOBAL_OFFSET..Self::DETAIL_OFFSET].copy_from_slice(&self.global_values());
         values[Self::DETAIL_OFFSET..Self::PERSPECTIVE_OFFSET]
             .copy_from_slice(&[self.color_noise_reduction, self.sharpening_threshold]);
-        values[Self::PERSPECTIVE_OFFSET..].copy_from_slice(&self.perspective.wire());
+        values[Self::PERSPECTIVE_OFFSET..Self::GRADING_OFFSET]
+            .copy_from_slice(&self.perspective.wire());
+        values[Self::GRADING_OFFSET..].copy_from_slice(&self.color_grading.wire());
         values
     }
 
@@ -285,7 +358,7 @@ impl Edit {
             angle: angle.clamp(-30.0, 30.0),
             crop: [left, top, right, bottom],
             crop_aspect,
-            perspective: PerspectiveGuides::from_wire(&values[Self::PERSPECTIVE_OFFSET..])?,
+            perspective: PerspectiveGuides::from_wire(&values[Self::PERSPECTIVE_OFFSET..Self::GRADING_OFFSET])?,
             whites,
             brightness,
             vibrance,
@@ -304,6 +377,7 @@ impl Edit {
             lens_corrections: lens_corrections as u8,
             curves,
             color_mixer,
+            color_grading: ColorGrading::from_wire(&values[Self::GRADING_OFFSET..]),
         })
     }
 }

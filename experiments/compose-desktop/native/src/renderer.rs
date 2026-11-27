@@ -7,6 +7,7 @@ use crate::healing::PreparedHealing;
 use crate::lens::LensWarp;
 use crate::lens_profile::LensProfile;
 use crate::recipe::Edit;
+use crate::render::color_grading::grade_components;
 use crate::render::color_space::{
     OutputTransform, compression_uniform, wgsl_mat3, with_shader_prelude,
 };
@@ -52,7 +53,7 @@ pub(crate) fn photo_shader(device: &wgpu::Device) -> wgpu::ShaderModule {
     let rgb_lms = rgb_to_lms();
     let gamut = compression_uniform(&OutputTransform::srgb(true).compression);
     let source = with_shader_prelude(&format!(
-        "{}{}\nconst WB_RGB_TO_LMS = {};\nconst WB_LMS_TO_RGB = {};\nconst OUTPUT_GAMUT = vec4f({:?}, {:?}, {:?}, {:?});\nconst CURVE_SAMPLES = {}u;\n{}{}{}{}{}{}{}",
+        "{}{}\nconst WB_RGB_TO_LMS = {};\nconst WB_LMS_TO_RGB = {};\nconst OUTPUT_GAMUT = vec4f({:?}, {:?}, {:?}, {:?});\nconst CURVE_SAMPLES = {}u;\n{}{}{}{}{}{}{}{}",
         crate::render::agx::agx().shader_constants(),
         crate::render::hdr::shader_constants(),
         wgsl_mat3(rgb_lms),
@@ -68,6 +69,7 @@ pub(crate) fn photo_shader(device: &wgpu::Device) -> wgpu::ShaderModule {
         include_str!("../../../../src-tauri/src/shaders/lens_warp.wgsl"),
         include_str!("color_mixer.wgsl"),
         include_str!("global_adjustments.wgsl"),
+        include_str!("../../../../src-tauri/src/shaders/color_grading.wgsl"),
         include_str!("preview.wgsl"),
     ));
     device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -134,7 +136,9 @@ const CURVE_START: usize = MIXER_START + COLOR_RANGES * 4;
 const PERSPECTIVE_START: usize = CURVE_START + CURVE_SAMPLES * 4;
 const GUIDE_POINTS_START: usize = PERSPECTIVE_START + 12;
 const GUIDE_KINDS_START: usize = GUIDE_POINTS_START + 16;
-const PARAMETER_WORDS: usize = GUIDE_KINDS_START + 4;
+const GRADING_START: usize = GUIDE_KINDS_START + 4;
+const GRADING_CONTROLS: usize = GRADING_START + 16;
+const PARAMETER_WORDS: usize = GRADING_CONTROLS + 4;
 
 impl Renderer {
     fn parameter_buffer(device: &wgpu::Device) -> wgpu::Buffer {
@@ -430,7 +434,7 @@ impl Renderer {
         if viewing.drawing_perspective {
             let (points, kinds) = edit.perspective.overlay(edit.quarter_turns);
             values[GUIDE_POINTS_START..GUIDE_KINDS_START].copy_from_slice(&points);
-            values[GUIDE_KINDS_START..].copy_from_slice(&kinds);
+            values[GUIDE_KINDS_START..GRADING_START].copy_from_slice(&kinds);
         } else if let Some(inverse) = edit.perspective.inverse(width, height) {
             for (row, coefficients) in values[PERSPECTIVE_START..GUIDE_POINTS_START].chunks_exact_mut(4)
                 .zip(inverse.transpose().to_cols_array_2d())
@@ -439,6 +443,14 @@ impl Renderer {
             }
             values[GUIDE_POINTS_START - 1] = 1.0;
         }
+        for (target, wheel) in values[GRADING_START..GRADING_CONTROLS]
+            .chunks_exact_mut(4)
+            .zip(edit.color_grading.wheels)
+        {
+            target[..3].copy_from_slice(&grade_components(wheel.hue, wheel.saturation, wheel.luminance));
+        }
+        values[GRADING_CONTROLS] = edit.color_grading.blending / 100.0;
+        values[GRADING_CONTROLS + 1] = edit.color_grading.balance / 100.0;
         queue.write_buffer(&self.parameters, 0, bytemuck::cast_slice(&values));
     }
 

@@ -15,6 +15,7 @@ mod color_edits;
 #[allow(dead_code)]
 mod decode;
 mod export;
+mod global_adjustments;
 mod histogram;
 mod lens;
 #[allow(dead_code)]
@@ -228,7 +229,7 @@ impl Preview {
             SourceSlot::Primary => &self.renderer,
             SourceSlot::Camera | SourceSlot::Secondary => &self.reference,
         };
-        let picture = renderer.picture(
+        let mut picture = renderer.picture(
             &self.device,
             width,
             height,

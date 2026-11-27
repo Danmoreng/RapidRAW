@@ -2,6 +2,7 @@ use anyhow::{Result, ensure};
 
 use crate::color_edits::{COLOR_RANGES, CURVE_SAMPLES, curves_default, mixer_default};
 use crate::decode::white_balance::{WhiteBalance, adaptation_log_gains, rgb_to_lms};
+use crate::global_adjustments::estimate_airlight;
 use crate::lens::LensWarp;
 use crate::lens_profile::LensProfile;
 use crate::recipe::Edit;
@@ -35,7 +36,7 @@ pub(crate) fn photo_shader(device: &wgpu::Device) -> wgpu::ShaderModule {
     let rgb_lms = rgb_to_lms();
     let gamut = compression_uniform(&OutputTransform::srgb(true).compression);
     let source = with_shader_prelude(&format!(
-        "{}{}\nconst WB_RGB_TO_LMS = {};\nconst WB_LMS_TO_RGB = {};\nconst OUTPUT_GAMUT = vec4f({:?}, {:?}, {:?}, {:?});\nconst CURVE_SAMPLES = {}u;\n{}{}{}{}{}{}",
+        "{}{}\nconst WB_RGB_TO_LMS = {};\nconst WB_LMS_TO_RGB = {};\nconst OUTPUT_GAMUT = vec4f({:?}, {:?}, {:?}, {:?});\nconst CURVE_SAMPLES = {}u;\n{}{}{}{}{}{}{}",
         crate::render::agx::agx().shader_constants(),
         crate::render::hdr::shader_constants(),
         wgsl_mat3(rgb_lms),
@@ -50,6 +51,7 @@ pub(crate) fn photo_shader(device: &wgpu::Device) -> wgpu::ShaderModule {
         include_str!("canon_profiles.wgsl"),
         include_str!("../../../../src-tauri/src/shaders/lens_warp.wgsl"),
         include_str!("color_mixer.wgsl"),
+        include_str!("global_adjustments.wgsl"),
         include_str!("preview.wgsl"),
     ));
     device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -100,9 +102,10 @@ pub(crate) struct Picture {
     bindings: wgpu::BindGroup,
     pub color: Option<SourceColor>,
     lens: Option<LensWarp>,
+    airlight: [f32; 4],
 }
 
-const BASE_WORDS: usize = 44;
+const BASE_WORDS: usize = 56;
 const MIXER_START: usize = BASE_WORDS + LensWarp::LENGTH;
 const CURVE_START: usize = MIXER_START + COLOR_RANGES * 4;
 const PARAMETER_WORDS: usize = CURVE_START + CURVE_SAMPLES * 4;
@@ -193,6 +196,7 @@ impl Renderer {
             view,
             bindings,
             color,
+            airlight: [0.4, 0.4, 0.4, 0.0],
             lens: color
                 .and_then(|color| color.lens)
                 .map(|profile| LensWarp::new(profile, width, height)),
@@ -310,6 +314,18 @@ impl Renderer {
             viewing.horizon[1],
             viewing.horizon[2],
             viewing.horizon[3],
+            edit.whites / 100.0,
+            edit.brightness / 100.0,
+            edit.vibrance / 100.0,
+            0.0,
+            edit.clarity / 100.0,
+            edit.structure / 100.0,
+            edit.dehaze / 100.0,
+            0.0,
+            picture.airlight[0],
+            picture.airlight[1],
+            picture.airlight[2],
+            picture.airlight[3],
         ];
         let mut values = [0.0; PARAMETER_WORDS];
         values[..BASE_WORDS].copy_from_slice(&base);
@@ -395,7 +411,8 @@ impl Picture {
         &self.bindings
     }
 
-    pub fn upload(&self, queue: &wgpu::Queue, rgba: &[u8]) {
+    pub fn upload(&mut self, queue: &wgpu::Queue, rgba: &[u8]) {
+        self.airlight = estimate_airlight(rgba, self.extent, self.texture.format(), self.color.is_some());
         let stride = self
             .texture
             .format()

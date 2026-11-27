@@ -25,18 +25,24 @@ internal data class EditSelection(val edit: Edit, val groups: Set<AdjustmentGrou
             highlights = edit.highlights,
             shadows = edit.shadows,
             blacks = edit.blacks,
+            whites = edit.whites,
+            brightness = edit.brightness,
             rawProfile = if (raw) edit.rawProfile else target.rawProfile,
         )
         if (AdjustmentGroup.Color in groups) result = result.copy(
             temperature = edit.temperature,
             tint = edit.tint,
             saturation = edit.saturation,
+            vibrance = edit.vibrance,
             curves = edit.curves,
             mixer = edit.mixer,
         )
         if (AdjustmentGroup.Detail in groups) result = result.copy(
             sharpening = edit.sharpening,
             lumaNoiseReduction = edit.lumaNoiseReduction,
+            clarity = edit.clarity,
+            structure = edit.structure,
+            dehaze = edit.dehaze,
         )
         if (AdjustmentGroup.Geometry in groups) result = result.copy(
             crop = edit.crop,

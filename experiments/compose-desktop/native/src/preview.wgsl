@@ -11,6 +11,9 @@ struct Parameters {
     detail: vec4f, // sharpening, luma noise reduction, clockwise quarter-turns, curves active
     compare: vec4f, // split position (negative when hidden), pane x offset in physical viewport pixels
     horizon: vec4f, // start and end in normalized oriented image coordinates
+    tone_extra: vec4f, // whites, brightness, vibrance
+    presence: vec4f, // clarity, structure, dehaze
+    airlight: vec4f, // estimated scene airlight in working RGB
     lens_scales: vec4f, // correction flags, distortion scale, TCA scale, vignette scale
     lens_distortion: vec4f,
     lens_red: vec4f, // red TCA coefficients, automatic border crop
@@ -62,7 +65,11 @@ fn adjust_linear(input: vec3f) -> vec3f {
     let contrast = 0.6 * settings.tone.y * clamp(level, -6.0, 4.0);
     let highlight = 1.5 * settings.tone.z * smoothstep(0.0, 4.0, level);
     let shadow = 1.5 * settings.tone.w * smoothstep(0.0, 5.0, -level);
-    return color * exp2(contrast + highlight + shadow);
+    color *= exp2(contrast + highlight + shadow);
+    if settings.tone_extra.x != 0.0 {
+        color *= exp2(1.35 * settings.tone_extra.x * smoothstep(0.20, 3.4, level));
+    }
+    return color;
 }
 
 fn working_color(rgb: vec3f, raw: bool) -> vec3f {
@@ -166,10 +173,12 @@ fn unrotated_uv(uv: vec2f) -> vec2f {
     }
 }
 
-fn finish_sdr(color: vec3f, luma_weights: vec3f) -> vec3f {
+fn finish_sdr(color: vec3f, luma_weights: vec3f, srgb: bool) -> vec3f {
     let luma = dot(color, luma_weights);
     let toe = 1.0 - smoothstep(0.0, 0.16, luma);
-    return (color + (color - vec3f(luma)) * settings.finish.y) * exp2(1.5 * settings.finish.x * toe);
+    let base = (color + (color - vec3f(luma)) * settings.finish.y) * exp2(1.5 * settings.finish.x * toe);
+    let vibrant = apply_vibrance(base, settings.tone_extra.z, luma_weights, srgb);
+    return filmic_brightness(vibrant, settings.tone_extra.y, luma_weights);
 }
 
 fn apply_curves(linear: vec3f) -> vec3f {
@@ -208,7 +217,8 @@ fn edited_pixel(uv: vec2f) -> vec4f {
     }
     let raw = settings.flags.x == 3.0;
     let working = working_color(source.rgb, raw);
-    var adjusted = adjust_linear(adjust_detail(working, source_uv, raw));
+    let present = apply_local_contrast(adjust_detail(working, source_uv, raw), source_uv, raw);
+    var adjusted = adjust_linear(apply_haze(present, source_uv, raw));
     if settings.finish.w > 0.0 {
         adjusted = mix_working_color(adjusted, settings.mixer);
     }
@@ -223,9 +233,9 @@ fn edited_pixel(uv: vec2f) -> vec4f {
     if raw && settings.flags.w >= 2.0 {
         let base = fit_gamut(WORKING_TO_SRGB * display_linear, OUTPUT_GAMUT.w, OUTPUT_GAMUT.xyz);
         let profile = canon_render(base, settings.flags.w == 3.0);
-        return vec4f(apply_curves(finish_sdr(profile, SRGB_LUMA_COEFF)), source.a);
+        return vec4f(apply_curves(finish_sdr(profile, SRGB_LUMA_COEFF, true)), source.a);
     }
-    let adjusted_display = finish_sdr(display_linear, LUMA_COEFF);
+    let adjusted_display = finish_sdr(display_linear, LUMA_COEFF, false);
     let srgb = fit_gamut(
         WORKING_TO_SRGB * adjusted_display,
         select(0.0, OUTPUT_GAMUT.w, raw),

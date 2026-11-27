@@ -65,6 +65,12 @@ internal data class Edit(
     val curves: List<List<CurvePoint>> = List(CurveChannel.entries.size) { emptyList() },
     val mixer: List<MixerAdjustment> = List(MixerColor.entries.size) { MixerAdjustment() },
     val cropAspect: CropAspect = CropAspect.Free,
+    val whites: Float = 0f,
+    val brightness: Float = 0f,
+    val vibrance: Float = 0f,
+    val clarity: Float = 0f,
+    val structure: Float = 0f,
+    val dehaze: Float = 0f,
 ) {
     val turnsSideways: Boolean get() = quarterTurns % 2 == 1
 
@@ -99,6 +105,7 @@ internal data class Edit(
             values[start + 2] = color.luminance
         }
         values[CROP_ASPECT_INDEX] = cropAspect.code
+        floatArrayOf(whites, brightness, vibrance, clarity, structure, dehaze).copyInto(values, GLOBAL_OFFSET)
         return values
     }
 
@@ -107,7 +114,8 @@ internal data class Edit(
         private const val CURVE_LENGTH = 1 + CurveChannel.MAX_POINTS * 2
         private const val MIXER_OFFSET = BASE_LENGTH + 4 * CURVE_LENGTH
         private const val CROP_ASPECT_INDEX = MIXER_OFFSET + 8 * 3
-        const val NATIVE_LENGTH = CROP_ASPECT_INDEX + 1
+        private const val GLOBAL_OFFSET = CROP_ASPECT_INDEX + 1
+        const val NATIVE_LENGTH = GLOBAL_OFFSET + 6
 
         fun fromNative(v: FloatArray): Edit = Edit(
             v[0], v[1], v[2], v[3], v[4], v[5], v[6], Crop(v[7], v[8], v[9], v[10]),
@@ -125,6 +133,12 @@ internal data class Edit(
                 MixerAdjustment(v[start], v[start + 1], v[start + 2])
             },
             cropAspect = CropAspect(v[CROP_ASPECT_INDEX]),
+            whites = v[GLOBAL_OFFSET + 0],
+            brightness = v[GLOBAL_OFFSET + 1],
+            vibrance = v[GLOBAL_OFFSET + 2],
+            clarity = v[GLOBAL_OFFSET + 3],
+            structure = v[GLOBAL_OFFSET + 4],
+            dehaze = v[GLOBAL_OFFSET + 5],
         )
     }
 }

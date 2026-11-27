@@ -34,6 +34,8 @@ Use **Left Arrow** and **Right Arrow**, **Page Up** and **Page Down**, or the bu
 
 Use **Edits → Copy edits…** to pick adjustment groups, then **Paste edits…** to apply them to the current photo or the marked photos. **Save preset…** stores the chosen groups for use after restart, and **Apply preset…** lets you narrow the selection further. Presets live in the RapidRAW Compose config directory. Light, color and detail are selected by default. Crop and lens correction are opt-in. Each target has its own undo step and retains its rating. Use **Save all edits** in the same menu to save changes across the open folder.
 
+**Basic** includes Whites, Brightness, and Vibrance. **Detail** includes Clarity, Structure, and Dehaze. The native editor, histogram, and export use the same shader. The presence tools use local image samples and a per-image airlight estimate in the Compose renderer.
+
 Choose **Export…** for the current photo or use the library checkboxes to mark a batch. Export supports tagged sRGB JPEG and 16-bit TIFF, an optional pixel limit for the longest edge, and JPEG quality. Marked photos remain in the batch when a rating filter hides them. Export uses the current edits, including unsaved edits, and chooses a new name when the destination already exists. The progress bar shows the current photo. Cancelling leaves finished files in the destination.
 
 For diagnostics, `gradle run --args=--test-pattern` opens the synthetic GPU target. Set `RAPIDRAW_COMPOSE_TRACE=1` to log texture uploads and presented frames.

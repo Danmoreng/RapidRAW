@@ -33,6 +33,7 @@ const LENS_VERSION: u32 = 3;
 const COLOR_VERSION: u32 = 4;
 const FLAG_VERSION: u32 = 5;
 const CROP_ASPECT_VERSION: u32 = 6;
+const GLOBAL_VERSION: u32 = 7;
 
 fn sibling(source: &Path, suffix: &str) -> PathBuf {
     let mut path = source.as_os_str().to_owned();
@@ -52,7 +53,8 @@ fn from_compose(bytes: &[u8]) -> Result<Sidecar> {
     let mut sidecar: Sidecar =
         serde_json::from_slice(bytes).context("Compose sidecar is damaged.")?;
     ensure!(
-        (BASE_VERSION..=CROP_ASPECT_VERSION).contains(&sidecar.version)
+        (BASE_VERSION..=GLOBAL_VERSION).contains(&sidecar.version)
+            && (sidecar.version >= GLOBAL_VERSION || sidecar.edit.global_values() == [0.0; 6])
             && (sidecar.version >= CROP_ASPECT_VERSION || sidecar.edit.crop_aspect == 0.0)
             && (sidecar.version >= FLAG_VERSION || sidecar.flag.is_none())
             && (sidecar.version >= PROFILE_VERSION || sidecar.edit.raw_profile.is_none())
@@ -109,7 +111,9 @@ fn save(source: &Path, edit: Edit, rating: u8, flag: Option<Flag>) -> Result<()>
         from_compose(&bytes)?;
     }
     let sidecar = Sidecar {
-        version: if edit.crop_aspect != 0.0 {
+        version: if edit.global_values() != [0.0; 6] {
+            GLOBAL_VERSION
+        } else if edit.crop_aspect != 0.0 {
             CROP_ASPECT_VERSION
         } else if flag.is_some() {
             FLAG_VERSION

@@ -25,6 +25,18 @@ pub(crate) struct Edit {
     pub crop: [f32; 4],
     #[serde(skip_serializing_if = "is_zero")]
     pub crop_aspect: f32,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub whites: f32,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub brightness: f32,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub vibrance: f32,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub clarity: f32,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub structure: f32,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub dehaze: f32,
     pub agx: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub raw_profile: Option<CanonProfile>,
@@ -61,6 +73,12 @@ impl Default for Edit {
             angle: 0.0,
             crop: [0.0, 0.0, 1.0, 1.0],
             crop_aspect: 0.0,
+            whites: 0.0,
+            brightness: 0.0,
+            vibrance: 0.0,
+            clarity: 0.0,
+            structure: 0.0,
+            dehaze: 0.0,
             agx: false,
             raw_profile: None,
             blacks: 0.0,
@@ -80,7 +98,12 @@ impl Edit {
     const CURVE_LENGTH: usize = 1 + 2 * CURVE_POINTS;
     const MIXER_OFFSET: usize = Self::BASE_LENGTH + 4 * Self::CURVE_LENGTH;
     const CROP_ASPECT_INDEX: usize = Self::MIXER_OFFSET + COLOR_RANGES * 3;
-    pub const LENGTH: usize = Self::CROP_ASPECT_INDEX + 1;
+    const GLOBAL_OFFSET: usize = Self::CROP_ASPECT_INDEX + 1;
+    pub const LENGTH: usize = Self::GLOBAL_OFFSET + 6;
+
+    pub fn global_values(self) -> [f32; 6] {
+        [self.whites, self.brightness, self.vibrance, self.clarity, self.structure, self.dehaze]
+    }
 
     pub fn profile_code(self) -> f32 {
         match self.raw_profile {
@@ -124,6 +147,7 @@ impl Edit {
         }
         values[Self::MIXER_OFFSET..Self::CROP_ASPECT_INDEX].copy_from_slice(self.color_mixer.as_flattened());
         values[Self::CROP_ASPECT_INDEX] = self.crop_aspect;
+        values[Self::GLOBAL_OFFSET..].copy_from_slice(&self.global_values());
         values
     }
 
@@ -190,6 +214,8 @@ impl Edit {
             *curve = Curve::new(points)?;
         }
         let crop_aspect = values[Self::CROP_ASPECT_INDEX];
+        let [whites, brightness, vibrance, clarity, structure, dehaze] =
+            values.last_chunk::<6>().unwrap().map(|value| value.clamp(-100.0, 100.0));
         ensure!(
             matches!(crop_aspect, -1.0 | 0.0) || (0.05..=20.0).contains(&crop_aspect),
             "Invalid crop aspect ratio."
@@ -212,6 +238,12 @@ impl Edit {
             angle: angle.clamp(-30.0, 30.0),
             crop: [left, top, right, bottom],
             crop_aspect,
+            whites,
+            brightness,
+            vibrance,
+            clarity,
+            structure,
+            dehaze,
             agx: profile_code == 1.0,
             raw_profile,
             blacks: blacks.clamp(-100.0, 100.0),

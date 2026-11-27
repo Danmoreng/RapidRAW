@@ -170,7 +170,7 @@ fn export(
         ..Default::default()
     }))?;
     let renderer = Renderer::new(&device, wgpu::TextureFormat::Rgba32Float, "export_main");
-    let picture = renderer.picture(
+    let mut picture = renderer.picture(
         &device,
         source.width,
         source.height,

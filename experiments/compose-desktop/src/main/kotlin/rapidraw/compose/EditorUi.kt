@@ -672,6 +672,15 @@ private fun AdjustmentPanel(
                     if (!state.pattern) {
                         ColorTools(state, workspace, viewport.component)
                         ToolPanel(ToolSection.Detail, workspace) {
+                            SignedSlider("Clarity", edit.clarity, state::finishEdit) {
+                                state.changeEdit(state.edit.copy(clarity = it))
+                            }
+                            SignedSlider("Structure", edit.structure, state::finishEdit) {
+                                state.changeEdit(state.edit.copy(structure = it))
+                            }
+                            SignedSlider("Dehaze", edit.dehaze, state::finishEdit) {
+                                state.changeEdit(state.edit.copy(dehaze = it))
+                            }
                             EditSlider("Sharpening", edit.sharpening, 0f..100f, edit.sharpening.roundToInt().toString(),
                                 state::finishEdit) { state.changeEdit(state.edit.copy(sharpening = it)) }
                             EditSlider("Luma noise reduction", edit.lumaNoiseReduction, 0f..100f, edit.lumaNoiseReduction.roundToInt().toString(),
@@ -720,6 +729,11 @@ private fun AdjustmentPanel(
 }
 
 @Composable
+private fun SignedSlider(label: String, value: Float, onFinish: () -> Unit, onChange: (Float) -> Unit) {
+    EditSlider(label, value, -100f..100f, String.format(Locale.ROOT, "%+d", value.roundToInt()), onFinish, onChange)
+}
+
+@Composable
 private fun BasicAdjustments(state: EditorState, photoViewport: Container, developed: DevelopedRaw?) {
     val edit = state.edit
     if (developed != null) RawProfileMenu(state, developed.hasCanonProfiles, photoViewport)
@@ -737,6 +751,9 @@ private fun BasicAdjustments(state: EditorState, photoViewport: Container, devel
         EditSlider("Tint", edit.tint, -100f..100f, offset(edit.tint), state::finishEdit) {
             state.changeEdit(state.edit.copy(tint = it))
         }
+        SignedSlider("Brightness", edit.brightness, state::finishEdit) {
+            state.changeEdit(state.edit.copy(brightness = it))
+        }
         EditSlider("Contrast", edit.contrast, -100f..100f, offset(edit.contrast), state::finishEdit) {
             state.changeEdit(state.edit.copy(contrast = it))
         }
@@ -746,8 +763,14 @@ private fun BasicAdjustments(state: EditorState, photoViewport: Container, devel
         EditSlider("Shadows", edit.shadows, -100f..100f, offset(edit.shadows), state::finishEdit) {
             state.changeEdit(state.edit.copy(shadows = it))
         }
+        SignedSlider("Whites", edit.whites, state::finishEdit) {
+            state.changeEdit(state.edit.copy(whites = it))
+        }
         EditSlider("Blacks", edit.blacks, -100f..100f, offset(edit.blacks), state::finishEdit) {
             state.changeEdit(state.edit.copy(blacks = it))
+        }
+        SignedSlider("Vibrance", edit.vibrance, state::finishEdit) {
+            state.changeEdit(state.edit.copy(vibrance = it))
         }
         EditSlider("Saturation", edit.saturation, -100f..100f, offset(edit.saturation), state::finishEdit) {
             state.changeEdit(state.edit.copy(saturation = it))

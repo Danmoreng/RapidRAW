@@ -368,13 +368,13 @@ fn encode_pixels<T: Send>(
 unsafe extern "C" fn export_photo_v2(
     source: *const c_char,
     destination: *const c_char,
-    edit: *const [f32; Edit::LENGTH],
+    edit: *const f32,
     edit_length: usize,
     format: c_int,
 ) -> c_int {
     ffi_result(1, || {
         ensure!(
-            !edit.is_null() && edit_length == Edit::LENGTH && (0..=1).contains(&format),
+            !edit.is_null() && Edit::accepts_length(edit_length) && (0..=1).contains(&format),
             "Invalid export parameters."
         );
         let source = Path::new(unsafe { ffi_string(source)? });
@@ -382,7 +382,7 @@ unsafe extern "C" fn export_photo_v2(
         export(
             source,
             destination,
-            Edit::from_values(unsafe { *edit })?,
+            unsafe { Edit::read_wire(edit, edit_length) }?,
             Options {
                 tiff: format == 1,
                 longest_edge: 0,
@@ -399,7 +399,7 @@ unsafe extern "C" fn export_photo_v2(
 unsafe extern "C" fn export_photo_configured(
     source: *const c_char,
     destination: *const c_char,
-    edit: *const [f32; Edit::LENGTH],
+    edit: *const f32,
     edit_length: usize,
     settings: *const [c_int; 3],
     request: *const DecodeRequest,
@@ -412,7 +412,7 @@ unsafe extern "C" fn export_photo_configured(
 unsafe extern "C" fn export_photo_configured_v2(
     source: *const c_char,
     destination: *const c_char,
-    edit: *const [f32; Edit::LENGTH],
+    edit: *const f32,
     edit_length: usize,
     settings: *const [c_int; 4],
     request: *const DecodeRequest,
@@ -423,13 +423,13 @@ unsafe extern "C" fn export_photo_configured_v2(
 fn configured_export(
     source: *const c_char,
     destination: *const c_char,
-    edit: *const [f32; Edit::LENGTH],
+    edit: *const f32,
     edit_length: usize,
     settings: Option<[c_int; 4]>,
     request: *const DecodeRequest,
 ) -> c_int {
     ffi_result(1, || {
-        ensure!(!edit.is_null() && edit_length == Edit::LENGTH, "Invalid export parameters.");
+        ensure!(!edit.is_null() && Edit::accepts_length(edit_length), "Invalid export parameters.");
         let [format, longest_edge, jpeg_quality, metadata] =
             settings.context("Invalid export options.")?;
         ensure!(
@@ -440,7 +440,7 @@ fn configured_export(
         export(
             Path::new(unsafe { ffi_string(source)? }),
             Path::new(unsafe { ffi_string(destination)? }),
-            Edit::from_values(unsafe { *edit })?,
+            unsafe { Edit::read_wire(edit, edit_length) }?,
             Options {
                 tiff: format == 1,
                 longest_edge: longest_edge as u32,

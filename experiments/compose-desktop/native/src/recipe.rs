@@ -44,6 +44,10 @@ pub(crate) struct Edit {
     pub saturation: f32,
     pub sharpening: f32,
     pub luma_noise_reduction: f32,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub color_noise_reduction: f32,
+    #[serde(skip_serializing_if = "default_sharpening_threshold")]
+    pub sharpening_threshold: f32,
     pub quarter_turns: u8,
     #[serde(skip_serializing_if = "lens_corrections_off")]
     pub lens_corrections: u8,
@@ -55,6 +59,10 @@ pub(crate) struct Edit {
 
 fn is_zero(value: &f32) -> bool {
     *value == 0.0
+}
+
+fn default_sharpening_threshold(value: &f32) -> bool {
+    *value == Edit::DEFAULT_SHARPENING_THRESHOLD
 }
 
 fn lens_corrections_off(mask: &u8) -> bool {
@@ -85,6 +93,8 @@ impl Default for Edit {
             saturation: 0.0,
             sharpening: 0.0,
             luma_noise_reduction: 0.0,
+            color_noise_reduction: 0.0,
+            sharpening_threshold: Self::DEFAULT_SHARPENING_THRESHOLD,
             quarter_turns: 0,
             lens_corrections: 0,
             curves: [Curve::default(); 4],
@@ -99,7 +109,29 @@ impl Edit {
     const MIXER_OFFSET: usize = Self::BASE_LENGTH + 4 * Self::CURVE_LENGTH;
     const CROP_ASPECT_INDEX: usize = Self::MIXER_OFFSET + COLOR_RANGES * 3;
     const GLOBAL_OFFSET: usize = Self::CROP_ASPECT_INDEX + 1;
-    pub const LENGTH: usize = Self::GLOBAL_OFFSET + 6;
+    const DETAIL_OFFSET: usize = Self::GLOBAL_OFFSET + 6;
+    pub const LENGTH: usize = Self::DETAIL_OFFSET + 2;
+    const DEFAULT_SHARPENING_THRESHOLD: f32 = 15.0;
+
+    pub fn accepts_length(length: usize) -> bool {
+        matches!(length, Self::DETAIL_OFFSET | Self::LENGTH)
+    }
+
+    // Callers validate the pointer and the length before borrowing the FFI buffer.
+    pub unsafe fn read_wire(pointer: *const f32, length: usize) -> Result<Self> {
+        let mut values = [0.0; Self::LENGTH];
+        values[Self::DETAIL_OFFSET + 1] = Self::DEFAULT_SHARPENING_THRESHOLD;
+        values[..length].copy_from_slice(unsafe { std::slice::from_raw_parts(pointer, length) });
+        Self::from_values(values)
+    }
+
+    pub unsafe fn write_wire(self, pointer: *mut f32, length: usize) {
+        unsafe { std::ptr::copy_nonoverlapping(self.values().as_ptr(), pointer, length) };
+    }
+
+    pub fn has_detail_settings(self) -> bool {
+        self.color_noise_reduction != 0.0 || !default_sharpening_threshold(&self.sharpening_threshold)
+    }
 
     pub fn global_values(self) -> [f32; 6] {
         [self.whites, self.brightness, self.vibrance, self.clarity, self.structure, self.dehaze]
@@ -147,7 +179,8 @@ impl Edit {
         }
         values[Self::MIXER_OFFSET..Self::CROP_ASPECT_INDEX].copy_from_slice(self.color_mixer.as_flattened());
         values[Self::CROP_ASPECT_INDEX] = self.crop_aspect;
-        values[Self::GLOBAL_OFFSET..].copy_from_slice(&self.global_values());
+        values[Self::GLOBAL_OFFSET..Self::DETAIL_OFFSET].copy_from_slice(&self.global_values());
+        values[Self::DETAIL_OFFSET..].copy_from_slice(&[self.color_noise_reduction, self.sharpening_threshold]);
         values
     }
 
@@ -214,8 +247,8 @@ impl Edit {
             *curve = Curve::new(points)?;
         }
         let crop_aspect = values[Self::CROP_ASPECT_INDEX];
-        let [whites, brightness, vibrance, clarity, structure, dehaze] =
-            values.last_chunk::<6>().unwrap().map(|value| value.clamp(-100.0, 100.0));
+        let [whites, brightness, vibrance, clarity, structure, dehaze] = values[Self::GLOBAL_OFFSET..Self::DETAIL_OFFSET]
+            .first_chunk::<6>().unwrap().map(|value| value.clamp(-100.0, 100.0));
         ensure!(
             matches!(crop_aspect, -1.0 | 0.0) || (0.05..=20.0).contains(&crop_aspect),
             "Invalid crop aspect ratio."
@@ -250,6 +283,8 @@ impl Edit {
             saturation: saturation.clamp(-100.0, 100.0),
             sharpening: sharpening.clamp(0.0, 100.0),
             luma_noise_reduction: luma_noise_reduction.clamp(0.0, 100.0),
+            color_noise_reduction: values[Self::DETAIL_OFFSET].clamp(0.0, 100.0),
+            sharpening_threshold: values[Self::DETAIL_OFFSET + 1].clamp(0.0, 80.0),
             quarter_turns: quarter_turns as u8,
             lens_corrections: lens_corrections as u8,
             curves,

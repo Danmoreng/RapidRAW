@@ -613,15 +613,15 @@ unsafe extern "C" fn preview_clear_secondary(preview: *mut Preview) {
 unsafe extern "C" fn preview_draw_pair(
     preview: *mut Preview,
     extent: *const [u32; 4],
-    primary: *const [f32; Edit::LENGTH],
-    secondary: *const [f32; Edit::LENGTH],
+    primary: *const f32,
+    secondary: *const f32,
     edit_length: usize,
     transforms: *const [[f32; 3]; 2],
 ) -> c_int {
     ffi_result(1, || {
         ensure!(
             !preview.is_null() && !extent.is_null() && !primary.is_null() && !secondary.is_null()
-                && !transforms.is_null() && edit_length == Edit::LENGTH,
+                && !transforms.is_null() && Edit::accepts_length(edit_length),
             "Invalid RAW pair parameters."
         );
         let [width, height, surface_width, surface_height] = unsafe { *extent };
@@ -631,11 +631,11 @@ unsafe extern "C" fn preview_draw_pair(
         ensure!(transforms.iter().flatten().all(|value| value.is_finite()), "Invalid RAW pair transform.");
         let viewing = |[zoom, x, y]: [f32; 3]| Viewing { zoom, pan: [x, y], ..Viewing::default() };
         let side = CullSide {
-            edit: Edit::from_values(unsafe { *secondary })?,
+            edit: unsafe { Edit::read_wire(secondary, edit_length) }?,
             viewing: viewing(transforms[1]),
         };
         unsafe { &mut *preview }.draw(
-            [width, height], [surface_width, surface_height], Edit::from_values(unsafe { *primary })?,
+            [width, height], [surface_width, surface_height], unsafe { Edit::read_wire(primary, edit_length) }?,
             viewing(transforms[0]), 3, Compare::Off, Some(side),
         )?;
         Ok(0)
@@ -649,7 +649,7 @@ unsafe extern "C" fn preview_draw_v4(
     height: c_int,
     surface_width: c_int,
     surface_height: c_int,
-    settings: *const [f32; Edit::LENGTH],
+    settings: *const f32,
     edit_length: usize,
     view: *const [f32; 12],
     mode: c_int,
@@ -664,12 +664,12 @@ unsafe extern "C" fn preview_draw_v4(
                 && surface_width >= width
                 && surface_height >= height
                 && !settings.is_null()
-                && edit_length == Edit::LENGTH
+                && Edit::accepts_length(edit_length)
                 && !view.is_null()
                 && (0..=4).contains(&mode),
             "Invalid viewport parameters."
         );
-        let edit = Edit::from_values(unsafe { *settings })?;
+        let edit = unsafe { Edit::read_wire(settings, edit_length) }?;
         let values = unsafe { *view };
         ensure!(
             values.iter().all(|value| value.is_finite()),
@@ -702,7 +702,7 @@ unsafe extern "C" fn preview_draw_v4(
 #[unsafe(no_mangle)]
 unsafe extern "C" fn preview_start_histogram_v3(
     preview: *mut Preview,
-    settings: *const [f32; Edit::LENGTH],
+    settings: *const f32,
     edit_length: usize,
     mode: c_int,
     compare: c_int,
@@ -711,13 +711,13 @@ unsafe extern "C" fn preview_start_histogram_v3(
         ensure!(
             !preview.is_null()
                 && !settings.is_null()
-                && edit_length == Edit::LENGTH
+                && Edit::accepts_length(edit_length)
                 && (2..=4).contains(&mode),
             "Invalid histogram request."
         );
         let preview = unsafe { &mut *preview };
         preview.check_device()?;
-        let edit = Edit::from_values(unsafe { *settings })?;
+        let edit = unsafe { Edit::read_wire(settings, edit_length) }?;
         let (picture, edit, mode) = match Compare::from_code(compare)? {
             Compare::Before => (
                 &preview.picture,

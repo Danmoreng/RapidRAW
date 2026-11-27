@@ -6,6 +6,7 @@ use anyhow::{Result, ensure};
 use little_exif::exif_tag::ExifTag;
 use little_exif::metadata::Metadata;
 use rawler::decoders::RawMetadata;
+use rawler::formats::tiff::Rational;
 use rawler::rawsource::RawSource;
 
 use crate::photo_exif::{
@@ -98,14 +99,50 @@ unsafe extern "C" fn export_capture_time(path: *const c_char, output: *mut [u8; 
     ffi_result(1, || {
         ensure!(!output.is_null(), "Missing capture time output.");
         let path = Path::new(unsafe { ffi_string(path)? });
-        let mut bytes = [0; 20];
-        if let Some(date) = capture_time(path) {
-            let time = date.as_bytes();
-            if time.len() >= 19 && time[..19].is_ascii() {
-                bytes[..19].copy_from_slice(&time[..19]);
+        unsafe { *output = exif_date_bytes(capture_time(path).as_deref()) };
+        Ok(0)
+    })
+}
+
+fn exif_date_bytes(date: Option<&str>) -> [u8; 20] {
+    let mut bytes = [0; 20];
+    if let Some(time) = date.and_then(|value| value.as_bytes().get(..19)) {
+        if time.is_ascii() {
+            bytes[..19].copy_from_slice(time);
+        }
+    }
+    bytes
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn raw_photo_metadata(
+    path: *const c_char,
+    date: *mut [u8; 20],
+    values: *mut [f64; 4],
+) -> c_int {
+    ffi_result(1, || {
+        ensure!(!date.is_null() && !values.is_null(), "Missing photo metadata output.");
+        let path = Path::new(unsafe { ffi_string(path)? });
+        if let Some(metadata) = read_cr3_metadata(path) {
+            let exif = metadata.exif;
+            let ratio = |value: Option<Rational>| {
+                value.filter(|r| r.d != 0).map_or(0.0, |r| f64::from(r.n) / f64::from(r.d))
+            };
+            unsafe {
+                *date = exif_date_bytes(exif.date_time_original.as_deref().or(exif.create_date.as_deref()));
+                *values = [
+                    ratio(exif.exposure_time),
+                    ratio(exif.fnumber),
+                    f64::from(exif.iso_speed.or(exif.iso_speed_ratings.map(u32::from)).unwrap_or_default()),
+                    ratio(exif.focal_length),
+                ];
+            }
+        } else {
+            unsafe {
+                *date = [0; 20];
+                *values = [0.0; 4];
             }
         }
-        unsafe { *output = bytes };
         Ok(0)
     })
 }

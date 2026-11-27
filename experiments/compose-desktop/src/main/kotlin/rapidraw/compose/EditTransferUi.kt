@@ -40,7 +40,8 @@ private enum class EditDialog(val label: String) {
 internal fun EditMenu(state: EditorState, photoViewport: Container) {
     var open by remember { mutableStateOf(false) }
     var dialog by remember { mutableStateOf<EditDialog?>(null) }
-    val enabled = state.canCopyEdits || state.canApplyEdits || state.canSaveAll
+    var removeCopy by remember { mutableStateOf<PhotoId?>(null) }
+    val enabled = state.canCopyEdits || state.canApplyEdits || state.canSaveAll || state.canCreateCopy
     Box {
         Action("Edits ▾", { open = !open }, enabled = enabled, description = "Edit transfer and presets")
         EditorDropdown(open, { open = false }, photoViewport, Modifier) {
@@ -59,10 +60,35 @@ internal fun EditMenu(state: EditorState, photoViewport: Container) {
                 open = false
                 state.saveAll()
             }
+            EditorDropdownItem("Create virtual copy", selected = false, enabled = state.canCreateCopy) {
+                open = false
+                state.createVirtualCopy()
+            }
+            val current = state.selected?.id
+            if (current != null && current.copy > 0) {
+                EditorDropdownItem("Remove virtual copy…", selected = false, enabled = state.canRemoveCopy) {
+                    open = false
+                    removeCopy = current
+                }
+            }
         }
     }
     dialog?.let { mode ->
         TransferDialog(state, mode, close = { dialog = null })
+    }
+    removeCopy?.let { copy ->
+        AlertDialog(
+            onDismissRequest = { removeCopy = null },
+            title = { Text("Remove virtual copy?") },
+            text = { Text("This removes the saved edits for ${copy.name}.") },
+            dismissButton = { Action("Cancel", { removeCopy = null }) },
+            confirmButton = {
+                Action("Remove copy", {
+                    removeCopy = null
+                    state.removeVirtualCopy(copy)
+                })
+            },
+        )
     }
 }
 

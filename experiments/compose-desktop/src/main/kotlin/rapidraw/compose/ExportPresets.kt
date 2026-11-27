@@ -60,13 +60,14 @@ internal class ExportNameTemplate private constructor(private val pattern: Strin
 private val exifTime = DateTimeFormatter.ofPattern("uuuu:MM:dd HH:mm:ss", Locale.ROOT)
     .withResolverStyle(ResolverStyle.STRICT)
 
+internal fun parseExifTime(text: String?): LocalDateTime? =
+    text?.let { runCatching { LocalDateTime.parse(it, exifTime) }.getOrNull() }
+
 internal fun exportCaptureTime(path: Path): LocalDateTime {
     val data = ByteArray(20)
     checkNative(nativeImages.export_capture_time(path.toString(), data), "Could not read the capture time.")
     val text = data.toString(Charsets.US_ASCII).trimEnd('\u0000')
-    return runCatching { LocalDateTime.parse(text, exifTime) }.getOrElse {
-        LocalDateTime.ofInstant(Files.getLastModifiedTime(path).toInstant(), ZoneId.systemDefault())
-    }
+    return parseExifTime(text) ?: LocalDateTime.ofInstant(Files.getLastModifiedTime(path).toInstant(), ZoneId.systemDefault())
 }
 
 internal object ExportPresets {

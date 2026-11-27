@@ -77,16 +77,16 @@ unsafe extern "C" fn raw_pick_white_balance(
     raw: *const RawFrame,
     u: f32,
     v: f32,
-    edit: *const [f32; Edit::LENGTH],
+    edit: *const f32,
     edit_length: usize,
     result: *mut [f32; 2],
 ) -> c_int {
     ffi_result(1, || {
         ensure!(
-            !raw.is_null() && !edit.is_null() && !result.is_null() && edit_length == Edit::LENGTH,
+            !raw.is_null() && !edit.is_null() && !result.is_null() && Edit::accepts_length(edit_length),
             "Invalid RAW sample."
         );
-        let edit = Edit::from_values(unsafe { *edit })?;
+        let edit = unsafe { Edit::read_wire(edit, edit_length) }?;
         unsafe { *result = balance_at(&*raw, [u, v], edit)? };
         Ok(0)
     })

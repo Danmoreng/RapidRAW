@@ -105,7 +105,7 @@ pub(crate) struct Picture {
     airlight: [f32; 4],
 }
 
-const BASE_WORDS: usize = 56;
+const BASE_WORDS: usize = 60;
 const MIXER_START: usize = BASE_WORDS + LensWarp::LENGTH;
 const CURVE_START: usize = MIXER_START + COLOR_RANGES * 4;
 const PARAMETER_WORDS: usize = CURVE_START + CURVE_SAMPLES * 4;
@@ -326,6 +326,10 @@ impl Renderer {
             picture.airlight[1],
             picture.airlight[2],
             picture.airlight[3],
+            edit.color_noise_reduction / 100.0,
+            edit.sharpening_threshold,
+            0.0,
+            0.0,
         ];
         let mut values = [0.0; PARAMETER_WORDS];
         values[..BASE_WORDS].copy_from_slice(&base);

@@ -11,6 +11,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -124,11 +125,9 @@ import java.awt.event.AWTEventListener
 import java.awt.event.KeyEvent as AwtKeyEvent
 import java.awt.event.MouseEvent
 import java.nio.file.FileAlreadyExistsException
-import java.nio.file.Path
 import java.time.LocalDateTime
 import java.util.Locale
 import kotlin.io.path.name
-import kotlin.io.path.nameWithoutExtension
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
@@ -148,6 +147,8 @@ internal fun EditorScreen(
     workspace: WorkspaceUi,
     chooseFolder: () -> Unit,
     chooseExportFolder: (ExportOptions) -> Unit,
+    fullscreen: Boolean,
+    toggleFullscreen: () -> Unit,
 ) {
     IslandsTheme {
         val colors = MaterialTheme.colorScheme
@@ -164,8 +165,10 @@ internal fun EditorScreen(
                         state.cropping && key == Key.Escape -> state.cancelCrop()
                         state.pickingWhiteBalance && key == Key.Escape -> state.toggleWhiteBalancePicker()
                         state.cropping && key == Key.Enter -> state.applyCrop()
-                        !showExport && state.libraryVisible && key == Key.A && it.isCtrlPressed -> state.selectAllInGrid()
                         !showExport && state.comparison != Comparison.Off && key == Key.Escape -> state.selectComparison(Comparison.Off)
+                        !showExport && fullscreen && key == Key.Escape -> toggleFullscreen()
+                        !showExport && !state.libraryVisible && !state.pattern && key == Key.Escape && state.folder != null ->
+                            state.showLibrary(true)
                         !showExport && key == Key.PageUp && state.canStep(-1) -> state.step(-1)
                         !showExport && key == Key.PageDown && state.canStep(1) -> state.step(1)
                         else -> return@onPreviewKeyEvent false
@@ -173,8 +176,13 @@ internal fun EditorScreen(
                     true
                 }
                 .onKeyEvent {
-                    if (showExport || it.type != KeyEventType.KeyDown || it.isCtrlPressed || it.isAltPressed ||
+                    if (showExport || it.type != KeyEventType.KeyDown || it.isAltPressed ||
                         it.isMetaPressed || it.isShiftPressed) return@onKeyEvent false
+                    if (state.libraryVisible && it.key == Key.A && it.isCtrlPressed) {
+                        state.selectAllInGrid()
+                        return@onKeyEvent true
+                    }
+                    if (it.isCtrlPressed) return@onKeyEvent false
                     val direction = when (it.key) {
                         Key.DirectionLeft -> -1
                         Key.DirectionRight -> 1
@@ -187,41 +195,14 @@ internal fun EditorScreen(
                 .focusRequester(keyboardFocus).focusable(),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Island(Modifier.fillMaxWidth(), padding = 4.dp) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    PanelTitle("RapidRAW")
-                    Action(if (state.libraryVisible) "Editor" else "Library", {
-                        if (state.cullPhotos != null) state.endCulling() else state.showLibrary(!state.libraryVisible)
-                    }, enabled = !state.cropping)
-                    Spacer(Modifier.weight(1f))
-                    Action("↶", state::undo, enabled = !state.cropping && state.session?.canUndo == true, description = "Undo")
-                    Action("↷", state::redo, enabled = !state.cropping && state.session?.canRedo == true, description = "Redo")
-                    EditMenu(state, viewport.component)
-                    if (state.libraryVisible || state.cullPhotos != null) {
-                        Action("Save all", state::saveAll, enabled = state.canSaveAll)
-                    } else {
-                        Action("Save", state::save, enabled = state.canSave)
-                    }
-                    Action("Export…", { showExport = true }, enabled = state.canExport)
-                    Action("Open folder…", chooseFolder, primary = true)
-                }
-            }
             val culling = state.cullPhotos
             if (culling != null) {
-                CullPanel(state, viewport, culling, Modifier.weight(1f).fillMaxWidth())
+                CullPanel(state, viewport, culling, Modifier.weight(1f).fillMaxWidth()) { showExport = true }
             } else if (state.libraryVisible) {
-                PhotoGrid(state, viewport.component, Modifier.weight(1f).fillMaxWidth())
-            } else BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
-                val maxFilmstripHeight = (maxHeight * 0.45f)
-                    .coerceIn(filmstripHeightRange.start.dp, filmstripHeightRange.endInclusive.dp)
-                Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    EditorPanels(state, viewport, workspace, Modifier.weight(1f).fillMaxWidth())
-                    if (state.photos.isNotEmpty()) FilmstripDock(state, workspace, maxFilmstripHeight)
-                }
+                PhotoGrid(state, viewport.component, Modifier.weight(1f).fillMaxWidth(), chooseFolder) { showExport = true }
+            } else {
+                EditorPanels(state, viewport, workspace, Modifier.weight(1f).fillMaxWidth(),
+                    chooseFolder, { showExport = true }, fullscreen, toggleFullscreen)
             }
             state.exportProgress?.let { progress -> ExportStatus(progress, state.exportCancelling, state::cancelExport) }
             state.notice?.let { Detail(it) }
@@ -241,6 +222,7 @@ internal fun EditorScreen(
 @Composable
 private fun EditorPanels(
     state: EditorState, viewport: NativeViewport, workspace: WorkspaceUi, modifier: Modifier,
+    chooseFolder: () -> Unit, showExport: () -> Unit, fullscreen: Boolean, toggleFullscreen: () -> Unit,
 ) {
     val libraryOpen = DockPanel.Library !in workspace.layout.hiddenDocks
     val adjustmentsOpen = DockPanel.Adjustments !in workspace.layout.hiddenDocks
@@ -272,7 +254,7 @@ private fun EditorPanels(
         val handle = Modifier.width(dockHandleSize).fillMaxHeight()
 
         Row(Modifier.fillMaxSize()) {
-            if (libraryOpen) LibraryPanel(state, viewport.component, Modifier.width(libraryWidth).fillMaxHeight())
+            if (libraryOpen) LibraryPanel(state, viewport.component, Modifier.width(libraryWidth).fillMaxHeight(), chooseFolder)
             DockHandle(DockPanel.Library, workspace, handle, startResize) { delta ->
                 workspace.update {
                     val other = if (adjustmentsOpen) this.adjustmentWidth?.dp ?: defaultAdjustments else 0.dp
@@ -281,7 +263,14 @@ private fun EditorPanels(
                         .coerceIn(minimumLibraryWidth, limit).value)
                 }
             }
-            PreviewPanel(state, viewport, Modifier.weight(1f).fillMaxHeight())
+            BoxWithConstraints(Modifier.weight(1f).fillMaxHeight()) {
+                val maxFilmstripHeight = (maxHeight * 0.45f)
+                    .coerceIn(filmstripHeightRange.start.dp, filmstripHeightRange.endInclusive.dp)
+                Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    PreviewPanel(state, viewport, Modifier.weight(1f).fillMaxWidth(), fullscreen, toggleFullscreen)
+                    if (state.photos.isNotEmpty()) FilmstripDock(state, workspace, maxFilmstripHeight)
+                }
+            }
             DockHandle(DockPanel.Adjustments, workspace, handle, startResize) { delta ->
                 workspace.update {
                     val other = if (libraryOpen) this.libraryWidth?.dp ?: defaultLibrary else 0.dp
@@ -290,7 +279,9 @@ private fun EditorPanels(
                         .coerceIn(minimumAdjustmentWidth, limit).value)
                 }
             }
-            if (adjustmentsOpen) AdjustmentPanel(state, viewport, workspace, Modifier.width(adjustmentWidth).fillMaxHeight())
+            if (adjustmentsOpen) {
+                AdjustmentPanel(state, viewport, workspace, Modifier.width(adjustmentWidth).fillMaxHeight(), showExport)
+            }
         }
     }
 }
@@ -391,12 +382,11 @@ private fun DockToggle(panel: DockPanel, hidden: Boolean, modifier: Modifier, on
 }
 
 @Composable
-private fun LibraryPanel(state: EditorState, photoViewport: Container, modifier: Modifier) {
+private fun LibraryPanel(state: EditorState, photoViewport: Container, modifier: Modifier, chooseFolder: () -> Unit) {
     Island(modifier, padding = 7.dp, spacing = 4.dp) {
+        Action("Open folder…", chooseFolder)
         val folder = state.folder
         if (folder == null) {
-            PanelTitle("Library")
-            Detail("Open a photo folder to begin.")
             return@Island
         }
         val colors = MaterialTheme.colorScheme
@@ -406,20 +396,20 @@ private fun LibraryPanel(state: EditorState, photoViewport: Container, modifier:
         ) {
             Text(folder.name.ifBlank { folder.toString() }, color = colors.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Detail(when {
-                state.minimumRating != 0 -> "${state.photos.size} / ${state.folderPhotoCount} photos"
+                state.photos.size != state.folderPhotoCount -> "${state.photos.size} / ${state.folderPhotoCount} photos"
                 state.photos.size == 1 -> "1 photo"
                 else -> "${state.photos.size} photos"
             })
         }
         if (state.folderPhotoCount > 0) RatingFilter(state, photoViewport)
         val listState = rememberLazyListState()
-        LaunchedEffect(state.selectedIndex, state.selected?.path) {
+        LaunchedEffect(state.selectedIndex, state.selected?.id) {
             if (state.selectedIndex >= 0 && listState.layoutInfo.visibleItemsInfo.none { it.index == state.selectedIndex }) {
                 listState.scrollToItem(state.selectedIndex)
             }
         }
         LazyColumn(state = listState, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            itemsIndexed(state.photos, key = { _, photo -> photo.path.toString() }) { index, photo ->
+            itemsIndexed(state.photos, key = { _, photo -> photo.id }) { index, photo ->
                 val selected = index == state.selectedIndex
                 Row(
                     modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(5.dp))
@@ -429,7 +419,7 @@ private fun LibraryPanel(state: EditorState, photoViewport: Container, modifier:
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    val marked = photo.path in state.marked
+                    val marked = photo.id in state.marked
                     Box(
                         Modifier.size(15.dp).clip(RoundedCornerShape(3.dp))
                             .border(1.dp, if (marked) colors.primary else colors.outlineVariant, RoundedCornerShape(3.dp))
@@ -440,13 +430,14 @@ private fun LibraryPanel(state: EditorState, photoViewport: Container, modifier:
                         if (marked) Text("✓", color = colors.primary, style = MaterialTheme.typography.bodySmall)
                     }
                     Text(
-                        photo.name, modifier = Modifier.weight(1f), color = colors.onSurface,
+                        photo.path.name, modifier = Modifier.weight(1f), color = colors.onSurface,
                         style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                     FlagBadge(state.flagOf(photo))
                     val rating = state.ratingOf(photo)
                     if (rating > 0) Detail("$rating★", numeric = true)
-                    Text(photo.format.label, style = MaterialTheme.typography.labelMedium,
+                    Text(if (photo.id.copy > 0) "VC ${photo.id.copy}" else photo.format.label,
+                        style = MaterialTheme.typography.labelMedium,
                         color = if (selected) colors.primary else colors.onSurfaceVariant)
                 }
             }
@@ -473,30 +464,57 @@ internal fun RatingFilter(state: EditorState, photoViewport: Container) {
 }
 
 @Composable
-private fun PreviewPanel(state: EditorState, viewport: NativeViewport, modifier: Modifier) {
+private fun PreviewPanel(
+    state: EditorState, viewport: NativeViewport, modifier: Modifier, fullscreen: Boolean, toggleFullscreen: () -> Unit,
+) {
     Island(modifier, padding = 5.dp, spacing = 2.dp) {
         val photo = state.selected
         val message = state.gpuError ?: state.message
         val crop = state.cropDraft
         Row(
-            modifier = Modifier.fillMaxWidth().height(25.dp).padding(horizontal = 3.dp),
+            modifier = Modifier.fillMaxWidth().height(38.dp).padding(horizontal = 3.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             val filename = photo?.name ?: if (state.pattern) "GPU test pattern" else "Preview"
-            val title = when {
-                state.cameraLoading -> "$filename · Loading camera JPEG…"
-                state.comparison != Comparison.Off -> "$filename · ${state.comparison.label}"
-                else -> filename
+            Row(Modifier.width(85.dp), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                Action("←", { state.showLibrary(true) }, enabled = state.folder != null && crop == null,
+                    description = "Back to gallery")
+                state.session?.let { EditHistory(state, it, viewport.component) }
             }
-            PanelTitle(title, Modifier.weight(1f), overflow = TextOverflow.MiddleEllipsis)
-            if (crop != null) {
-                Action("Cancel", state::cancelCrop, description = "Cancel crop")
-                Action("Apply", state::applyCrop, primary = true, description = "Apply crop")
-            } else {
-                if (state.canCompare) ComparisonMenu(state, viewport.component)
-                if (state.canZoom) ZoomMenu(state.viewTransform.zoom, viewport.component, state::setZoom)
-                if (state.canZoom || state.canAdjust) {
+            val comparisonStatus = when {
+                state.cameraLoading -> "Loading camera JPEG…"
+                state.comparison != Comparison.Off -> state.comparison.label
+                else -> null
+            }
+            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                PanelTitle(filename, overflow = TextOverflow.MiddleEllipsis)
+                state.pixels?.let {
+                    val size = "${it.sourceWidth} × ${it.sourceHeight}"
+                    Detail(if (comparisonStatus == null) size else "$size · $comparisonStatus", numeric = true)
+                }
+            }
+            Row(Modifier.width(85.dp), horizontalArrangement = Arrangement.spacedBy(3.dp, Alignment.End)) {
+                Action("↶", state::undo, enabled = crop == null && state.session?.canUndo == true, description = "Undo",
+                    horizontalPadding = 6.dp)
+                Action("↷", state::redo, enabled = crop == null && state.session?.canRedo == true, description = "Redo",
+                    horizontalPadding = 6.dp)
+                Action(if (fullscreen) "⤡" else "⛶", toggleFullscreen,
+                    description = if (fullscreen) "Exit fullscreen" else "Fullscreen", horizontalPadding = 6.dp)
+            }
+        }
+        if (crop != null || state.canZoom || state.canAdjust) {
+            FlowRow(
+                Modifier.fillMaxWidth().padding(horizontal = 3.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                if (crop != null) {
+                    Action("Cancel", state::cancelCrop, description = "Cancel crop")
+                    Action("Apply", state::applyCrop, primary = true, description = "Apply crop")
+                } else {
+                    if (state.canCompare) ComparisonMenu(state, viewport.component)
+                    if (state.canZoom) ZoomMenu(state.viewTransform.zoom, viewport.component, state::setZoom)
                     Action(if (state.guides) "Hide grid" else "Show grid", state::toggleGuides, selected = state.guides)
                     if (state.session != null) Action("Crop", state::beginCrop, enabled = state.canAdjust)
                 }
@@ -524,6 +542,24 @@ private fun PreviewPanel(state: EditorState, viewport: NativeViewport, modifier:
             Modifier.weight(1f).fillMaxWidth().padding(horizontal = 3.dp).background(matte)
                 .onGloballyPositioned { viewport.place(it.boundsInRoot()) },
         )
+    }
+}
+
+@Composable
+private fun EditHistory(state: EditorState, session: EditSession, viewport: Container) {
+    var expanded by remember(session) { mutableStateOf(false) }
+    Box {
+        Action("◷", { expanded = true }, enabled = session.history.size > 1 && !state.cropping,
+            description = "Edit history")
+        EditorDropdown(expanded, { expanded = false }, viewport, Modifier.width(252.dp)) {
+            for (index in session.history.indices.reversed()) {
+                val step = session.history[index]
+                EditorDropdownItem(step.label, selected = index == session.historyIndex) {
+                    expanded = false
+                    state.jumpToEdit(index)
+                }
+            }
+        }
     }
 }
 
@@ -575,7 +611,7 @@ private fun CustomCropAspectDialog(initial: CropAspect, close: () -> Unit, selec
 
 @Composable
 private fun ComparisonMenu(state: EditorState, photoViewport: Container) {
-    var expanded by remember(state.selected?.path) { mutableStateOf(false) }
+    var expanded by remember(state.selected?.id) { mutableStateOf(false) }
     Box {
         Action("Compare ▾", { expanded = !expanded }, selected = state.comparison != Comparison.Off)
         EditorDropdown(expanded, { expanded = false }, photoViewport, Modifier) {
@@ -610,13 +646,17 @@ private fun ZoomMenu(zoom: Float, photoViewport: Container, setZoom: (Float) -> 
 @Composable
 private fun CullPanel(
     state: EditorState, viewport: NativeViewport, photos: Pair<Photo, Photo>, modifier: Modifier,
+    showExport: () -> Unit,
 ) {
     Island(modifier, padding = 5.dp, spacing = 4.dp) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 3.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
         ) {
+            Action("←", { state.endCulling() }, description = "Back to gallery")
             PanelTitle("Compare RAWs", Modifier.weight(1f))
+            Action("Save all", state::saveAll, enabled = state.canSaveAll)
+            Action("Export…", showExport, enabled = state.canExport)
             if (state.canZoomCull) {
                 ZoomMenu(state.viewTransform.zoom, viewport.component, state::setZoom)
                 Action("100%", { state.setZoom(1f) }, selected = state.viewTransform.zoom == 1f)
@@ -632,9 +672,9 @@ private fun CullPanel(
                 ) {
                     PanelTitle(photo.name, Modifier.weight(1f), TextOverflow.MiddleEllipsis)
                     FlagBadge(flag)
-                    Action("Pick", { state.flagPhotos(listOf(photo.path), PhotoFlag.Pick) },
+                    Action("Pick", { state.flagPhotos(listOf(photo.id), PhotoFlag.Pick) },
                         enabled = flagsEnabled, selected = flag == PhotoFlag.Pick)
-                    Action("Reject", { state.flagPhotos(listOf(photo.path), PhotoFlag.Reject) },
+                    Action("Reject", { state.flagPhotos(listOf(photo.id), PhotoFlag.Reject) },
                         enabled = flagsEnabled, selected = flag == PhotoFlag.Reject)
                     Action("Edit", { state.endCulling(photo) }, description = "Edit ${photo.name}")
                 }
@@ -649,6 +689,7 @@ private fun CullPanel(
 @Composable
 private fun AdjustmentPanel(
     state: EditorState, viewport: NativeViewport, workspace: WorkspaceUi, modifier: Modifier,
+    showExport: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     Island(modifier, padding = 8.dp, spacing = 6.dp) {
@@ -693,8 +734,14 @@ private fun AdjustmentPanel(
                             }
                             EditSlider("Sharpening", edit.sharpening, 0f..100f, edit.sharpening.roundToInt().toString(),
                                 state::finishEdit) { state.changeEdit(state.edit.copy(sharpening = it)) }
+                            EditSlider("Sharpening threshold", edit.sharpeningThreshold, 0f..80f,
+                                edit.sharpeningThreshold.roundToInt().toString(),
+                                state::finishEdit) { state.changeEdit(state.edit.copy(sharpeningThreshold = it)) }
                             EditSlider("Luma noise reduction", edit.lumaNoiseReduction, 0f..100f, edit.lumaNoiseReduction.roundToInt().toString(),
                                 state::finishEdit) { state.changeEdit(state.edit.copy(lumaNoiseReduction = it)) }
+                            EditSlider("Color noise reduction", edit.colorNoiseReduction, 0f..100f,
+                                edit.colorNoiseReduction.roundToInt().toString(),
+                                state::finishEdit) { state.changeEdit(state.edit.copy(colorNoiseReduction = it)) }
                         }
                         if (developed != null) ToolPanel(ToolSection.Lens, workspace) { LensPanel(state, developed.lens) }
                     }
@@ -708,6 +755,10 @@ private fun AdjustmentPanel(
                         FileDetail("Format", photo.format.label)
                         state.previewLabel?.let { Detail(it) }
                         state.pixels?.let { FileDetail("Source size", "${it.sourceWidth} × ${it.sourceHeight}") }
+                        state.metadataOf(photo)?.let { capture ->
+                            if (capture.settings.isNotEmpty()) Detail(capture.settings)
+                            capture.captured?.let { FileDetail("Captured", it.toString().replace('T', ' ')) }
+                        }
                         val rating = state.session?.current?.rating
                         if (rating != null) {
                             Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -734,6 +785,12 @@ private fun AdjustmentPanel(
                     thickness = 5.dp,
                 ),
             )
+        }
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            EditMenu(state, viewport.component)
+            Action("Save", state::save, enabled = state.canSave)
+            Action("Export…", showExport, enabled = state.canExport)
         }
     }
 }
@@ -793,7 +850,7 @@ private fun BasicAdjustments(state: EditorState, photoViewport: Container, devel
 private fun ExportDialog(
     initial: ExportOptions,
     count: Int,
-    exampleSource: Path?,
+    exampleSource: PhotoId?,
     photoViewport: Container,
     close: () -> Unit,
     submit: (ExportOptions) -> Unit,
@@ -822,7 +879,7 @@ private fun ExportDialog(
     val needsCaptureTime = template?.needsCaptureTime == true
     LaunchedEffect(exampleSource, needsCaptureTime) {
         captureTime = if (exampleSource != null && needsCaptureTime) {
-            runCatching { withContext(Dispatchers.IO) { exportCaptureTime(exampleSource) } }.getOrNull()
+            runCatching { withContext(Dispatchers.IO) { exportCaptureTime(exampleSource.source) } }.getOrNull()
         } else null
     }
 
@@ -919,7 +976,7 @@ private fun ExportDialog(
                         }
                     }
                 }
-                val example = template?.stem(exampleSource?.nameWithoutExtension ?: "4T1A0277", 1, count, captureTime)
+                val example = template?.stem(exampleSource?.exportStem ?: "4T1A0277", 1, count, captureTime)
                 if (example != null) Detail("${example}.${options.format.extension}")
                 else Detail("Use a filename without path separators and choose tokens from the list.", error = true)
                 Box {
@@ -997,7 +1054,7 @@ private fun millimeters(value: Float): String = String.format(Locale.ROOT, "%.1f
 private fun RawProfileMenu(state: EditorState, hasCanonProfiles: Boolean, photoViewport: Container) {
     val stored = state.edit.rawProfile
     val current = if (stored.canon && !hasCanonProfiles) RawProfile.Basic else stored
-    var expanded by remember(state.selected?.path) { mutableStateOf(false) }
+    var expanded by remember(state.selected?.id) { mutableStateOf(false) }
     Detail("RAW profile")
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         Action("${current.label} ▾", { expanded = true }, description = "RAW profile, ${current.label}")
@@ -1220,7 +1277,7 @@ private fun Filmstrip(state: EditorState, height: Dp) {
         },
         padding = 4.dp, spacing = 3.dp,
     ) {
-        LaunchedEffect(state.selectedIndex, state.selected?.path) {
+        LaunchedEffect(state.selectedIndex, state.selected?.id) {
             val index = state.selectedIndex
             if (index >= 0) {
                 val layout = stripState.layoutInfo
@@ -1242,7 +1299,7 @@ private fun Filmstrip(state: EditorState, height: Dp) {
                     state = stripState,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    itemsIndexed(state.photos, key = { _, photo -> photo.path.toString() }) { index, photo ->
+                    itemsIndexed(state.photos, key = { _, photo -> photo.id }) { index, photo ->
                         Thumbnail(
                             photo, state.ratingOf(photo), state.flagOf(photo), index == state.selectedIndex,
                             Modifier.width(thumbnailWidth).fillMaxHeight(),
@@ -1306,6 +1363,7 @@ internal fun Thumbnail(
     flag: PhotoFlag,
     selected: Boolean,
     modifier: Modifier,
+    onOpen: (() -> Unit)? = null,
     onSelect: () -> Unit,
 ) {
     val bitmap by produceState<ImageBitmap?>(null, photo.path, photo.raster) {
@@ -1329,7 +1387,11 @@ internal fun Thumbnail(
                 else -> colors.surfaceVariant
             })
             .border(1.dp, if (selected) colors.primary else colors.outlineVariant, shape)
-            .hoverable(interactions).selectable(selected, role = Role.Tab, onClick = onSelect).padding(2.dp),
+            .hoverable(interactions)
+            .then(if (onOpen == null) Modifier.selectable(selected, role = Role.Tab, onClick = onSelect)
+                else Modifier.combinedClickable(role = Role.Tab, onClick = onSelect, onDoubleClick = onOpen)
+                    .semantics { this.selected = selected })
+            .padding(2.dp),
     ) {
         Box(
             Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(3.dp)).background(matte),
@@ -1341,10 +1403,11 @@ internal fun Thumbnail(
         }
         Row(Modifier.fillMaxWidth().padding(horizontal = 3.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(
-                photo.name, Modifier.weight(1f),
+                photo.path.name, Modifier.weight(1f),
                 color = colors.onSurface, style = MaterialTheme.typography.bodySmall, maxLines = 1,
                 overflow = TextOverflow.MiddleEllipsis,
             )
+            if (photo.id.copy > 0) Detail("VC ${photo.id.copy}", numeric = true)
             FlagBadge(flag)
             if (rating > 0) Detail("$rating★", numeric = true)
         }

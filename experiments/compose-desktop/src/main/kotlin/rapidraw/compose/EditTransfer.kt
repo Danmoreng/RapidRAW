@@ -39,7 +39,9 @@ internal data class EditSelection(val edit: Edit, val groups: Set<AdjustmentGrou
         )
         if (AdjustmentGroup.Detail in groups) result = result.copy(
             sharpening = edit.sharpening,
+            sharpeningThreshold = edit.sharpeningThreshold,
             lumaNoiseReduction = edit.lumaNoiseReduction,
+            colorNoiseReduction = edit.colorNoiseReduction,
             clarity = edit.clarity,
             structure = edit.structure,
             dehaze = edit.dehaze,

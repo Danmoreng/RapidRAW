@@ -14,6 +14,7 @@ struct Parameters {
     tone_extra: vec4f, // whites, brightness, vibrance
     presence: vec4f, // clarity, structure, dehaze
     airlight: vec4f, // estimated scene airlight in working RGB
+    detail_options: vec4f, // color noise reduction, sharpening threshold
     lens_scales: vec4f, // correction flags, distortion scale, TCA scale, vignette scale
     lens_distortion: vec4f,
     lens_red: vec4f, // red TCA coefficients, automatic border crop
@@ -114,21 +115,30 @@ fn sample_source(uv: vec2f) -> vec4f {
 fn adjust_detail(working: vec3f, uv: vec2f, raw: bool) -> vec3f {
     let sharpening = settings.detail.x;
     let noise = settings.detail.y;
-    if sharpening == 0.0 && noise == 0.0 {
+    let color_noise = settings.detail_options.x;
+    if sharpening == 0.0 && noise == 0.0 && color_noise == 0.0 {
         return working;
     }
-    let center = sqrt(max(dot(working, LUMA_COEFF), 0.0));
+    let center_luma = max(dot(working, LUMA_COEFF), 0.0);
+    let center = sqrt(center_luma);
     if center < 0.0001 {
         return working;
     }
     let to_sensor = exp2(-0.5 * clamp(settings.tone.x + settings.balance.w, -10.0, 10.0));
     let sigma = luma_nr_sigma(noise) * to_sensor;
+    let color_amount = sqrt(color_noise);
+    let color_luma_sigma = mix(0.020, 0.060, color_amount);
+    let color_sigma = mix(0.035, 0.115, color_amount);
+    let color_scale = max(center, 0.025);
+    let center_chroma = (working - vec3f(center_luma)) / color_scale;
     var average = center * 4.0;
     var spatial_total = 4.0;
     var weighted = average;
     var weight_total = spatial_total;
     var lo = center;
     var hi = center;
+    var chroma_sum = center_chroma * 4.0;
+    var chroma_weight = 4.0;
     for (var y = -1; y <= 1; y += 1) {
         for (var x = -1; x <= 1; x += 1) {
             if x == 0 && y == 0 {
@@ -140,7 +150,9 @@ fn adjust_detail(working: vec3f, uv: vec2f, raw: bool) -> vec3f {
             if neighbor.a <= 0.0 {
                 continue;
             }
-            let level = sqrt(max(dot(working_color(neighbor.rgb, raw), LUMA_COEFF), 0.0));
+            let sample = working_color(neighbor.rgb, raw);
+            let sample_luma = max(dot(sample, LUMA_COEFF), 0.0);
+            let level = sqrt(sample_luma);
             let spatial = select(1.0, 2.0, x == 0 || y == 0) * neighbor.a;
             average += level * spatial;
             spatial_total += spatial;
@@ -152,16 +164,31 @@ fn adjust_detail(working: vec3f, uv: vec2f, raw: bool) -> vec3f {
                 weighted += level * weight;
                 weight_total += weight;
             }
+            if color_noise > 0.0 {
+                // Smooth chroma in normalized units and preserve the center pixel's luminance.
+                let chroma = (sample - vec3f(sample_luma)) / max(level, 0.025);
+                let dy = (level - center) / color_luma_sigma;
+                let dc = (chroma - center_chroma) / color_sigma;
+                let w = spatial * exp(-0.5 * (dy * dy + dot(dc, dc)));
+                chroma_sum += chroma * w;
+                chroma_weight += w;
+            }
         }
     }
     var level = mix(center, weighted / weight_total, sqrt(noise));
     if sharpening > 0.0 {
-        let threshold = max(0.008, select(0.0, 0.5 * sigma, noise > 0.0));
+        // The default recreates the previous fixed threshold.
+        let chosen = max(0.0001, 0.008 * (settings.detail_options.y / 15.0));
+        let threshold = max(chosen, select(0.0, 0.5 * sigma, noise > 0.0));
         let band = sharpen_core(center - average / spatial_total, threshold);
         level = sharpen_luma(level, lo, hi, band, sharpening, select(0.03, 0.10, raw));
     }
     let gain = level / center;
-    return working * (gain * gain);
+    var adjusted = working;
+    if color_noise > 0.0 {
+        adjusted += (chroma_sum / chroma_weight - center_chroma) * (color_amount * color_scale);
+    }
+    return adjusted * (gain * gain);
 }
 
 fn unrotated_uv(uv: vec2f) -> vec2f {

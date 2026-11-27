@@ -34,6 +34,7 @@ const COLOR_VERSION: u32 = 4;
 const FLAG_VERSION: u32 = 5;
 const CROP_ASPECT_VERSION: u32 = 6;
 const GLOBAL_VERSION: u32 = 7;
+const DETAIL_VERSION: u32 = 8;
 
 fn sibling(source: &Path, suffix: &str) -> PathBuf {
     let mut path = source.as_os_str().to_owned();
@@ -53,7 +54,8 @@ fn from_compose(bytes: &[u8]) -> Result<Sidecar> {
     let mut sidecar: Sidecar =
         serde_json::from_slice(bytes).context("Compose sidecar is damaged.")?;
     ensure!(
-        (BASE_VERSION..=GLOBAL_VERSION).contains(&sidecar.version)
+        (BASE_VERSION..=DETAIL_VERSION).contains(&sidecar.version)
+            && (sidecar.version >= DETAIL_VERSION || !sidecar.edit.has_detail_settings())
             && (sidecar.version >= GLOBAL_VERSION || sidecar.edit.global_values() == [0.0; 6])
             && (sidecar.version >= CROP_ASPECT_VERSION || sidecar.edit.crop_aspect == 0.0)
             && (sidecar.version >= FLAG_VERSION || sidecar.flag.is_none())
@@ -95,23 +97,38 @@ fn legacy(path: &Path) -> Result<(Edit, u8, Option<Flag>)> {
     ))
 }
 
-fn load(source: &Path) -> Result<(Edit, u8, Option<Flag>)> {
-    match read_optional(&sibling(source, ".rrcompose.json"))? {
+fn compose_sidecar(source: &Path, copy: u32) -> PathBuf {
+    if copy == 0 {
+        sibling(source, ".rrcompose.json")
+    } else {
+        sibling(source, &format!(".vc-{copy}.rrcompose.json"))
+    }
+}
+
+fn load(source: &Path, copy: u32) -> Result<(Edit, u8, Option<Flag>)> {
+    match read_optional(&compose_sidecar(source, copy))? {
         Some(bytes) => {
             let sidecar = from_compose(&bytes)?;
             Ok((sidecar.edit, sidecar.rating, sidecar.flag))
         }
-        None => legacy(source),
+        None if copy == 0 => legacy(source),
+        None => anyhow::bail!("The virtual copy sidecar is missing."),
     }
 }
 
-fn save(source: &Path, edit: Edit, rating: u8, flag: Option<Flag>) -> Result<()> {
-    let destination = sibling(source, ".rrcompose.json");
-    if let Some(bytes) = read_optional(&destination)? {
-        from_compose(&bytes)?;
+fn save(source: &Path, copy: u32, create: bool, edit: Edit, rating: u8, flag: Option<Flag>) -> Result<()> {
+    let destination = compose_sidecar(source, copy);
+    if !create {
+        if let Some(bytes) = read_optional(&destination)? {
+            from_compose(&bytes)?;
+        } else {
+            ensure!(copy == 0, "The virtual copy sidecar is missing.");
+        }
     }
     let sidecar = Sidecar {
-        version: if edit.global_values() != [0.0; 6] {
+        version: if edit.has_detail_settings() {
+            DETAIL_VERSION
+        } else if edit.global_values() != [0.0; 6] {
             GLOBAL_VERSION
         } else if edit.crop_aspect != 0.0 {
             CROP_ASPECT_VERSION
@@ -130,7 +147,7 @@ fn save(source: &Path, edit: Edit, rating: u8, flag: Option<Flag>) -> Result<()>
         rating,
         flag,
     };
-    write_json(&destination, &sidecar, true).context("Could not save the Compose sidecar.")
+    write_json(&destination, &sidecar, !create).context("Could not save the Compose sidecar.")
 }
 
 pub(crate) fn write_json(
@@ -158,18 +175,29 @@ pub(crate) fn write_json(
 #[unsafe(no_mangle)]
 unsafe extern "C" fn sidecar_load_v3(
     source: *const c_char,
-    edit: *mut [f32; Edit::LENGTH],
+    edit: *mut f32,
+    edit_length: usize,
+    metadata: *mut [c_int; 2],
+) -> c_int {
+    unsafe { sidecar_load_for_photo(source, 0, edit, edit_length, metadata) }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn sidecar_load_for_photo(
+    source: *const c_char,
+    copy: u32,
+    edit: *mut f32,
     edit_length: usize,
     metadata: *mut [c_int; 2],
 ) -> c_int {
     ffi_result(1, || {
         ensure!(
-            !edit.is_null() && edit_length == Edit::LENGTH && !metadata.is_null(),
+            !edit.is_null() && Edit::accepts_length(edit_length) && !metadata.is_null(),
             "Invalid sidecar output."
         );
-        let (recipe, stars, flag) = load(Path::new(unsafe { ffi_string(source)? }))?;
+        let (recipe, stars, flag) = load(Path::new(unsafe { ffi_string(source)? }), copy)?;
         unsafe {
-            *edit = recipe.values();
+            recipe.write_wire(edit, edit_length);
             *metadata = [
                 i32::from(stars),
                 match flag {
@@ -186,14 +214,28 @@ unsafe extern "C" fn sidecar_load_v3(
 #[unsafe(no_mangle)]
 unsafe extern "C" fn sidecar_save_v3(
     source: *const c_char,
-    edit: *const [f32; Edit::LENGTH],
+    edit: *const f32,
+    edit_length: usize,
+    rating: c_int,
+    flag: c_int,
+) -> c_int {
+    unsafe { sidecar_save_for_photo(source, 0, 0, edit, edit_length, rating, flag) }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn sidecar_save_for_photo(
+    source: *const c_char,
+    copy: u32,
+    create: c_int,
+    edit: *const f32,
     edit_length: usize,
     rating: c_int,
     flag: c_int,
 ) -> c_int {
     ffi_result(1, || {
         ensure!(
-            !edit.is_null() && edit_length == Edit::LENGTH && (0..=5).contains(&rating),
+            !edit.is_null() && Edit::accepts_length(edit_length) && (0..=5).contains(&rating)
+                && matches!(create, 0 | 1) && (create == 0 || copy > 0),
             "Invalid sidecar edit."
         );
         let flag = match flag {
@@ -204,7 +246,9 @@ unsafe extern "C" fn sidecar_save_v3(
         };
         save(
             Path::new(unsafe { ffi_string(source)? }),
-            Edit::from_values(unsafe { *edit })?,
+            copy,
+            create != 0,
+            unsafe { Edit::read_wire(edit, edit_length) }?,
             rating as u8,
             flag,
         )?;

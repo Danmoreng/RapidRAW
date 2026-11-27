@@ -11,6 +11,7 @@ use crate::recipe::Edit;
 use crate::sidecar::write_json;
 
 const VERSION: u32 = 1;
+const DETAIL_VERSION: u32 = 2;
 const GROUPS: u8 = 0b1_1111;
 
 #[derive(Deserialize, Serialize)]
@@ -24,7 +25,7 @@ fn save(path: &Path, edit: Edit, groups: u8) -> Result<()> {
     let result = write_json(
         path,
         &Preset {
-            version: VERSION,
+            version: if edit.has_detail_settings() { DETAIL_VERSION } else { VERSION },
             groups,
             edit,
         },
@@ -43,25 +44,27 @@ fn save(path: &Path, edit: Edit, groups: u8) -> Result<()> {
 #[unsafe(no_mangle)]
 unsafe extern "C" fn preset_load(
     path: *const c_char,
-    edit: *mut [f32; Edit::LENGTH],
+    edit: *mut f32,
     edit_length: usize,
     groups: *mut c_int,
 ) -> c_int {
     ffi_result(1, || {
         ensure!(
-            !edit.is_null() && edit_length == Edit::LENGTH && !groups.is_null(),
+            !edit.is_null() && Edit::accepts_length(edit_length) && !groups.is_null(),
             "Invalid preset output."
         );
         let bytes =
             fs::read(Path::new(unsafe { ffi_string(path)? })).context("Could not read preset.")?;
         let preset: Preset = serde_json::from_slice(&bytes).context("Preset is damaged.")?;
         ensure!(
-            preset.version == VERSION && (1..=GROUPS).contains(&preset.groups),
+            (VERSION..=DETAIL_VERSION).contains(&preset.version)
+                && (preset.version >= DETAIL_VERSION || !preset.edit.has_detail_settings())
+                && (1..=GROUPS).contains(&preset.groups),
             "Unsupported preset version or adjustment groups."
         );
         let validated = Edit::from_values(preset.edit.values())?;
         unsafe {
-            *edit = validated.values();
+            validated.write_wire(edit, edit_length);
             *groups = c_int::from(preset.groups);
         }
         Ok(0)
@@ -71,19 +74,19 @@ unsafe extern "C" fn preset_load(
 #[unsafe(no_mangle)]
 unsafe extern "C" fn preset_save(
     path: *const c_char,
-    edit: *const [f32; Edit::LENGTH],
+    edit: *const f32,
     edit_length: usize,
     groups: c_int,
 ) -> c_int {
     ffi_result(1, || {
         ensure!(
             !edit.is_null()
-                && edit_length == Edit::LENGTH
+                && Edit::accepts_length(edit_length)
                 && (1..=c_int::from(GROUPS)).contains(&groups),
             "Invalid preset edit or adjustment groups."
         );
         let path = Path::new(unsafe { ffi_string(path)? });
-        save(path, Edit::from_values(unsafe { *edit })?, groups as u8)?;
+        save(path, unsafe { Edit::read_wire(edit, edit_length) }?, groups as u8)?;
         Ok(0)
     })
 }

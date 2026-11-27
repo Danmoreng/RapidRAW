@@ -33,12 +33,13 @@ interface PreviewLibrary : Library {
     fun raw_lens_info(frame: Pointer, values: FloatArray): Int
     fun raw_pick_white_balance(frame: Pointer, u: Float, v: Float, edit: FloatArray, editLength: Long, values: FloatArray): Int
     fun raw_release(frame: Pointer)
-    fun sidecar_load_v3(path: String, edit: FloatArray, editLength: Long, metadata: IntArray): Int
-    fun sidecar_save_v3(path: String, edit: FloatArray, editLength: Long, rating: Int, flag: Int): Int
+    fun sidecar_load_for_photo(path: String, copy: Int, edit: FloatArray, editLength: Long, metadata: IntArray): Int
+    fun sidecar_save_for_photo(path: String, copy: Int, create: Int, edit: FloatArray, editLength: Long, rating: Int, flag: Int): Int
     fun raw_thumbnail(path: String, pixels: ByteArray, length: Long, dimensions: IntArray): Int
     fun preset_load(path: String, edit: FloatArray, editLength: Long, groups: IntArray): Int
     fun preset_save(path: String, edit: FloatArray, editLength: Long, groups: Int): Int
     fun export_capture_time(source: String, timestamp: ByteArray): Int
+    fun raw_photo_metadata(source: String, timestamp: ByteArray, values: DoubleArray): Int
     fun export_photo_configured_v2(path: String, output: String, edit: FloatArray, editLength: Long,
         settings: IntArray, request: Pointer): Int
 }
@@ -129,16 +130,18 @@ internal enum class LensCorrection(val bit: Int, val label: String) {
     Vignetting(4, "Vignetting"),
 }
 
-internal fun loadRecipe(path: Path): Recipe {
+internal fun loadRecipe(photo: PhotoId): Recipe {
     val edit = FloatArray(Edit.NATIVE_LENGTH)
     val metadata = IntArray(2)
-    checkNative(nativeImages.sidecar_load_v3(path.toString(), edit, Edit.NATIVE_LENGTH.toLong(), metadata), "Could not read sidecar.")
+    checkNative(nativeImages.sidecar_load_for_photo(photo.source.toString(), photo.copy, edit, Edit.NATIVE_LENGTH.toLong(), metadata),
+        "Could not read sidecar.")
     return Recipe(Edit.fromNative(edit), metadata[0], PhotoFlag.entries[metadata[1]])
 }
 
-internal fun saveRecipe(path: Path, recipe: Recipe) {
+internal fun saveRecipe(photo: PhotoId, recipe: Recipe, create: Boolean = false) {
     checkNative(
-        nativeImages.sidecar_save_v3(path.toString(), recipe.edit.native(), Edit.NATIVE_LENGTH.toLong(), recipe.rating, recipe.flag.ordinal),
+        nativeImages.sidecar_save_for_photo(photo.source.toString(), photo.copy, if (create) 1 else 0,
+            recipe.edit.native(), Edit.NATIVE_LENGTH.toLong(), recipe.rating, recipe.flag.ordinal),
         "Could not save sidecar.",
     )
 }

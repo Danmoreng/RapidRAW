@@ -1,8 +1,10 @@
 package rapidraw.compose
 
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import java.util.Locale
 
 internal data class Crop(val left: Float = 0f, val top: Float = 0f, val right: Float = 1f, val bottom: Float = 1f) {
     val width: Float get() = right - left
@@ -71,6 +73,8 @@ internal data class Edit(
     val clarity: Float = 0f,
     val structure: Float = 0f,
     val dehaze: Float = 0f,
+    val colorNoiseReduction: Float = 0f,
+    val sharpeningThreshold: Float = 15f,
 ) {
     val turnsSideways: Boolean get() = quarterTurns % 2 == 1
 
@@ -106,6 +110,8 @@ internal data class Edit(
         }
         values[CROP_ASPECT_INDEX] = cropAspect.code
         floatArrayOf(whites, brightness, vibrance, clarity, structure, dehaze).copyInto(values, GLOBAL_OFFSET)
+        values[DETAIL_OFFSET] = colorNoiseReduction
+        values[DETAIL_OFFSET + 1] = sharpeningThreshold
         return values
     }
 
@@ -115,7 +121,8 @@ internal data class Edit(
         private const val MIXER_OFFSET = BASE_LENGTH + 4 * CURVE_LENGTH
         private const val CROP_ASPECT_INDEX = MIXER_OFFSET + 8 * 3
         private const val GLOBAL_OFFSET = CROP_ASPECT_INDEX + 1
-        const val NATIVE_LENGTH = GLOBAL_OFFSET + 6
+        private const val DETAIL_OFFSET = GLOBAL_OFFSET + 6
+        const val NATIVE_LENGTH = DETAIL_OFFSET + 2
 
         fun fromNative(v: FloatArray): Edit = Edit(
             v[0], v[1], v[2], v[3], v[4], v[5], v[6], Crop(v[7], v[8], v[9], v[10]),
@@ -139,22 +146,29 @@ internal data class Edit(
             clarity = v[GLOBAL_OFFSET + 3],
             structure = v[GLOBAL_OFFSET + 4],
             dehaze = v[GLOBAL_OFFSET + 5],
+            colorNoiseReduction = v[DETAIL_OFFSET],
+            sharpeningThreshold = v[DETAIL_OFFSET + 1],
         )
     }
 }
 
 internal data class Recipe(val edit: Edit = Edit(), val rating: Int = 0, val flag: PhotoFlag = PhotoFlag.None)
 
-internal class EditSession(initial: Recipe) {
+internal data class EditStep(val recipe: Recipe, val label: String)
+
+internal class EditSession(initial: Recipe, private val onCommit: () -> Unit) {
     var current by mutableStateOf(initial)
         private set
     var saved by mutableStateOf(initial)
-    private var undo by mutableStateOf(emptyList<Recipe>())
-    private var redo by mutableStateOf(emptyList<Recipe>())
+    var history by mutableStateOf(listOf(EditStep(initial, "Opened photo")))
+        private set
+    var historyIndex by mutableIntStateOf(0)
+        private set
     private var gesture: Recipe? = null
 
-    val canUndo: Boolean get() = undo.isNotEmpty()
-    val canRedo: Boolean get() = redo.isNotEmpty()
+    val committed: Recipe get() = history[historyIndex].recipe
+    val canUndo: Boolean get() = historyIndex > 0
+    val canRedo: Boolean get() = historyIndex < history.lastIndex
 
     fun preview(edit: Edit) {
         if (gesture == null) gesture = current
@@ -164,32 +178,78 @@ internal class EditSession(initial: Recipe) {
     fun finish() {
         val from = gesture ?: return
         gesture = null
-        if (from != current) {
-            undo = (undo + from).takeLast(48)
-            redo = emptyList()
-        }
+        if (from != current) record(from)
     }
 
-    fun replace(recipe: Recipe) {
+    fun replace(recipe: Recipe, label: String? = null) {
         finish()
         if (recipe == current) return
-        undo = (undo + current).takeLast(48)
+        val before = current
         current = recipe
-        redo = emptyList()
+        record(before, label)
+    }
+
+    private fun record(before: Recipe, label: String? = null) {
+        history = (history.take(historyIndex + 1) + EditStep(current, label ?: describeChange(before, current))).takeLast(51)
+        historyIndex = history.lastIndex
+        onCommit()
     }
 
     fun undo() {
         finish()
-        val previous = undo.lastOrNull() ?: return
-        redo = redo + current
-        current = previous
-        undo = undo.dropLast(1)
+        jump(historyIndex - 1)
     }
 
-    fun redo() {
-        val next = redo.lastOrNull() ?: return
-        undo = undo + current
-        current = next
-        redo = redo.dropLast(1)
+    fun redo() = jump(historyIndex + 1)
+
+    fun jump(index: Int) {
+        if (index !in history.indices) return
+        finish()
+        if (index !in history.indices || index == historyIndex) return
+        historyIndex = index
+        current = committed
+        onCommit()
     }
+}
+
+private fun describeChange(before: Recipe, after: Recipe): String {
+    val a = before.edit
+    val b = after.edit
+    val changes = mutableListOf<String>()
+    fun number(label: String, old: Float, new: Float, precision: Int = 0) {
+        if (old != new) changes += "$label ${String.format(Locale.ROOT, "%+.${precision}f", new)}"
+    }
+    number("Exposure", a.exposure, b.exposure, 2)
+    number("Temperature", a.temperature, b.temperature)
+    number("Tint", a.tint, b.tint)
+    number("Contrast", a.contrast, b.contrast)
+    number("Highlights", a.highlights, b.highlights)
+    number("Shadows", a.shadows, b.shadows)
+    number("Whites", a.whites, b.whites)
+    number("Blacks", a.blacks, b.blacks)
+    number("Brightness", a.brightness, b.brightness)
+    number("Saturation", a.saturation, b.saturation)
+    number("Vibrance", a.vibrance, b.vibrance)
+    number("Clarity", a.clarity, b.clarity)
+    number("Structure", a.structure, b.structure)
+    number("Dehaze", a.dehaze, b.dehaze)
+    number("Sharpening", a.sharpening, b.sharpening)
+    number("Sharpening threshold", a.sharpeningThreshold, b.sharpeningThreshold)
+    number("Luma noise reduction", a.lumaNoiseReduction, b.lumaNoiseReduction)
+    number("Color noise reduction", a.colorNoiseReduction, b.colorNoiseReduction)
+    if (a.rawProfile != b.rawProfile) changes += b.rawProfile.label
+    if (a.lensCorrections != b.lensCorrections) changes += "Lens correction"
+    for (channel in CurveChannel.entries) {
+        if (a.curves[channel.ordinal] != b.curves[channel.ordinal]) changes += "Curve ${channel.label}"
+    }
+    for (color in MixerColor.entries) {
+        if (a.mixer[color.ordinal] != b.mixer[color.ordinal]) changes += "Mixer ${color.name}"
+    }
+    if (a.crop != b.crop || a.cropAspect != b.cropAspect) changes += "Crop"
+    if (a.quarterTurns != b.quarterTurns) changes += "Rotate"
+    number("Straighten", a.angle, b.angle, 1)
+    if (before.rating != after.rating) changes += "Rating ${after.rating}★"
+    if (before.flag != after.flag) changes += after.flag.label
+    return changes.take(2).joinToString(" · ") +
+        if (changes.size > 2) " (+${changes.size - 2})" else ""
 }

@@ -2,6 +2,7 @@ package rapidraw.compose
 
 import com.drew.imaging.ImageMetadataReader
 import com.drew.metadata.exif.ExifIFD0Directory
+import com.drew.metadata.exif.ExifSubIFDDirectory
 import java.awt.geom.AffineTransform
 import java.awt.image.BufferedImage
 import java.awt.image.DataBufferByte
@@ -9,10 +10,12 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.attribute.BasicFileAttributes
 import java.nio.file.attribute.FileTime
+import java.time.LocalDateTime
 import java.util.Locale
 import javax.imageio.ImageIO
 import javax.imageio.stream.FileImageInputStream
 import kotlin.math.max
+import kotlin.math.roundToInt
 import kotlin.io.path.extension
 import kotlin.io.path.name
 import kotlin.io.path.nameWithoutExtension
@@ -39,11 +42,22 @@ internal enum class FlagFilter(val label: String) {
     }
 }
 
+internal data class PhotoId(val source: Path, val copy: Int = 0) {
+    val sidecar: Path get() {
+        val copySuffix = if (copy == 0) "" else ".vc-$copy"
+        return source.resolveSibling("${source.name}$copySuffix.rrcompose.json")
+    }
+    val name: String get() = if (copy == 0) source.name else "${source.name} · Copy $copy"
+    val exportStem: String get() = if (copy == 0) source.nameWithoutExtension
+        else "${source.nameWithoutExtension}_VC${copy.toString().padStart(2, '0')}"
+}
+
 internal data class Photo(
-    val path: Path, val format: PhotoFormat, val raster: Path?,
+    val id: PhotoId, val format: PhotoFormat, val raster: Path?,
     val storedRating: Int = 0, val storedFlag: PhotoFlag = PhotoFlag.None,
 ) {
-    val name: String get() = path.name
+    val path: Path get() = id.source
+    val name: String get() = id.name
 
     val previewLabel: String
         get() = when (format) {
@@ -51,6 +65,66 @@ internal data class Photo(
             PhotoFormat.Jpeg -> "JPEG preview"
             PhotoFormat.Png -> "PNG preview"
         }
+}
+
+internal enum class PhotoSort(val label: String) {
+    NameAscending("Name A–Z"), NameDescending("Name Z–A"),
+    CaptureNewest("Newest capture first"), CaptureOldest("Oldest capture first");
+
+    fun order(photos: List<Photo>, metadata: Map<Path, PhotoMetadata>): List<Photo> {
+        val name = compareBy<Photo>({ it.path.name.lowercase(Locale.ROOT) }, { it.path.name })
+        val byName = name.thenBy { it.id.copy }
+        fun date(photo: Photo) = metadata[photo.path]?.captured
+        return when (this) {
+            NameAscending -> photos.sortedWith(byName)
+            NameDescending -> photos.sortedWith(name.reversed().thenBy { it.id.copy })
+            CaptureNewest -> photos.sortedWith(compareBy<Photo, LocalDateTime?>(nullsLast(reverseOrder()), ::date).then(byName))
+            CaptureOldest -> photos.sortedWith(compareBy<Photo, LocalDateTime?>(nullsLast(naturalOrder()), ::date).then(byName))
+        }
+    }
+}
+
+internal data class PhotoMetadata(
+    val captured: LocalDateTime?, val seconds: Double?, val aperture: Double?,
+    val iso: Int?, val focalLength: Double?,
+) {
+    val settings: String get() = listOfNotNull(
+        seconds?.let {
+            if (it >= 1.0) "${decimal(it)} s"
+            else if (1.0 / it < Int.MAX_VALUE) "1/${(1.0 / it).roundToInt()} s"
+            else null
+        },
+        aperture?.let { "ƒ/${decimal(it)}" },
+        iso?.let { "ISO $it" },
+        focalLength?.let { "${decimal(it)} mm" },
+    ).joinToString(" · ")
+
+    private fun decimal(value: Double): String = String.format(Locale.ROOT, "%.1f", value).removeSuffix(".0")
+}
+
+internal fun readPhotoMetadata(photo: Photo): PhotoMetadata {
+    fun Double.positive() = takeIf { it.isFinite() && it > 0.0 }
+    if (photo.format == PhotoFormat.Raw) {
+        val timestamp = ByteArray(20)
+        val values = DoubleArray(4)
+        checkNative(nativeImages.raw_photo_metadata(photo.path.toString(), timestamp, values), "Could not read RAW metadata.")
+        return PhotoMetadata(
+            parseExifTime(timestamp.toString(Charsets.US_ASCII).trimEnd('\u0000')),
+            values[0].positive(), values[1].positive(), values[2].positive()?.roundToInt(), values[3].positive(),
+        )
+    }
+    val metadata = ImageMetadataReader.readMetadata(photo.path.toFile())
+    val exif = metadata.getFirstDirectoryOfType(ExifSubIFDDirectory::class.java)
+    val ifd0 = metadata.getFirstDirectoryOfType(ExifIFD0Directory::class.java)
+    return PhotoMetadata(
+        parseExifTime(exif?.getString(ExifSubIFDDirectory.TAG_DATETIME_ORIGINAL))
+            ?: parseExifTime(exif?.getString(ExifSubIFDDirectory.TAG_DATETIME_DIGITIZED))
+            ?: parseExifTime(ifd0?.getString(ExifIFD0Directory.TAG_DATETIME)),
+        exif?.getDoubleObject(ExifSubIFDDirectory.TAG_EXPOSURE_TIME)?.positive(),
+        exif?.getDoubleObject(ExifSubIFDDirectory.TAG_FNUMBER)?.positive(),
+        exif?.getInteger(ExifSubIFDDirectory.TAG_ISO_EQUIVALENT)?.takeIf { it > 0 },
+        exif?.getDoubleObject(ExifSubIFDDirectory.TAG_FOCAL_LENGTH)?.positive(),
+    )
 }
 
 private fun photoFormat(path: Path): PhotoFormat? = when (path.extension.lowercase(Locale.ROOT)) {
@@ -61,24 +135,32 @@ private fun photoFormat(path: Path): PhotoFormat? = when (path.extension.lowerca
 }
 
 internal fun scanPhotos(folder: Path): List<Photo> {
-    val files = Files.list(folder).use { entries ->
-        entries.filter { photoFormat(it) != null && Files.isRegularFile(it) }.toList()
-    }.sortedWith(compareBy({ it.name.lowercase(Locale.ROOT) }, { it.name }))
+    val entries = Files.list(folder).use { it.toList() }
+    val files = entries.filter { photoFormat(it) != null && Files.isRegularFile(it) }
+    val copies = entries.mapNotNull { path ->
+        val suffix = ".rrcompose.json"
+        if (!path.name.endsWith(suffix)) return@mapNotNull null
+        val variant = path.name.removeSuffix(suffix)
+        val separator = variant.lastIndexOf(".vc-")
+        if (separator <= 0) return@mapNotNull null
+        val copy = variant.substring(separator + 4).toIntOrNull()?.takeIf { it > 0 } ?: return@mapNotNull null
+        val id = PhotoId(path.resolveSibling(variant.substring(0, separator)), copy)
+        id.takeIf { it.sidecar == path && Files.isRegularFile(path) }
+    }.groupBy { it.source }
     val rawStems = files.filter { photoFormat(it) == PhotoFormat.Raw }
         .mapTo(mutableSetOf()) { it.nameWithoutExtension }
     val companions = files.filter { photoFormat(it) == PhotoFormat.Jpeg }
         .filter { it.nameWithoutExtension in rawStems }
         .groupBy { it.nameWithoutExtension }
-        .mapValues { (_, matches) -> matches.first() }
+        .mapValues { (_, matches) -> matches.minBy { it.name } }
     val pairedJpegs = companions.values.toHashSet()
 
-    return files.mapNotNull { path ->
-        when (val format = photoFormat(path)) {
-            PhotoFormat.Raw -> Photo(path, format, companions[path.nameWithoutExtension])
-            PhotoFormat.Jpeg -> if (path in pairedJpegs) null else Photo(path, format, path)
-            PhotoFormat.Png -> Photo(path, format, path)
-            null -> null
-        }
+    return files.flatMap { path ->
+        val format = checkNotNull(photoFormat(path))
+        val variants = copies[path].orEmpty()
+        if (path in pairedJpegs && variants.isEmpty()) return@flatMap emptyList()
+        val raster = if (format == PhotoFormat.Raw) companions[path.nameWithoutExtension] else path
+        (listOf(PhotoId(path)) + variants).map { id -> Photo(id, format, raster) }
     }
 }
 

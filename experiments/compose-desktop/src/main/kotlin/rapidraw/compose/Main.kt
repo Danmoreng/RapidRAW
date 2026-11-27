@@ -25,9 +25,9 @@ import javax.swing.JComponent
 import javax.swing.JFrame
 import javax.swing.JLayeredPane
 import javax.swing.KeyStroke
+import javax.swing.Timer
 import javax.swing.WindowConstants
 import kotlin.concurrent.thread
-import kotlin.io.path.nameWithoutExtension
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.round
@@ -39,6 +39,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.yield
 
 fun main(args: Array<String>) {
     check(System.getenv("DISPLAY")?.isNotBlank() == true) { "An X11 display is required." }
@@ -78,6 +79,20 @@ private fun openEditor(initialFolder: Path?, layout: WorkspaceLayout, pattern: B
     )
     state = EditorState(viewport, pattern)
     val workspace = WorkspaceUi(layout)
+    var fullscreen by mutableStateOf(false)
+    var fullscreenDevice: java.awt.GraphicsDevice? = null
+    val toggleFullscreen = {
+        if (fullscreen) {
+            fullscreenDevice?.fullScreenWindow = null
+            fullscreenDevice = null
+            fullscreen = false
+        } else {
+            val device = window.graphicsConfiguration.device
+            fullscreenDevice = device
+            fullscreen = true
+            device.fullScreenWindow = window
+        }
+    }
 
     val dialogs = SystemDialogs(window, state::showNotice)
     val chooseFolder = {
@@ -90,7 +105,7 @@ private fun openEditor(initialFolder: Path?, layout: WorkspaceLayout, pattern: B
     }
     val compose = ComposePanel().apply {
         background = windowBackground
-        setContent { EditorScreen(state, viewport, workspace, chooseFolder, exportFolder) }
+        setContent { EditorScreen(state, viewport, workspace, chooseFolder, exportFolder, fullscreen, toggleFullscreen) }
     }
     window.contentPane = object : JLayeredPane() {
         override fun doLayout() {
@@ -119,12 +134,18 @@ private fun openEditor(initialFolder: Path?, layout: WorkspaceLayout, pattern: B
     }
     bind("ctrl Z", action = state::undo)
     bind("ctrl Y", action = state::redo)
-    bind("ESCAPE", { state.cropping || state.pickingWhiteBalance || state.comparison != Comparison.Off || state.cullPhotos != null }) {
+    bind("F", { !state.libraryVisible && !dialogs.active }, toggleFullscreen)
+    bind("ESCAPE", {
+        state.cropping || state.pickingWhiteBalance || state.comparison != Comparison.Off || state.cullPhotos != null ||
+            fullscreen || (!state.libraryVisible && !state.pattern && state.folder != null)
+    }) {
         when {
             state.cullPhotos != null -> state.endCulling()
             state.cropping -> state.cancelCrop()
             state.pickingWhiteBalance -> state.toggleWhiteBalancePicker()
-            else -> state.selectComparison(Comparison.Off)
+            state.comparison != Comparison.Off -> state.selectComparison(Comparison.Off)
+            fullscreen -> toggleFullscreen()
+            else -> state.showLibrary(true)
         }
     }
     bind("ENTER", { state.cropping }, state::applyCrop)
@@ -143,14 +164,16 @@ private fun openEditor(initialFolder: Path?, layout: WorkspaceLayout, pattern: B
     window.setLocationRelativeTo(null)
     window.addComponentListener(object : ComponentAdapter() {
         override fun componentResized(event: ComponentEvent) {
-            if (window.extendedState == Frame.NORMAL) normalSize = window.size
+            if (!fullscreen && window.extendedState == Frame.NORMAL) normalSize = window.size
         }
     })
     if (layout.maximized) window.extendedState = Frame.MAXIMIZED_BOTH
     var closing = false
+    var flushing = false
     fun closeEditor() {
         if (closing) return
         closing = true
+        if (fullscreen) toggleFullscreen()
         val windowState = window.extendedState
         val size = if (windowState == Frame.NORMAL) window.size else normalSize
         val saved = workspace.layout.copy(
@@ -172,8 +195,12 @@ private fun openEditor(initialFolder: Path?, layout: WorkspaceLayout, pattern: B
     }
     window.addWindowListener(object : WindowAdapter() {
         override fun windowClosing(event: WindowEvent) {
-            if (closing || dialogs.active) return
-            if (state.hasUnsavedEdits) dialogs.confirmDiscard(::closeEditor) else closeEditor()
+            if (closing || flushing || dialogs.active) return
+            flushing = true
+            state.flushEdits {
+                flushing = false
+                if (state.hasUnsavedEdits) dialogs.confirmDiscard(::closeEditor) else closeEditor()
+            }
         }
     })
     window.isVisible = true
@@ -186,8 +213,12 @@ internal class EditorState(
     testPattern: Boolean,
 ) {
     private val io = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(2))
+    private val sidecarIo = Dispatchers.IO.limitedParallelism(1)
     private val raw = RawRequest()
-    private val sessions = mutableStateMapOf<Path, EditSession>()
+    private val sessions = mutableStateMapOf<PhotoId, EditSession>()
+    private val pendingSaves = linkedSetOf<PhotoId>()
+    private val autoSaveTimer = Timer(550) { savePendingEdits() }.apply { isRepeats = false }
+    private var afterFlush: (() -> Unit)? = null
     private var folderJob: Job? = null
     private var previewJob: Job? = null
     private var cameraJob: Job? = null
@@ -200,19 +231,24 @@ internal class EditorState(
     var photoFocusRequest by mutableIntStateOf(0)
         private set
     private var folderPhotos by mutableStateOf(emptyList<Photo>())
+    private var photoMetadata by mutableStateOf(emptyMap<Path, PhotoMetadata>())
     val folderPhotoCount get() = folderPhotos.size
+    var photoSearch by mutableStateOf("")
+        private set
+    var photoSort by mutableStateOf(PhotoSort.NameAscending)
+        private set
     var minimumRating by mutableStateOf(0)
         private set
     var flagFilter by mutableStateOf(FlagFilter.All)
         private set
     var libraryVisible by mutableStateOf(false)
         private set
-    private var selectionAnchor: Path? = null
+    private var selectionAnchor: PhotoId? = null
     var cullPhotos by mutableStateOf<Pair<Photo, Photo>?>(null)
         private set
     private var cullImages: Pair<DevelopedRaw, DevelopedRaw>? = null
-    val canCullSelection: Boolean get() = marked.size == 2 &&
-        folderPhotos.count { it.path in marked && it.format == PhotoFormat.Raw } == 2
+    val canCullSelection: Boolean get() = !changingCopies && marked.size == 2 &&
+        folderPhotos.count { it.id in marked && it.format == PhotoFormat.Raw } == 2
     val canZoomCull: Boolean get() = cullImages != null && gpuError == null
     var photos by mutableStateOf(emptyList<Photo>())
         private set
@@ -250,7 +286,7 @@ internal class EditorState(
     val cropping: Boolean get() = cropDraft != null
     var session by mutableStateOf<EditSession?>(null)
         private set
-    var marked by mutableStateOf(emptySet<Path>())
+    var marked by mutableStateOf(emptySet<PhotoId>())
         private set
     private var exportRequest: ExportRequest? = null
     var exportProgress by mutableStateOf<ExportProgress?>(null)
@@ -262,6 +298,8 @@ internal class EditorState(
     var saving by mutableStateOf(false)
         private set
     var applyingEdits by mutableStateOf(false)
+        private set
+    var changingCopies by mutableStateOf(false)
         private set
     var copiedEdits by mutableStateOf<EditSelection?>(null)
         private set
@@ -276,14 +314,17 @@ internal class EditorState(
     val canSave: Boolean get() = selected != null && session?.let { it.current != it.saved } == true && !saving && !cropping
     val canCopyEdits: Boolean get() = session != null && canAdjust && !cropping
     val canApplyEdits: Boolean get() = (selected != null || marked.isNotEmpty()) &&
-        !applyingEdits && !cropping && cullPhotos == null
+        !applyingEdits && !changingCopies && !cropping && cullPhotos == null
+    val canCreateCopy: Boolean get() = selected != null && !changingCopies && !cropping && cullPhotos == null
+    val canRemoveCopy: Boolean get() = canCreateCopy && (selected?.id?.copy ?: 0) > 0 &&
+        !saving && !applyingEdits && exportProgress == null
     val canSaveAll: Boolean get() = !saving && !cropping && folderPhotos.any { photo ->
-        sessions[photo.path]?.let { it.current != it.saved } == true
+        sessions[photo.id]?.let { it.current != it.saved } == true
     }
     val exportCount: Int get() = if (marked.isNotEmpty()) marked.size else if (selected != null) 1 else 0
-    val exportExampleSource: Path? get() = if (marked.isEmpty()) selected?.path
-        else folderPhotos.firstOrNull { it.path in marked }?.path
-    val canExport: Boolean get() = exportProgress == null && !cropping && exportCount > 0
+    val exportExampleSource: PhotoId? get() = if (marked.isEmpty()) selected?.id
+        else folderPhotos.firstOrNull { it.id in marked }?.id
+    val canExport: Boolean get() = exportProgress == null && !changingCopies && !cropping && exportCount > 0
     val hasUnsavedEdits: Boolean get() = sessions.values.any { it.current != it.saved }
     val previewLabel: String? get() = when {
         camera -> "Camera JPEG reference"
@@ -294,6 +335,13 @@ internal class EditorState(
 
     init {
         io.coroutineContext[Job]?.invokeOnCompletion { raw.close() }
+    }
+
+    private fun sessionFor(path: PhotoId, initial: Recipe): EditSession = sessions.getOrPut(path) {
+        EditSession(initial) {
+            pendingSaves.add(path)
+            if (!saving && afterFlush == null) autoSaveTimer.restart()
+        }
     }
 
     private fun invalidateImage(): Long {
@@ -329,6 +377,8 @@ internal class EditorState(
         invalidateImage()
         folder = directory
         folderPhotos = emptyList()
+        photoMetadata = emptyMap()
+        photoSearch = ""
         photos = emptyList()
         marked = emptySet()
         selectionAnchor = null
@@ -341,7 +391,7 @@ internal class EditorState(
             val result = runCatching {
                 scanPhotos(directory).map { photo ->
                     ensureActive()
-                    val recipe = runCatching { loadRecipe(photo.path) }.getOrNull()
+                    val recipe = runCatching { loadRecipe(photo.id) }.getOrNull()
                     photo.copy(storedRating = recipe?.rating ?: 0, storedFlag = recipe?.flag ?: PhotoFlag.None)
                 }
             }
@@ -354,12 +404,38 @@ internal class EditorState(
                     else updateFilteredPhotos(preferredPhoto)
                 }.onFailure { message = "Could not read the selected folder." }
             }
+            result.getOrNull().orEmpty().distinctBy { it.path }.chunked(12).forEach { photos ->
+                val metadata = photos.mapNotNull { photo ->
+                    ensureActive()
+                    runCatching { readPhotoMetadata(photo) }.getOrNull()?.let { photo.path to it }
+                }
+                EventQueue.invokeLater {
+                    if (closed || generation != folderGeneration) return@invokeLater
+                    photoMetadata = photoMetadata + metadata
+                    if (photoSort == PhotoSort.CaptureNewest || photoSort == PhotoSort.CaptureOldest) updateFilteredPhotos()
+                }
+                yield()
+            }
         }
     }
 
-    fun ratingOf(photo: Photo): Int = sessions[photo.path]?.current?.rating ?: photo.storedRating
+    fun metadataOf(photo: Photo): PhotoMetadata? = photoMetadata[photo.path]
 
-    fun flagOf(photo: Photo): PhotoFlag = sessions[photo.path]?.current?.flag ?: photo.storedFlag
+    fun searchPhotos(query: String) {
+        if (photoSearch == query) return
+        photoSearch = query
+        if (folderPhotos.isNotEmpty()) updateFilteredPhotos()
+    }
+
+    fun sortPhotos(sort: PhotoSort) {
+        if (photoSort == sort) return
+        photoSort = sort
+        if (folderPhotos.isNotEmpty()) updateFilteredPhotos()
+    }
+
+    fun ratingOf(photo: Photo): Int = sessions[photo.id]?.current?.rating ?: photo.storedRating
+
+    fun flagOf(photo: Photo): PhotoFlag = sessions[photo.id]?.current?.flag ?: photo.storedFlag
 
     fun filterByFlag(filter: FlagFilter) {
         if (flagFilter == filter) return
@@ -369,6 +445,7 @@ internal class EditorState(
 
     fun showLibrary(show: Boolean) {
         if (show == libraryVisible || cropping || cullPhotos != null) return
+        if (show) session?.finish()
         libraryVisible = show
         viewport.component.isVisible = !show
         if (!show && pixels == null && previewJob?.isActive != true) selected?.let(::loadSelection)
@@ -377,22 +454,22 @@ internal class EditorState(
 
     fun selectInGrid(index: Int, extend: Boolean = false, toggle: Boolean = false) {
         val photo = photos.getOrNull(index) ?: return
-        val previous = selected?.path
-        val anchor = photos.indexOfFirst { it.path == (selectionAnchor ?: previous) }
+        val previous = selected?.id
+        val anchor = photos.indexOfFirst { it.id == (selectionAnchor ?: previous) }
         marked = when {
             extend && anchor >= 0 -> {
-                val range = (minOf(anchor, index)..maxOf(anchor, index)).mapTo(linkedSetOf()) { photos[it].path }
+                val range = (minOf(anchor, index)..maxOf(anchor, index)).mapTo(linkedSetOf()) { photos[it].id }
                 if (toggle) marked + range else range
             }
             toggle -> {
                 val current = if (marked.isEmpty() && previous != null) setOf(previous) else marked
-                if (photo.path in current) current.minusElement(photo.path) else current.plusElement(photo.path)
+                if (photo.id in current) current.minusElement(photo.id) else current.plusElement(photo.id)
             }
             else -> emptySet()
         }
-        if (!extend || anchor < 0) selectionAnchor = photo.path
-        if (toggle && !extend && photo.path !in marked) {
-            val next = photos.indexOfFirst { it.path in marked }
+        if (!extend || anchor < 0) selectionAnchor = photo.id
+        if (toggle && !extend && photo.id !in marked) {
+            val next = photos.indexOfFirst { it.id in marked }
             if (next >= 0) {
                 select(next)
             } else {
@@ -407,17 +484,17 @@ internal class EditorState(
     }
 
     fun selectAllInGrid() {
-        marked = photos.mapTo(linkedSetOf()) { it.path }
+        marked = photos.mapTo(linkedSetOf()) { it.id }
         if (selected == null && photos.isNotEmpty()) select(0)
     }
 
     fun flagSelected(flag: PhotoFlag) {
         if (!canApplyEdits) return
-        flagPhotos(if (marked.isEmpty()) listOfNotNull(selected?.path) else marked.toList(), flag)
+        flagPhotos(if (marked.isEmpty()) listOfNotNull(selected?.id) else marked.toList(), flag)
     }
 
-    fun flagPhotos(paths: List<Path>, flag: PhotoFlag) {
-        if (applyingEdits || cropping || paths.isEmpty()) return
+    fun flagPhotos(paths: List<PhotoId>, flag: PhotoFlag) {
+        if (applyingEdits || changingCopies || cropping || paths.isEmpty()) return
         val missing = paths.filterNot(sessions::containsKey)
         val generation = folderGeneration
         applyingEdits = true
@@ -429,28 +506,30 @@ internal class EditorState(
             EventQueue.invokeLater {
                 if (closed) return@invokeLater
                 applyingEdits = false
-                if (generation != folderGeneration) return@invokeLater
+                if (generation != folderGeneration) {
+                    if (afterFlush != null) savePendingEdits()
+                    return@invokeLater
+                }
                 var unreadable = 0
                 for (path in paths) {
-                    val active = sessions[path] ?: recipes[path]?.getOrNull()?.let {
-                        EditSession(it).also { created -> sessions[path] = created }
-                    }
+                    val active = sessions[path] ?: recipes[path]?.getOrNull()?.let { sessionFor(path, it) }
                     if (active == null) {
                         unreadable++
                         continue
                     }
                     active.replace(active.current.copy(flag = flag))
-                    if (cullPhotos == null && path == selected?.path) session = active
+                    if (cullPhotos == null && path == selected?.id) session = active
                 }
                 if (cullPhotos == null && flagFilter != FlagFilter.All) updateFilteredPhotos()
                 notice = if (unreadable > 0) "Could not read edits for $unreadable photos." else null
+                if (afterFlush != null) savePendingEdits()
             }
         }
     }
 
     fun beginCulling() {
         if (!libraryVisible || !canCullSelection || cullPhotos != null) return
-        val (left, right) = folderPhotos.filter { it.path in marked }
+        val (left, right) = photoSort.order(folderPhotos.filter { it.id in marked }, photoMetadata)
         val generation = invalidateImage()
         clearImage()
         cullPhotos = left to right
@@ -462,7 +541,7 @@ internal class EditorState(
             var first: DevelopedRaw? = null
             var second: DevelopedRaw? = null
             try {
-                val recipes = listOf(left, right).map { photo -> runCatching { loadRecipe(photo.path) } }
+                val recipes = listOf(left, right).map { photo -> runCatching { loadRecipe(photo.id) } }
                 val developedLeft = raw.load(left.path, generation).also { first = it }
                 ensureActive()
                 val developedRight = raw.load(right.path, generation).also { second = it }
@@ -475,7 +554,7 @@ internal class EditorState(
                     }
                     listOf(left, right).zip(recipes).forEach { (photo, recipe) ->
                         recipe.onSuccess {
-                            sessions.getOrPut(photo.path) { EditSession(it) }
+                            sessionFor(photo.id, it)
                         }.onFailure { notice = it.message }
                     }
                     cullImages = developedLeft to developedRight
@@ -509,10 +588,10 @@ internal class EditorState(
 
     fun endCulling(photo: Photo? = null) {
         val (left, right) = cullPhotos ?: return
-        val existingSession = photo?.let { sessions[it.path] }
-        val developed = if (existingSession != null) when (photo.path) {
-            left.path -> cullImages?.first
-            right.path -> cullImages?.second
+        val existingSession = photo?.let { sessions[it.id] }
+        val developed = if (existingSession != null) when (photo.id) {
+            left.id -> cullImages?.first
+            right.id -> cullImages?.second
             else -> null
         } else null
         cullPhotos = null
@@ -525,9 +604,10 @@ internal class EditorState(
         if (photo != null) {
             if (ratingOf(photo) < minimumRating) minimumRating = 0
             if (!flagFilter.accepts(flagOf(photo))) flagFilter = FlagFilter.All
+            if (!photo.name.contains(photoSearch.trim(), ignoreCase = true)) photoSearch = ""
         }
         updateFilteredPhotos()
-        val index = photos.indexOfFirst { it.path == photo?.path }
+        val index = photos.indexOfFirst { it.id == photo?.id }
         if (index >= 0) {
             select(index)
             if (developed != null) {
@@ -549,10 +629,14 @@ internal class EditorState(
     }
 
     private fun updateFilteredPhotos(preferredPhoto: String? = null) {
-        val selectedPath = selected?.path
+        val selectedId = selected?.id
         val priorIndex = selectedIndex
-        photos = folderPhotos.filter { ratingOf(it) >= minimumRating && flagFilter.accepts(flagOf(it)) }
-        selectedIndex = photos.indexOfFirst { it.path == selectedPath }
+        val query = photoSearch.trim()
+        val matches = folderPhotos.filter {
+            ratingOf(it) >= minimumRating && flagFilter.accepts(flagOf(it)) && it.name.contains(query, ignoreCase = true)
+        }
+        photos = photoSort.order(matches, photoMetadata)
+        selectedIndex = photos.indexOfFirst { it.id == selectedId }
         if (selectedIndex >= 0) return
         if (photos.isNotEmpty()) {
             val remembered = photos.indexOfFirst { it.name == preferredPhoto }
@@ -583,12 +667,22 @@ internal class EditorState(
     fun select(index: Int) {
         val photo = photos.getOrNull(index) ?: return
         if (index == selectedIndex) return
+        val previousPhoto = selected
         selectedIndex = index
         if (libraryVisible) {
             invalidateImage()
             clearImage()
-            session = sessions[photo.path]
+            session = sessions[photo.id]
             message = null
+        } else if (photo.path == previousPhoto?.path && pixels != null && photo.id in sessions) {
+            session?.finish()
+            invalidateImage()
+            comparison = Comparison.Off
+            cameraPixels = null
+            pickingWhiteBalance = false
+            viewTransform = PreviewTransform()
+            session = sessions[photo.id]
+            refreshViewport()
         } else {
             loadSelection(photo)
         }
@@ -598,10 +692,10 @@ internal class EditorState(
         val generation = invalidateImage()
         message = if (photo.format == PhotoFormat.Raw) "Developing RAW…" else "Loading preview…"
         clearImage()
-        session = sessions[photo.path]
+        session = sessions[photo.id]
         val readRecipe = session == null
         previewJob = io.launch {
-            val recipe = if (readRecipe) runCatching { loadRecipe(photo.path) } else null
+            val recipe = if (readRecipe) runCatching { loadRecipe(photo.id) } else null
             var developed: PreviewImage? = null
             var warning: String? = null
             try {
@@ -627,7 +721,7 @@ internal class EditorState(
                         result.dispose()
                         return@invokeLater
                     }
-                    session = sessions.getOrPut(photo.path) { EditSession(recipe?.getOrNull() ?: Recipe()) }
+                    session = sessionFor(photo.id, recipe?.getOrNull() ?: Recipe())
                     if (recipe?.isFailure == true) notice = recipe.exceptionOrNull()?.message
                     pixels = result
                     message = status
@@ -696,22 +790,27 @@ internal class EditorState(
         if (cropping) return
         if (comparison == Comparison.Before) comparison = Comparison.Off
         if (pattern) patternExposure = 0f
-        session?.let { it.replace(it.current.copy(edit = Edit(rawProfile = edit.rawProfile))) }
+        session?.let { it.replace(it.current.copy(edit = Edit(rawProfile = edit.rawProfile)), "Reset adjustments") }
         refreshViewport()
     }
 
-    fun undo() {
-        if (cropping) return
-        val before = session?.current
-        session?.undo()
-        updateAfterRecipeChange(before)
-        refreshViewport()
-    }
+    fun undo() = changeHistory(EditSession::undo)
 
-    fun redo() {
+    fun redo() = changeHistory(EditSession::redo)
+
+    fun jumpToEdit(index: Int) = changeHistory { it.jump(index) }
+
+    private fun changeHistory(update: (EditSession) -> Unit) {
         if (cropping) return
-        val before = session?.current
-        session?.redo()
+        val active = session ?: return
+        val before = active.current
+        update(active)
+        val after = active.current
+        if (before == after) return
+        if (before.edit != after.edit && comparison == Comparison.Before) comparison = Comparison.Off
+        if (before.edit.crop != after.edit.crop || before.edit.quarterTurns != after.edit.quarterTurns) {
+            viewTransform = PreviewTransform()
+        }
         updateAfterRecipeChange(before)
         refreshViewport()
     }
@@ -729,36 +828,131 @@ internal class EditorState(
     }
 
     fun mark(photo: Photo) {
-        val path = photo.path
+        val path = photo.id
         marked = if (path in marked) marked.minusElement(path) else marked.plusElement(path)
+    }
+
+    fun createVirtualCopy() {
+        if (!canCreateCopy) return
+        val photo = selected ?: return
+        val draft = sessions[photo.id]
+        draft?.finish()
+        val snapshot = draft?.committed
+        val generation = folderGeneration
+        val lastCopy = folderPhotos.filter { it.path == photo.path }.maxOf { it.id.copy }
+        changingCopies = true
+        io.launch(sidecarIo) {
+            val result = runCatching {
+                check(Files.isRegularFile(photo.path)) { "Photo file is missing." }
+                val recipe = snapshot ?: loadRecipe(photo.id)
+                var id = PhotoId(photo.path, Math.incrementExact(lastCopy))
+                while (Files.exists(id.sidecar, LinkOption.NOFOLLOW_LINKS)) {
+                    id = id.copy(copy = Math.incrementExact(id.copy))
+                }
+                saveRecipe(id, recipe, create = true)
+                id to recipe
+            }
+            EventQueue.invokeLater {
+                if (closed) return@invokeLater
+                changingCopies = false
+                if (generation == folderGeneration) {
+                    result.onSuccess { (id, recipe) ->
+                        sessionFor(id, recipe)
+                        folderPhotos = folderPhotos + photo.copy(id = id, storedRating = recipe.rating, storedFlag = recipe.flag)
+                        updateFilteredPhotos()
+                        if (selected?.id == photo.id) {
+                            val index = photos.indexOfFirst { it.id == id }
+                            if (index >= 0) {
+                                if (libraryVisible) selectInGrid(index) else {
+                                    marked = emptySet()
+                                    select(index)
+                                }
+                            }
+                        }
+                        notice = "Created virtual copy ${id.copy}."
+                    }.onFailure { notice = it.message ?: "Could not create the virtual copy." }
+                }
+                if (afterFlush != null) savePendingEdits()
+            }
+        }
+    }
+
+    fun removeVirtualCopy(id: PhotoId) {
+        if (id.copy <= 0 || changingCopies || folderPhotos.none { it.id == id }) return
+        if (saving || applyingEdits || cropping || cullPhotos != null || exportProgress != null) {
+            notice = "Wait for the current edit to finish before removing the copy."
+            return
+        }
+        val generation = folderGeneration
+        changingCopies = true
+        saving = true
+        io.launch(sidecarIo) {
+            val result = runCatching { Files.deleteIfExists(id.sidecar) }
+            EventQueue.invokeLater {
+                if (closed) return@invokeLater
+                changingCopies = false
+                saving = false
+                result.onSuccess {
+                    pendingSaves.remove(id)
+                    sessions.remove(id)
+                    if (folderGeneration == generation) {
+                        marked = marked - id
+                        if (selectionAnchor == id) selectionAnchor = null
+                        folderPhotos = folderPhotos.filterNot { it.id == id }
+                        updateFilteredPhotos()
+                        notice = "Removed virtual copy ${id.copy}."
+                    }
+                }.onFailure { notice = it.message ?: "Could not remove the virtual copy." }
+                if (afterFlush != null) savePendingEdits()
+                else if (pendingSaves.isNotEmpty()) autoSaveTimer.restart()
+            }
+        }
     }
 
     fun save() {
         val photo = selected ?: return
         val active = session ?: return
         if (!canSave) return
-        saveSessions(listOf(photo.path to active))
+        active.finish()
+        saveSessions(listOf(photo.id), manual = true)
     }
 
     fun saveAll() {
         if (!canSaveAll) return
-        val changed = folderPhotos.mapNotNull { photo ->
-            sessions[photo.path]?.takeIf { it.current != it.saved }?.let { photo.path to it }
-        }
-        saveSessions(changed)
+        session?.finish()
+        saveSessions(folderPhotos.map { it.id }, manual = true)
     }
 
-    private fun saveSessions(targets: List<Pair<Path, EditSession>>) {
-        val snapshots = targets.map { (path, active) ->
-            active.finish()
-            Triple(path, active, active.current)
+    fun flushEdits(onComplete: () -> Unit) {
+        afterFlush = onComplete
+        session?.finish()
+        autoSaveTimer.stop()
+        pendingSaves.addAll(sessions.filterValues { it.committed != it.saved }.keys)
+        savePendingEdits()
+    }
+
+    private fun savePendingEdits() {
+        if (saving || (afterFlush != null && (changingCopies || applyingEdits))) return
+        if (saveSessions(pendingSaves.toList(), manual = false)) return
+        val complete = afterFlush
+        afterFlush = null
+        complete?.invoke()
+    }
+
+    private fun saveSessions(paths: List<PhotoId>, manual: Boolean): Boolean {
+        val snapshots = paths.mapNotNull { path ->
+            val active = sessions[path] ?: return@mapNotNull null
+            val recipe = active.committed
+            if (recipe == active.saved) null else Triple(path, active, recipe)
         }
+        pendingSaves.removeAll(paths.toSet())
+        if (snapshots.isEmpty()) return false
         saving = true
-        io.launch {
+        io.launch(sidecarIo) {
             val results = snapshots.map { (path, active, recipe) ->
                 ensureActive()
                 Triple(active, recipe, runCatching { saveRecipe(path, recipe) }.exceptionOrNull()?.let {
-                    "${path.fileName} — ${it.message ?: "Could not save edits."}"
+                    "${path.name} — ${it.message ?: "Could not save edits."}"
                 })
             }
             EventQueue.invokeLater {
@@ -768,13 +962,18 @@ internal class EditorState(
                     if (error == null) active.saved = recipe
                 }
                 val problems = results.mapNotNull { it.third }
-                notice = when {
-                    problems.isNotEmpty() -> "Saved ${results.size - problems.size} / ${results.size} photos. ${problems.first()}"
-                    results.size == 1 -> "Edits saved."
-                    else -> "Edits saved for ${results.size} photos."
+                if (manual || problems.isNotEmpty()) {
+                    notice = when {
+                        problems.isNotEmpty() -> "Saved ${results.size - problems.size} / ${results.size} photos. ${problems.first()}"
+                        results.size == 1 -> "Edits saved."
+                        else -> "Edits saved for ${results.size} photos."
+                    }
                 }
+                if (afterFlush != null) savePendingEdits()
+                else if (pendingSaves.isNotEmpty()) autoSaveTimer.restart()
             }
         }
+        return true
     }
 
     fun copyEdits(selection: EditSelection) {
@@ -784,7 +983,7 @@ internal class EditorState(
 
     fun applyEdits(selection: EditSelection, toMarked: Boolean) {
         if (!canApplyEdits || selection.groups.isEmpty()) return
-        val targets = if (toMarked) folderPhotos.filter { it.path in marked } else listOfNotNull(selected)
+        val targets = if (toMarked) folderPhotos.filter { it.id in marked } else listOfNotNull(selected)
         if (targets.isEmpty()) return
         val generation = folderGeneration
         applyingEdits = true
@@ -795,7 +994,7 @@ internal class EditorState(
                     ensureActive()
                     try {
                         check(Files.isRegularFile(photo.path)) { "Photo file is missing." }
-                        loadRecipe(photo.path)
+                        loadRecipe(photo.id)
                     } catch (failure: Exception) {
                         throw IllegalStateException("${photo.name} — ${failure.message ?: "Could not read edits."}", failure)
                     }
@@ -805,18 +1004,21 @@ internal class EditorState(
             EventQueue.invokeLater {
                 if (closed) return@invokeLater
                 applyingEdits = false
-                if (generation != folderGeneration) return@invokeLater
+                if (generation != folderGeneration) {
+                    if (afterFlush != null) savePendingEdits()
+                    return@invokeLater
+                }
                 recipes.onSuccess { loaded ->
                     var changed = 0
                     for ((photo, diskRecipe) in loaded) {
                         // Selection and edits can change while the recipes are read.
-                        val active = sessions.getOrPut(photo.path) { EditSession(diskRecipe) }
+                        val active = sessionFor(photo.id, diskRecipe)
                         val current = active.current
                         val next = selection.applyTo(current.edit, raw = photo.format == PhotoFormat.Raw)
                         if (next == current.edit) continue
-                        active.replace(current.copy(edit = next))
+                        active.replace(current.copy(edit = next), "Apply settings")
                         changed++
-                        if (photo.path == selected?.path) {
+                        if (photo.id == selected?.id) {
                             session = active
                             if (AdjustmentGroup.Geometry in selection.groups) viewTransform = PreviewTransform()
                             if (comparison == Comparison.Before) comparison = Comparison.Off
@@ -829,6 +1031,7 @@ internal class EditorState(
                         else -> "Applied edits to $changed photos."
                     }
                 }.onFailure { notice = it.message ?: "Could not apply edits." }
+                if (afterFlush != null) savePendingEdits()
             }
         }
     }
@@ -836,7 +1039,8 @@ internal class EditorState(
     fun export(destination: Path, options: ExportOptions) {
         if (!canExport) return
         val template = ExportNameTemplate.parse(options.filenameTemplate) ?: return
-        val paths = if (marked.isEmpty()) listOfNotNull(selected?.path) else folderPhotos.map { it.path }.filter { it in marked }
+        val paths = if (marked.isEmpty()) listOfNotNull(selected?.id)
+            else photoSort.order(folderPhotos.filter { it.id in marked }, photoMetadata).map { it.id }
         val snapshots = paths.map { it to sessions[it]?.current?.edit }
         val request = ExportRequest()
         exportRequest = request
@@ -850,14 +1054,15 @@ internal class EditorState(
             failure = runCatching {
                 require(Files.isDirectory(destination)) { "Choose an existing export folder." }
                 for ((index, entry) in snapshots.withIndex()) {
-                    val (source, cached) = entry
+                    val (id, cached) = entry
+                    val source = id.source
                     ensureActive()
                     if (request.cancelled) break
-                    val progress = ExportProgress(completed, snapshots.size, source.fileName.toString())
+                    val progress = ExportProgress(completed, snapshots.size, id.name)
                     EventQueue.invokeLater { if (!closed && exportRequest === request) exportProgress = progress }
-                    val effective = cached ?: loadRecipe(source).edit
+                    val effective = cached ?: loadRecipe(id).edit
                     val time = if (template.needsCaptureTime) exportCaptureTime(source) else null
-                    val stem = template.stem(source.nameWithoutExtension, index + 1, snapshots.size, time)
+                    val stem = template.stem(id.exportStem, index + 1, snapshots.size, time)
                     val format = options.format
                     var target = destination.resolve("$stem.${format.extension}")
                     var suffix = 1
@@ -1043,9 +1248,9 @@ internal class EditorState(
             val pair = cullImages
             viewport.update(if (pair != null) {
                 ViewportState(
-                    image = pair.first, edit = sessions[left.path]?.current?.edit ?: Edit(),
+                    image = pair.first, edit = sessions[left.id]?.current?.edit ?: Edit(),
                     transform = viewTransform,
-                    secondary = CullPreview(pair.second, sessions[right.path]?.current?.edit ?: Edit()),
+                    secondary = CullPreview(pair.second, sessions[right.id]?.current?.edit ?: Edit()),
                 )
             } else ViewportState())
             return
@@ -1077,6 +1282,7 @@ internal class EditorState(
 
     fun close() {
         closed = true
+        autoSaveTimer.stop()
         exportRequest?.cancel()
         invalidateImage()
         io.cancel()

@@ -22,6 +22,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 
+internal data class ThumbnailEdits(val edit: Edit, val healing: HealingRecipe)
+
 internal class EditedThumbnails {
     private val job = SupervisorJob()
     private val worker = CoroutineScope(job + Dispatchers.IO.limitedParallelism(1))
@@ -45,10 +47,10 @@ internal class EditedThumbnails {
         }
     }
 
-    suspend fun load(id: PhotoId, edit: Edit, activeRaw: DevelopedRaw?): ImageBitmap? {
+    suspend fun load(id: PhotoId, edits: ThumbnailEdits, activeRaw: DevelopedRaw?): ImageBitmap? {
         val request = worker.async {
             try {
-                loadImage(id, edit, activeRaw)
+                loadImage(id, edits, activeRaw)
             } catch (failure: CancellationException) {
                 throw failure
             } catch (failure: Exception) {
@@ -63,16 +65,18 @@ internal class EditedThumbnails {
         }
     }
 
-    private fun loadImage(id: PhotoId, edit: Edit, activeRaw: DevelopedRaw?): ImageBitmap {
+    private fun loadImage(id: PhotoId, edits: ThumbnailEdits, activeRaw: DevelopedRaw?): ImageBitmap {
         val stamp = ImageSourceStamp.read(id.source)
         val sourceKey = stamp.toString()
-        val values = edit.native()
+        val values = edits.edit.native()
         val digest = MessageDigest.getInstance("SHA-256")
         digest.update(sourceKey.toByteArray(Charsets.UTF_8))
         val recipe = ByteBuffer.allocate(Int.SIZE_BYTES + values.size * Float.SIZE_BYTES)
         recipe.putInt(id.copy)
         for (value in values) recipe.putFloat(value)
-        val key = HexFormat.of().formatHex(digest.digest(recipe.array()))
+        digest.update(recipe.array())
+        if (edits.healing != HealingRecipe.Empty) digest.update(edits.healing.json.toByteArray(Charsets.UTF_8))
+        val key = HexFormat.of().formatHex(digest.digest())
 
         memory[key]?.let { return it }
         val cache = directory.resolve("$key.png")
@@ -87,8 +91,9 @@ internal class EditedThumbnails {
             .also { renderer = it }
         val bytes = ByteArray(thumbnailEdge * thumbnailEdge * 4)
         val size = IntArray(2)
-        fun render(frame: Pointer?) = nativeImages.thumbnail_renderer_render(
-            context, id.source.toString(), sourceKey, frame, values, values.size.toLong(), bytes, bytes.size.toLong(), size,
+        fun render(frame: Pointer?) = nativeImages.thumbnail_renderer_render_v2(
+            context, id.source.toString(), sourceKey, frame, values, values.size.toLong(),
+            edits.healing.json, bytes, bytes.size.toLong(), size,
         )
         val status = activeRaw?.takeIf { it.sourceStamp == stamp }?.withFrame(::render) ?: render(null)
         checkNative(status, "Could not render the edited thumbnail.")

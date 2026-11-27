@@ -168,6 +168,10 @@ internal data class Recipe(
 
 @JvmInline
 internal value class HealingRecipe(val json: String) {
+    fun withStroke(stroke: String): HealingRecipe =
+        if (this == Empty) HealingRecipe("[$stroke]")
+        else HealingRecipe(json.dropLast(1) + "," + stroke + "]")
+
     companion object {
         val Empty = HealingRecipe("[]")
     }

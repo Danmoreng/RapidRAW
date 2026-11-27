@@ -9,6 +9,7 @@ use rayon::prelude::*;
 
 use crate::export::{fit_longest_edge, load_raster_source};
 use crate::export_metadata::is_cr3;
+use crate::healing::{HealingStroke, PreparedHealing, parse_healing};
 use crate::raw::{RawFrame, develop_file, ffi_result, ffi_string};
 use crate::recipe::Edit;
 use crate::renderer::{Picture, Renderer, SourceColor, Viewing, vulkan_instance};
@@ -21,6 +22,8 @@ struct ThumbnailSource {
     key: String,
     original_size: [u32; 2],
     picture: Picture,
+    pixels: Vec<[f16; 4]>,
+    healing: Vec<HealingStroke>,
 }
 
 struct ThumbnailRenderer {
@@ -138,7 +141,39 @@ impl ThumbnailRenderer {
             key: key.to_owned(),
             original_size: [width, height],
             picture,
+            pixels: rgba,
+            healing: Vec::new(),
         });
+        Ok(())
+    }
+
+    fn apply_healing(&mut self, strokes: Vec<HealingStroke>) -> Result<()> {
+        let source = self
+            .source
+            .as_mut()
+            .context("The thumbnail source is missing.")?;
+        if source.healing == strokes {
+            return Ok(());
+        }
+        let w = source.picture.extent.width;
+        let h = source.picture.extent.height;
+        let patch = self.decoding.install(|| {
+            PreparedHealing::new(
+                [w, h],
+                wgpu::TextureFormat::Rgba16Float,
+                &strokes,
+                |x, y| source.pixels[(y * w + x) as usize].map(f16::to_f32),
+                |color| color.map(f16::from_f32),
+            )
+        })?;
+        self.renderer.apply_healing(
+            &self.device,
+            &self.queue,
+            &mut source.picture,
+            Some(&patch),
+            None,
+        )?;
+        source.healing = strokes;
         Ok(())
     }
 
@@ -258,6 +293,35 @@ unsafe extern "C" fn thumbnail_renderer_render(
     pixel_len: usize,
     dimensions: *mut [u32; 2],
 ) -> c_int {
+    unsafe {
+        thumbnail_renderer_render_v2(
+            renderer,
+            path,
+            source_key,
+            frame,
+            edit,
+            edit_len,
+            std::ptr::null(),
+            pixels,
+            pixel_len,
+            dimensions,
+        )
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn thumbnail_renderer_render_v2(
+    renderer: *mut ThumbnailRenderer,
+    path: *const c_char,
+    source_key: *const c_char,
+    frame: *const RawFrame,
+    edit: *const f32,
+    edit_len: usize,
+    healing: *const c_char,
+    pixels: *mut u8,
+    pixel_len: usize,
+    dimensions: *mut [u32; 2],
+) -> c_int {
     ffi_result(1, || {
         ensure!(
             !renderer.is_null()
@@ -273,6 +337,12 @@ unsafe extern "C" fn thumbnail_renderer_render(
         let key = unsafe { ffi_string(source_key)? };
         let edit = unsafe { Edit::read_wire(edit, edit_len)? };
         renderer.load(path, key, unsafe { frame.as_ref() })?;
+        let strokes = if healing.is_null() {
+            Vec::new()
+        } else {
+            parse_healing(unsafe { ffi_string(healing)? })?
+        };
+        renderer.apply_healing(strokes)?;
         let size = renderer.render(edit, unsafe {
             std::slice::from_raw_parts_mut(pixels, pixel_len)
         })?;

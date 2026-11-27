@@ -81,6 +81,8 @@ private fun openEditor(initialFolder: Path?, layout: WorkspaceLayout, pattern: B
         onSplitChange = { state.moveComparison(it) },
         onViewChange = { state.changeView(it) },
         onWhiteBalance = { u, v, displayed -> state.pickWhiteBalance(u, v, displayed) },
+        onHealingStroke = { points, radius, displayed -> state.paintHealingStroke(points, radius, displayed) },
+        onHealingFailure = { state.showNotice(it) },
     )
     state = EditorState(viewport, pattern)
     val workspace = WorkspaceUi(layout)
@@ -150,12 +152,13 @@ private fun openEditor(initialFolder: Path?, layout: WorkspaceLayout, pattern: B
     bind("released F7", docksVisible) { workspace.toggleDock(DockPanel.Library) }
     bind("released F8", docksVisible) { workspace.toggleDock(DockPanel.Adjustments) }
     bind("ESCAPE", {
-        state.cropping || state.pickingWhiteBalance || state.comparison != Comparison.Off || state.cullPhotos != null ||
+        state.cropping || state.healingBrush || state.pickingWhiteBalance || state.comparison != Comparison.Off || state.cullPhotos != null ||
             fullscreen || (!state.libraryVisible && !state.pattern && state.folder != null)
     }) {
         when {
             state.cullPhotos != null -> state.endCulling()
             state.cropping -> state.cancelCrop()
+            state.healingBrush -> state.finishHealing()
             state.pickingWhiteBalance -> state.toggleWhiteBalancePicker()
             state.comparison != Comparison.Off -> state.selectComparison(Comparison.Off)
             fullscreen -> toggleFullscreen()
@@ -315,6 +318,14 @@ internal class EditorState(
     val solvingPerspective get() = perspectiveJob != null
     var pickingWhiteBalance by mutableStateOf(false)
         private set
+    var healingBrush by mutableStateOf(false)
+        private set
+    var brushRadius by mutableFloatStateOf(0.014f)
+        private set
+    private var healingJob by mutableStateOf<Job?>(null)
+    private var healingRequest = 0L
+    val findingHealingSource get() = healingJob != null
+    val hasHealingStrokes get() = session?.current?.healing?.let { it != HealingRecipe.Empty } == true
     val cropping: Boolean get() = cropDraft != null
     var session by mutableStateOf<EditSession?>(null)
         private set
@@ -343,6 +354,8 @@ internal class EditorState(
     val canCompare: Boolean get() = canZoom && session != null
     val hasCameraComparison: Boolean get() = pixels is DevelopedRaw && selected?.raster != null
     val canPickWhiteBalance: Boolean get() = canAdjust && pixels is DevelopedRaw && !cropping
+    val canHeal: Boolean get() = canAdjust && pixels?.supportsHealing() == true && session != null &&
+        !cropping && !applyingEdits && cullPhotos == null
     val edit: Edit get() = session?.current?.edit ?: Edit(exposure = patternExposure)
     val canSave: Boolean get() = selected != null && session?.let { it.current != it.saved } == true && !saving && !cropping
     val canCopyEdits: Boolean get() = session != null && canAdjust && !cropping
@@ -379,6 +392,7 @@ internal class EditorState(
 
     private fun invalidateImage(): Long {
         val generation = ++imageGeneration
+        exitHealing()
         raw.update(generation)
         previewJob?.cancel()
         cameraJob?.cancel()
@@ -428,6 +442,7 @@ internal class EditorState(
                     photo.copy(
                         storedRating = recipe?.rating ?: 0, storedFlag = recipe?.flag ?: PhotoFlag.None,
                         storedEdit = recipe?.edit,
+                        storedHealing = recipe?.healing ?: HealingRecipe.Empty,
                         storedOrganization = recipe?.organization ?: PhotoOrganization(),
                     )
                 }
@@ -477,10 +492,14 @@ internal class EditorState(
     fun organizationOf(photo: Photo): PhotoOrganization =
         sessions[photo.id]?.current?.organization ?: photo.storedOrganization
 
-    fun thumbnailEditOf(photo: Photo): Edit? =
-        (sessions[photo.id]?.committed?.edit ?: photo.storedEdit)?.takeUnless { it == uneditedThumbnail }
+    fun thumbnailEditOf(photo: Photo): ThumbnailEdits? {
+        val committed = sessions[photo.id]?.committed
+        val edit = committed?.edit ?: photo.storedEdit ?: return null
+        val healing = committed?.healing ?: photo.storedHealing
+        return ThumbnailEdits(edit, healing).takeUnless { edit == uneditedThumbnail && healing == HealingRecipe.Empty }
+    }
 
-    suspend fun loadEditedThumbnail(photo: Photo, edit: Edit): ImageBitmap? {
+    suspend fun loadEditedThumbnail(photo: Photo, edit: ThumbnailEdits): ImageBitmap? {
         // Let the visible RAW load supply the same source to the thumbnail worker.
         if (photo.format == PhotoFormat.Raw && photo.path == selected?.path && pixels == null) {
             previewJob?.join()
@@ -503,10 +522,14 @@ internal class EditorState(
 
     fun showLibrary(show: Boolean) {
         if (show == libraryVisible || cropping || cullPhotos != null) return
-        if (show) session?.finish()
+        if (show) {
+            exitHealing()
+            session?.finish()
+        }
         libraryVisible = show
         viewport.component.isVisible = !show
         if (!show && pixels == null && previewJob?.isActive != true) selected?.let(::loadSelection)
+        refreshViewport()
         focusPhoto()
     }
 
@@ -823,8 +846,73 @@ internal class EditorState(
 
     fun toggleWhiteBalancePicker() {
         if (!canPickWhiteBalance) return
+        exitHealing()
         pickingWhiteBalance = !pickingWhiteBalance
         if (pickingWhiteBalance) comparison = Comparison.Off
+        refreshViewport()
+    }
+
+    fun beginHealing() {
+        if (!canHeal || healingBrush) return
+        session?.finish()
+        comparison = Comparison.Off
+        pickingWhiteBalance = false
+        healingBrush = true
+        notice = null
+        refreshViewport()
+    }
+
+    private fun cancelHealingAnalysis() {
+        healingRequest++
+        healingJob?.cancel()
+        healingJob = null
+    }
+
+    private fun exitHealing() {
+        healingBrush = false
+        cancelHealingAnalysis()
+    }
+
+    fun finishHealing() {
+        exitHealing()
+        refreshViewport()
+    }
+
+    fun resizeHealingBrush(radius: Float) {
+        brushRadius = radius.coerceIn(0.003f, 0.04f)
+        refreshViewport()
+    }
+
+    fun clearHealing() {
+        val active = session ?: return
+        cancelHealingAnalysis()
+        active.replace(active.current.copy(healing = HealingRecipe.Empty), "Clear healing strokes")
+        refreshViewport()
+    }
+
+    fun paintHealingStroke(points: FloatArray, radius: Float, displayed: Edit) {
+        if (!healingBrush || !canHeal || findingHealingSource) return
+        val photo = selected?.id ?: return
+        val image = pixels ?: return
+        val active = session ?: return
+        val generation = imageGeneration
+        val request = ++healingRequest
+        val task = io.launch {
+            val result = runCatching { planHealingStroke(image, points, radius, displayed) }
+            ensureActive()
+            EventQueue.invokeLater {
+                if (closed || !healingBrush || generation != imageGeneration || pixels !== image ||
+                    selected?.id != photo || session !== active || request != healingRequest) return@invokeLater
+                healingJob = null
+                result.onSuccess { stroke ->
+                    val current = active.current
+                    active.replace(current.copy(healing = current.healing.withStroke(stroke)), "Healing brush")
+                    notice = null
+                }.onFailure { notice = it.message ?: "Could not heal this stroke." }
+                refreshViewport()
+            }
+        }
+        healingJob = task
         refreshViewport()
     }
 
@@ -859,9 +947,10 @@ internal class EditorState(
 
     fun reset() {
         if (cropping) return
+        cancelHealingAnalysis()
         if (comparison == Comparison.Before) comparison = Comparison.Off
         if (pattern) patternExposure = 0f
-        session?.let { it.replace(it.current.copy(edit = Edit(rawProfile = edit.rawProfile)), "Reset adjustments") }
+        session?.let { it.replace(it.current.copy(edit = Edit(rawProfile = edit.rawProfile), healing = HealingRecipe.Empty), "Reset adjustments") }
         refreshViewport()
     }
 
@@ -878,7 +967,8 @@ internal class EditorState(
         update(active)
         val after = active.current
         if (before == after) return
-        if (before.edit != after.edit && comparison == Comparison.Before) comparison = Comparison.Off
+        cancelHealingAnalysis()
+        if ((before.edit != after.edit || before.healing != after.healing) && comparison == Comparison.Before) comparison = Comparison.Off
         if (before.edit.crop != after.edit.crop || before.edit.quarterTurns != after.edit.quarterTurns ||
             before.edit.perspective != after.edit.perspective) {
             viewTransform = PreviewTransform()
@@ -1195,6 +1285,7 @@ internal class EditorState(
     fun selectComparison(view: Comparison) {
         if (!canCompare || (view.camera && !hasCameraComparison) || comparison == view) return
         if (view != Comparison.Off && !view.camera) lastBeforeComparison = view
+        exitHealing()
         comparison = view
         pickingWhiteBalance = false
         refreshViewport()
@@ -1225,6 +1316,7 @@ internal class EditorState(
 
     fun beginCrop() {
         if (!canAdjust || session == null || cropping || applyingEdits) return
+        exitHealing()
         pickingWhiteBalance = false
         comparison = Comparison.Off
         val edit = edit
@@ -1489,7 +1581,7 @@ internal class EditorState(
     fun refreshViewport() {
         cullPhotos?.let { photos ->
             val previews = photos.map { photo ->
-                CullPreview(cullLoads[photo.path]?.getOrNull()?.image, sessions[photo.id]?.current?.edit ?: Edit())
+                CullPreview(photo.id, cullLoads[photo.path]?.getOrNull()?.image, sessions[photo.id]?.current ?: Recipe())
             }
             viewport.update(ViewportState(transform = viewTransform, cull = CullView(imageGeneration, previews, focusedCull)))
             return
@@ -1500,8 +1592,12 @@ internal class EditorState(
         val shownComparison = comparison.takeUnless { cameraLoading || draft != null } ?: Comparison.Off
         viewport.update(ViewportState(
             image = pixels,
+            photo = selected?.id,
             pattern = pattern,
             edit = active,
+            healing = session?.current?.healing ?: HealingRecipe.Empty,
+            brushRadius = brushRadius.takeIf { healingBrush },
+            findingHealingSource = findingHealingSource,
             guides = guides,
             clipping = clipping,
             transform = if (draft == null) viewTransform else PreviewTransform(),

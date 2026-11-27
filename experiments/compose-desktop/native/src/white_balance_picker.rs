@@ -1,52 +1,22 @@
 use std::ffi::c_int;
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 
 use crate::decode::white_balance::{
     MIRED_PER_RELATIVE_UNIT, TINT_PER_RELATIVE_UNIT, pick_white_balance,
 };
-use crate::lens::{DISTORTION, LensWarp};
 use crate::raw::{RawFrame, ffi_result};
 use crate::recipe::Edit;
+use crate::source_coordinates::SourceCoordinates;
 
 fn balance_at(raw: &RawFrame, uv: [f32; 2], edit: Edit) -> Result<[f32; 2]> {
     ensure!(
         uv.into_iter().all(|v| (0.0..=1.0).contains(&v)),
         "Choose a point on the developed photo."
     );
-    // Reverse the same crop, quarter-turn and straighten transforms as edited_pixel.
-    let [u, v] = uv;
-    let [u, v] = match edit.quarter_turns {
-        1 => [v, 1.0 - u],
-        2 => [1.0 - u, 1.0 - v],
-        3 => [1.0 - v, u],
-        _ => [u, v],
-    };
-    let [left, top, right, bottom] = edit.crop;
-    let [width, height] = [raw.width as f32, raw.height as f32];
-    let center = [width * 0.5, height * 0.5];
-    let x = (left + (right - left) * u - 0.5) * width;
-    let y = (top + (bottom - top) * v - 0.5) * height;
-    let (sin, cos) = edit.angle.to_radians().sin_cos();
-    let mut offset = [cos * x + sin * y, -sin * x + cos * y];
-    if let Some(inverse) = edit.perspective.inverse(raw.width, raw.height) {
-        let mapped = inverse * glam::DVec3::new(f64::from(offset[0] / width), f64::from(offset[1] / height), 1.0);
-        ensure!(mapped.z.abs() >= 1e-6, "Choose a point inside the photo.");
-        offset = [(mapped.x / mapped.z) as f32 * width, (mapped.y / mapped.z) as f32 * height];
-    }
-    let mut point = [center[0] + offset[0] - 0.5, center[1] + offset[1] - 0.5];
-    if edit.lens_corrections & DISTORTION != 0
-        && let Some(profile) = raw
-            .color
-            .lens
-            .filter(|profile| profile.distortion.is_some())
-    {
-        point = LensWarp::new(profile, raw.width, raw.height).undistorted_source(point, center);
-    }
-    ensure!(
-        (-0.5..width - 0.5).contains(&point[0]) && (-0.5..height - 0.5).contains(&point[1]),
-        "Choose a point inside the photo."
-    );
+    let point = SourceCoordinates::new(raw.width, raw.height, edit, raw.color.lens)
+        .pixel_at(uv)
+        .context("Choose a point inside the photo.")?;
 
     let mut total = [0.0; 3];
     let mut count = 0;
@@ -86,7 +56,10 @@ unsafe extern "C" fn raw_pick_white_balance(
 ) -> c_int {
     ffi_result(1, || {
         ensure!(
-            !raw.is_null() && !edit.is_null() && !result.is_null() && Edit::accepts_length(edit_length),
+            !raw.is_null()
+                && !edit.is_null()
+                && !result.is_null()
+                && Edit::accepts_length(edit_length),
             "Invalid RAW sample."
         );
         let edit = unsafe { Edit::read_wire(edit, edit_length) }?;

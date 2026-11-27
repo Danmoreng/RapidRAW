@@ -73,6 +73,7 @@ internal data class Photo(
     val id: PhotoId, val format: PhotoFormat, val raster: Path?,
     val storedRating: Int = 0, val storedFlag: PhotoFlag = PhotoFlag.None,
     val storedEdit: Edit? = null,
+    val storedHealing: HealingRecipe = HealingRecipe.Empty,
     val storedOrganization: PhotoOrganization = PhotoOrganization(),
 ) {
     val path: Path get() = id.source

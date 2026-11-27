@@ -166,6 +166,7 @@ internal fun EditorScreen(
                     when {
                         !showExport && state.cullPhotos != null && key == Key.Escape -> state.endCulling()
                         state.cropping && key == Key.Escape -> state.cancelCrop()
+                        state.healingBrush && key == Key.Escape -> state.finishHealing()
                         state.pickingWhiteBalance && key == Key.Escape -> state.toggleWhiteBalancePicker()
                         state.cropping && key == Key.Enter -> state.applyCrop()
                         !showExport && state.comparison != Comparison.Off && key == Key.Escape -> state.selectComparison(Comparison.Off)
@@ -525,6 +526,10 @@ private fun PreviewPanel(
                     if (state.canZoom) ZoomMenu(state.viewTransform.zoom, viewport.component, state::setZoom)
                     Action(if (state.guides) "Hide grid" else "Show grid", state::toggleGuides, selected = state.guides)
                     if (state.session != null) Action("Crop", state::beginCrop, enabled = state.canAdjust)
+                    if (state.canHeal || state.healingBrush) {
+                        Action("Heal", if (state.healingBrush) state::finishHealing else state::beginHealing,
+                            selected = state.healingBrush, enabled = !state.findingHealingSource, description = "Healing brush")
+                    }
                 }
             }
         }
@@ -539,6 +544,22 @@ private fun PreviewPanel(
                 Action("Remove last", { state.removePerspectiveGuide(clear = false) }, enabled = hasGuides)
                 Action("Clear guides", { state.removePerspectiveGuide(clear = true) }, enabled = hasGuides)
                 Detail(if (state.perspectiveGuides.size < 2) "Draw at least two guides" else "${state.perspectiveGuides.size} guides")
+            }
+        } else if (state.healingBrush) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 3.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.width(135.dp)) {
+                    val size = state.brushRadius * 200f
+                    EditSlider("Size", size, 0.6f..8f, String.format(Locale.ROOT, "%.1f%%", size), {}) {
+                        state.resizeHealingBrush(it / 200f)
+                    }
+                }
+                Action("Clear strokes", state::clearHealing, enabled = state.hasHealingStrokes && !state.findingHealingSource)
+                Action("Done", state::finishHealing, primary = true, enabled = !state.findingHealingSource)
+                if (state.findingHealingSource) Detail("Finding source…")
             }
         } else if (crop != null) {
             FlowRow(

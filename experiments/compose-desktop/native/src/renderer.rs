@@ -3,6 +3,7 @@ use anyhow::{Result, ensure};
 use crate::color_edits::{COLOR_RANGES, CURVE_SAMPLES, curves_default, mixer_default};
 use crate::decode::white_balance::{WhiteBalance, adaptation_log_gains, rgb_to_lms};
 use crate::global_adjustments::estimate_airlight;
+use crate::healing::PreparedHealing;
 use crate::lens::LensWarp;
 use crate::lens_profile::LensProfile;
 use crate::recipe::Edit;
@@ -44,6 +45,7 @@ pub(crate) struct Viewing {
     pub origin_y: u32,
     pub focused: bool,
     pub drawing_perspective: bool,
+    pub brush: bool,
 }
 
 pub(crate) fn photo_shader(device: &wgpu::Device) -> wgpu::ShaderModule {
@@ -114,9 +116,16 @@ pub(crate) struct Picture {
     texture: wgpu::Texture,
     pub view: wgpu::TextureView,
     bindings: wgpu::BindGroup,
+    healed: Option<HealedPicture>,
     pub color: Option<SourceColor>,
     lens: Option<LensWarp>,
     airlight: [f32; 4],
+}
+
+struct HealedPicture {
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    bindings: wgpu::BindGroup,
 }
 
 const BASE_WORDS: usize = 60;
@@ -197,7 +206,9 @@ impl Renderer {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_DST
+                | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
         let view = texture.create_view(&Default::default());
@@ -212,12 +223,60 @@ impl Renderer {
             texture,
             view,
             bindings,
+            healed: None,
             color,
             airlight: [0.4, 0.4, 0.4, 0.0],
             lens: color
                 .and_then(|color| color.lens)
                 .map(|profile| LensWarp::new(profile, width, height)),
         })
+    }
+
+    pub fn apply_healing(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        picture: &mut Picture,
+        patch: Option<&PreparedHealing>,
+        monitor: Option<&wgpu::TextureView>,
+    ) -> Result<usize> {
+        let Some(patch) = patch.filter(|patch| !patch.is_empty()) else {
+            picture.healed = None;
+            return Ok(0);
+        };
+        let healed = picture.healed.get_or_insert_with(|| {
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("Healed photo source"),
+                size: picture.extent,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: picture.texture.format(),
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&Default::default());
+            let bindings = self.source_group(
+                device,
+                &self.pipeline.get_bind_group_layout(0),
+                &view,
+                monitor,
+            );
+            HealedPicture {
+                texture,
+                view,
+                bindings,
+            }
+        });
+        let mut copy = device.create_command_encoder(&Default::default());
+        copy.copy_texture_to_texture(
+            picture.texture.as_image_copy(),
+            healed.texture.as_image_copy(),
+            picture.extent,
+        );
+        // Submit the GPU copy before queueing the sparse CPU patch writes.
+        queue.submit([copy.finish()]);
+        patch.upload(queue, &healed.texture)
     }
 
     pub fn source_group(
@@ -346,7 +405,7 @@ impl Renderer {
             edit.color_noise_reduction / 100.0,
             edit.sharpening_threshold,
             u8::from(viewing.focused) as f32,
-            0.0,
+            u8::from(viewing.brush) as f32,
         ];
         let mut values = [0.0; PARAMETER_WORDS];
         values[..BASE_WORDS].copy_from_slice(&base);
@@ -398,7 +457,7 @@ impl Renderer {
         self.render_layer(
             commands,
             destination,
-            &picture.bindings,
+            picture.bindings(),
             Some(clear),
             viewport.map(|[width, height]| [0, 0, width, height]),
         );
@@ -435,7 +494,16 @@ impl Renderer {
 
 impl Picture {
     pub fn bindings(&self) -> &wgpu::BindGroup {
-        &self.bindings
+        self.healed
+            .as_ref()
+            .map_or(&self.bindings, |healed| &healed.bindings)
+    }
+
+    pub fn sampled_view(&self, original: bool) -> &wgpu::TextureView {
+        if !original && let Some(healed) = &self.healed {
+            return &healed.view;
+        }
+        &self.view
     }
 
     pub fn upload(&mut self, queue: &wgpu::Queue, rgba: &[u8]) {

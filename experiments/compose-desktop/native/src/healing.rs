@@ -3,18 +3,22 @@ use std::ffi::{CString, c_char, c_int};
 use std::slice;
 
 use anyhow::{Context, Result, ensure};
+use half::f16;
 use image::{GrayImage, RgbImage};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::clone_heal::{find_source_offset, solve_patch_correction};
 use crate::export::fit_longest_edge;
-use crate::raw::{RawFrame, ffi_result};
+use crate::raw::{RawFrame, ffi_result, ffi_string};
+use crate::recipe::Edit;
 use crate::render::color_space::{srgb_decode, srgb_encode};
+use crate::source_coordinates::SourceCoordinates;
 
 const MATCH_EDGE: u32 = 896;
 const MAX_POINTS: usize = 4096;
 const MAX_STROKE_PIXELS: usize = 1_000_000;
+const TILE_EDGE: u32 = 64;
 pub(crate) const MAX_RADIUS: f32 = 0.1;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -247,12 +251,221 @@ pub(crate) fn apply_healing(
     check_cancel()
 }
 
+struct Tile<T> {
+    origin: [u32; 2],
+    size: [u32; 2],
+    pixels: Vec<T>,
+}
+
+impl<T> Tile<T> {
+    fn index(&self, x: u32, y: u32) -> usize {
+        ((y - self.origin[1]) * self.size[0] + x - self.origin[0]) as usize
+    }
+}
+
+pub(crate) struct PreparedHealing {
+    size: [u32; 2],
+    format: wgpu::TextureFormat,
+    tiles: Vec<Tile<u8>>,
+}
+
+impl PreparedHealing {
+    pub(crate) fn new<T: bytemuck::Pod>(
+        size: [u32; 2],
+        format: wgpu::TextureFormat,
+        strokes: &[HealingStroke],
+        read: impl Fn(u32, u32) -> [f32; 4] + Sync,
+        encode: impl Fn([f32; 4]) -> T,
+    ) -> Result<Self> {
+        let [width, height] = size;
+        let mut tiles: HashMap<(u32, u32), Tile<[f32; 4]>> = HashMap::new();
+        for stroke in strokes {
+            let patched_read = |x, y| {
+                tiles
+                    .get(&(x / TILE_EDGE, y / TILE_EDGE))
+                    .map_or_else(|| read(x, y), |tile| tile.pixels[tile.index(x, y)])
+            };
+            for (mark, color) in render_stroke(width, height, patched_read, stroke)? {
+                let key = (mark.x / TILE_EDGE, mark.y / TILE_EDGE);
+                let tile = tiles.entry(key).or_insert_with(|| {
+                    let (left, top) = (key.0 * TILE_EDGE, key.1 * TILE_EDGE);
+                    let w = (width - left).min(TILE_EDGE);
+                    let h = (height - top).min(TILE_EDGE);
+                    let pixels = (top..top + h)
+                        .flat_map(|y| (left..left + w).map(move |x| (x, y)))
+                        .map(|(x, y)| read(x, y))
+                        .collect();
+                    Tile {
+                        origin: [left, top],
+                        size: [w, h],
+                        pixels,
+                    }
+                });
+                let index = tile.index(mark.x, mark.y);
+                tile.pixels[index] = color;
+            }
+        }
+        let tiles = tiles
+            .into_values()
+            .map(|tile| {
+                let colors: Vec<T> = tile.pixels.into_iter().map(&encode).collect();
+                Tile {
+                    origin: tile.origin,
+                    size: tile.size,
+                    pixels: bytemuck::cast_slice(&colors).to_vec(),
+                }
+            })
+            .collect();
+        Ok(Self {
+            size,
+            format,
+            tiles,
+        })
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.tiles.is_empty()
+    }
+
+    pub(crate) fn upload(&self, queue: &wgpu::Queue, texture: &wgpu::Texture) -> Result<usize> {
+        ensure!(
+            [texture.width(), texture.height()] == self.size && texture.format() == self.format,
+            "The healing patch and preview source differ."
+        );
+        let stride = self
+            .format
+            .block_copy_size(None)
+            .context("Invalid healing pixel format.")?;
+        let mut bytes = 0;
+        for tile in &self.tiles {
+            let [x, y] = tile.origin;
+            let [width, height] = tile.size;
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    origin: wgpu::Origin3d { x, y, z: 0 },
+                    ..texture.as_image_copy()
+                },
+                &tile.pixels,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(width * stride),
+                    rows_per_image: Some(height),
+                },
+                wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+            );
+            bytes += tile.pixels.len();
+        }
+        Ok(bytes)
+    }
+}
+
 unsafe fn read_points(points: *const [f32; 2], count: usize) -> Result<Vec<[f32; 2]>> {
     ensure!(
         !points.is_null() && (1..=MAX_POINTS).contains(&count),
         "Invalid brush points."
     );
     Ok(unsafe { slice::from_raw_parts(points, count) }.to_vec())
+}
+
+unsafe fn read_raster<'a>(
+    rgba: *const [u8; 4],
+    length: usize,
+    width: u32,
+    height: u32,
+) -> Result<&'a [[u8; 4]]> {
+    ensure!(
+        !rgba.is_null()
+            && width > 0
+            && height > 0
+            && length % 4 == 0
+            && u64::from(width) * u64::from(height) == length as u64 / 4,
+        "Invalid raster healing source."
+    );
+    Ok(unsafe { slice::from_raw_parts(rgba, length / 4) })
+}
+
+fn raster_pixel(rgba: &[[u8; 4]], width: u32, x: u32, y: u32) -> [f32; 4] {
+    let [r, g, b, a] = rgba[y as usize * width as usize + x as usize].map(|v| f32::from(v) / 255.0);
+    [srgb_decode(r), srgb_decode(g), srgb_decode(b), a]
+}
+
+fn raw_pixel(raw: &RawFrame, x: u32, y: u32) -> [f32; 4] {
+    raw.rgba[y as usize * raw.width as usize + x as usize].map(f16::to_f32)
+}
+
+fn displayed_stroke(
+    coordinates: SourceCoordinates,
+    points: Vec<[f32; 2]>,
+    radius: f32,
+    size: [u32; 2],
+    original_size: [u32; 2],
+    read: impl Fn(u32, u32) -> [f32; 4] + Sync,
+) -> Result<HealingStroke> {
+    validate_brush(&points, radius)?;
+    let points: Vec<_> = points
+        .into_iter()
+        .filter_map(|uv| coordinates.normalized_at(uv))
+        .collect();
+    ensure!(!points.is_empty(), "Paint inside the photo.");
+    let [width, height] = size;
+    // The full-resolution export must be able to render the stroke as well.
+    brush_marks(&points, radius, original_size[0], original_size[1])?;
+    plan_stroke(width, height, read, points, radius, 0)
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn heal_plan_displayed(
+    raw: *const RawFrame,
+    rgba: *const [u8; 4],
+    length: usize,
+    extents: *const [u32; 4],
+    points: *const [f32; 2],
+    count: usize,
+    radius: f32,
+    edit: *const f32,
+    edit_length: usize,
+    output: *mut *mut c_char,
+) -> c_int {
+    ffi_result(1, || {
+        ensure!(
+            !edit.is_null() && Edit::accepts_length(edit_length) && !output.is_null(),
+            "Invalid healing brush parameters."
+        );
+        let edit = unsafe { Edit::read_wire(edit, edit_length) }?;
+        let points = unsafe { read_points(points, count) }?;
+        let stroke = if let Some(raw) = unsafe { raw.as_ref() } {
+            displayed_stroke(
+                SourceCoordinates::new(raw.width, raw.height, edit, raw.color.lens),
+                points,
+                radius,
+                [raw.width, raw.height],
+                [raw.width, raw.height],
+                |x, y| raw_pixel(raw, x, y),
+            )?
+        } else {
+            let &[width, height, source_width, source_height] =
+                unsafe { extents.as_ref() }.context("Invalid raster dimensions.")?;
+            ensure!(
+                source_width >= width && source_height >= height,
+                "Invalid source dimensions."
+            );
+            let rgba = unsafe { read_raster(rgba, length, width, height) }?;
+            displayed_stroke(
+                SourceCoordinates::new(source_width, source_height, edit, None),
+                points,
+                radius,
+                [width, height],
+                [source_width, source_height],
+                |x, y| raster_pixel(rgba, width, x, y),
+            )?
+        };
+        unsafe { *output = CString::new(serde_json::to_vec(&stroke)?)?.into_raw() };
+        Ok(0)
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -273,7 +486,7 @@ unsafe extern "C" fn heal_plan_raw(
         let stroke = plan_stroke(
             raw.width,
             raw.height,
-            |x, y| raw.rgba[y as usize * raw.width as usize + x as usize].map(|v| v.to_f32()),
+            |x, y| raw_pixel(raw, x, y),
             unsafe { read_points(points, count)? },
             radius,
             variant as usize,
@@ -296,29 +509,12 @@ unsafe extern "C" fn heal_plan_raster(
     output: *mut *mut c_char,
 ) -> c_int {
     ffi_result(1, || {
-        ensure!(
-            !rgba.is_null()
-                && !output.is_null()
-                && width > 0
-                && height > 0
-                && length % 4 == 0
-                && u64::from(width) * u64::from(height) == length as u64 / 4,
-            "Invalid raster healing source."
-        );
-        let rgba = unsafe { slice::from_raw_parts(rgba, length / 4) };
+        ensure!(!output.is_null(), "Invalid healing output.");
+        let rgba = unsafe { read_raster(rgba, length, width, height) }?;
         let stroke = plan_stroke(
             width,
             height,
-            |x, y| {
-                let p =
-                    rgba[y as usize * width as usize + x as usize].map(|v| f32::from(v) / 255.0);
-                [
-                    srgb_decode(p[0]),
-                    srgb_decode(p[1]),
-                    srgb_decode(p[2]),
-                    p[3],
-                ]
-            },
+            |x, y| raster_pixel(rgba, width, x, y),
             unsafe { read_points(points, count)? },
             radius,
             variant as usize,
@@ -326,6 +522,58 @@ unsafe extern "C" fn heal_plan_raster(
         unsafe { *output = CString::new(serde_json::to_vec(&stroke)?)?.into_raw() };
         Ok(0)
     })
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn heal_prepare_raw(
+    raw: *const RawFrame,
+    recipe: *const c_char,
+) -> *mut PreparedHealing {
+    ffi_result(std::ptr::null_mut(), || {
+        let raw = unsafe { raw.as_ref() }.context("Invalid RAW healing source.")?;
+        let strokes = parse_healing(unsafe { ffi_string(recipe)? })?;
+        let patch = PreparedHealing::new(
+            [raw.width, raw.height],
+            wgpu::TextureFormat::Rgba16Float,
+            &strokes,
+            |x, y| raw_pixel(raw, x, y),
+            |color| color.map(f16::from_f32),
+        )?;
+        Ok(Box::into_raw(Box::new(patch)))
+    })
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn heal_prepare_raster(
+    rgba: *const [u8; 4],
+    length: usize,
+    width: u32,
+    height: u32,
+    recipe: *const c_char,
+) -> *mut PreparedHealing {
+    ffi_result(std::ptr::null_mut(), || {
+        let rgba = unsafe { read_raster(rgba, length, width, height) }?;
+        let strokes = parse_healing(unsafe { ffi_string(recipe)? })?;
+        let encode = |[r, g, b, a]: [f32; 4]| {
+            [srgb_encode(r), srgb_encode(g), srgb_encode(b), a]
+                .map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8)
+        };
+        let patch = PreparedHealing::new(
+            [width, height],
+            wgpu::TextureFormat::Rgba8UnormSrgb,
+            &strokes,
+            |x, y| raster_pixel(rgba, width, x, y),
+            encode,
+        )?;
+        Ok(Box::into_raw(Box::new(patch)))
+    })
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn heal_release_patch(patch: *mut PreparedHealing) {
+    if !patch.is_null() {
+        drop(unsafe { Box::from_raw(patch) });
+    }
 }
 
 #[unsafe(no_mangle)]

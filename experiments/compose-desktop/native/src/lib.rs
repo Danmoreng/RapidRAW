@@ -42,6 +42,7 @@ mod recipe;
 mod render;
 mod renderer;
 mod sidecar;
+mod source_coordinates;
 mod straighten;
 #[path = "../../../../src-tauri/src/adjustments/straighten_detection.rs"]
 mod straighten_detection;
@@ -53,6 +54,7 @@ mod photo_exif;
 mod tiff_metadata;
 mod white_balance_picker;
 
+use healing::PreparedHealing;
 use histogram::Histogram;
 use monitor::MonitorLut;
 use raw::{RawFrame, ffi_result};
@@ -722,6 +724,41 @@ unsafe extern "C" fn preview_clear_cull(preview: *mut Preview) {
 }
 
 #[unsafe(no_mangle)]
+unsafe extern "C" fn preview_apply_healing(
+    preview: *mut Preview,
+    cull_index: c_int,
+    patch: *const PreparedHealing,
+) -> c_int {
+    ffi_result(1, || {
+        let preview = unsafe { preview.as_mut() }.context("The viewport is unavailable.")?;
+        preview.check_device()?;
+        let (renderer, picture) = if cull_index == -1 {
+            (&preview.renderer, &mut preview.picture)
+        } else {
+            let pane = preview
+                .cull
+                .get_mut(cull_index as usize)
+                .and_then(Option::as_mut)
+                .context("The comparison source is unavailable.")?;
+            (&pane.renderer, &mut pane.picture)
+        };
+        let bytes = trace_vulkan(preview.trace_vulkan_calls, "preview.upload_healing", || {
+            renderer.apply_healing(
+                &preview.device,
+                &preview.queue,
+                picture,
+                unsafe { patch.as_ref() },
+                Some(&preview.monitor.view),
+            )
+        })?;
+        if preview.trace {
+            eprintln!("Healing patch uploaded: {bytes} bytes");
+        }
+        Ok(0)
+    })
+}
+
+#[unsafe(no_mangle)]
 unsafe extern "C" fn preview_draw_cull(
     preview: *mut Preview,
     extent: *const [u32; 4],
@@ -841,6 +878,7 @@ unsafe extern "C" fn preview_draw_v4(
             guides: view_flags & 1 != 0,
             clipping: view_flags & 2 != 0,
             drawing_perspective: view_flags & 4 != 0,
+            brush: view_flags & 8 != 0,
             split: (wipe && split >= 1.0 && split < limit as f32).then_some(split as u32),
             split_horizontal: horizontal,
             ..Default::default()
@@ -877,7 +915,8 @@ unsafe extern "C" fn preview_start_histogram_v3(
         let preview = unsafe { &mut *preview };
         preview.check_device()?;
         let edit = unsafe { Edit::read_wire(settings, edit_length) }?;
-        let (picture, edit, mode) = match Compare::from_code(compare)? {
+        let compare = Compare::from_code(compare)?;
+        let (picture, edit, mode) = match compare {
             Compare::Before => (
                 &preview.picture,
                 Preview::reference_edit(edit, false),
@@ -905,9 +944,13 @@ unsafe extern "C" fn preview_start_histogram_v3(
             mode,
         );
         trace_vulkan(preview.trace_vulkan_calls, "histogram.submit", || {
-            preview
-                .histogram
-                .start(&preview.device, &preview.queue, &preview.renderer, picture)
+            preview.histogram.start(
+                &preview.device,
+                &preview.queue,
+                &preview.renderer,
+                picture,
+                compare == Compare::Before,
+            )
         })?;
         Ok(0)
     })

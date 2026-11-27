@@ -66,6 +66,7 @@ impl Histogram {
         queue: &wgpu::Queue,
         renderer: &Renderer,
         picture: &Picture,
+        original: bool,
     ) -> Result<()> {
         ensure!(
             self.completion.is_none(),
@@ -74,7 +75,7 @@ impl Histogram {
         let source = renderer.source_group(
             device,
             &self.pipeline.get_bind_group_layout(0),
-            &picture.view,
+            picture.sampled_view(original),
             None,
         );
         let mut commands = device.create_command_encoder(&Default::default());

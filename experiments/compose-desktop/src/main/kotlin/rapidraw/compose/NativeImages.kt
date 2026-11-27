@@ -16,6 +16,7 @@ interface PreviewLibrary : Library {
     fun preview_upload_cull_raw(preview: Pointer, index: Int, raw: Pointer): Int
     fun preview_upload_cull_raster(preview: Pointer, index: Int, width: Int, height: Int, rgba: ByteArray, length: Int): Int
     fun preview_clear_cull(preview: Pointer)
+    fun preview_apply_healing(preview: Pointer, cullIndex: Int, patch: Pointer?): Int
     fun preview_draw_cull(preview: Pointer, extent: IntArray, count: Int, rectangles: IntArray, modes: IntArray,
         edits: FloatArray, editLength: Long, transforms: FloatArray, focused: Int): Int
     fun preview_draw_v4(preview: Pointer, width: Int, height: Int, surfaceWidth: Int, surfaceHeight: Int,
@@ -39,6 +40,12 @@ interface PreviewLibrary : Library {
         guides: FloatArray, angle: FloatArray): Int
     fun guided_perspective_crop(guides: FloatArray, width: Int, height: Int, angle: Float, crop: FloatArray): Int
     fun raw_release(frame: Pointer)
+    fun heal_plan_displayed(raw: Pointer?, rgba: ByteArray?, length: Long, extents: IntArray?,
+        points: FloatArray, count: Long, radius: Float, edit: FloatArray, editLength: Long, result: PointerByReference): Int
+    fun heal_free_plan(plan: Pointer)
+    fun heal_prepare_raw(raw: Pointer, recipe: String): Pointer?
+    fun heal_prepare_raster(rgba: ByteArray, length: Long, width: Int, height: Int, recipe: String): Pointer?
+    fun heal_release_patch(patch: Pointer)
     fun sidecar_load_for_photo_v3(
         path: String, copy: Int, edit: FloatArray, editLength: Long, metadata: IntArray, tags: PointerByReference,
         healing: PointerByReference,
@@ -52,9 +59,9 @@ interface PreviewLibrary : Library {
     fun raw_thumbnail(path: String, pixels: ByteArray, length: Long, dimensions: IntArray): Int
     fun thumbnail_renderer_create(): Pointer?
     fun thumbnail_renderer_destroy(renderer: Pointer)
-    fun thumbnail_renderer_render(
+    fun thumbnail_renderer_render_v2(
         renderer: Pointer, path: String, sourceKey: String, frame: Pointer?,
-        edit: FloatArray, editLength: Long, pixels: ByteArray, pixelLength: Long, dimensions: IntArray,
+        edit: FloatArray, editLength: Long, healing: String, pixels: ByteArray, pixelLength: Long, dimensions: IntArray,
     ): Int
     fun preset_load(path: String, edit: FloatArray, editLength: Long, groups: IntArray): Int
     fun preset_save(path: String, edit: FloatArray, editLength: Long, groups: Int): Int

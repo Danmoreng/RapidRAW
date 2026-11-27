@@ -10,11 +10,11 @@ struct Parameters {
     finish: vec4f, // blacks, saturation, clipping warning, mixer active
     detail: vec4f, // sharpening, luma noise reduction, clockwise quarter-turns, curves active
     compare: vec4f, // split position, pane x offset, horizontal divider flag, pane y offset
-    horizon: vec4f, // start and end in normalized oriented image coordinates
+    horizon: vec4f, // normalized line endpoints, or brush center and radius
     tone_extra: vec4f, // whites, brightness, vibrance
     presence: vec4f, // clarity, structure, dehaze
     airlight: vec4f, // estimated scene airlight in working RGB
-    detail_options: vec4f, // color noise reduction, sharpening threshold, focused comparison pane
+    detail_options: vec4f, // color noise reduction, sharpening threshold, focused pane, brush cursor
     lens_scales: vec4f, // correction flags, distortion scale, TCA scale, vignette scale
     lens_distortion: vec4f,
     lens_red: vec4f, // red TCA coefficients, automatic border crop
@@ -390,6 +390,11 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4f {
         }
     }
     let displayed = display_color(color);
+    if settings.detail_options.w > 0.0 {
+        let edge = abs(length((uv - settings.horizon.xy) * extent) - settings.horizon.z);
+        if edge < 0.8 { return vec4f(0.92, 0.92, 0.92, 1.0); }
+        if edge < 1.85 { return vec4f(0.025, 0.025, 0.025, 1.0); }
+    }
     if settings.compare.x >= 0.0 {
         let horizontal = settings.compare.z > 0.0;
         let at = select(position, position.yx, horizontal);

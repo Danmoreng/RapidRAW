@@ -271,6 +271,7 @@ impl Catalog {
             |row| row.get(0),
         )?;
         update_tags(&tx, stored.version.variant, &recipe.organization.tags)?;
+        super::text_search::refresh_text_variant(&tx, stored.version.variant)?;
         tx.commit()?;
         Ok(Some(RecipeVersion {
             revision: next,
@@ -319,6 +320,7 @@ impl Catalog {
             params![original.version.variant, id],
         )?;
         update_tags(&tx, id, &recipe.organization.tags)?;
+        super::text_search::refresh_text_variant(&tx, id)?;
         tx.commit()?;
         Ok(Some(CopySnapshot {
             copy,
@@ -346,6 +348,14 @@ impl Catalog {
         stored.require_version(expected)?;
         tx.execute(
             "UPDATE variant SET deleted_at = unixepoch(), revision = revision + 1 WHERE id = ?1",
+            [stored.version.variant],
+        )?;
+        tx.execute(
+            "DELETE FROM album_member WHERE variant_id = ?1",
+            [stored.version.variant],
+        )?;
+        tx.execute(
+            "DELETE FROM variant_text WHERE rowid = ?1",
             [stored.version.variant],
         )?;
         tx.commit()?;

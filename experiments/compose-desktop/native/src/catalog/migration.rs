@@ -395,6 +395,7 @@ pub(super) fn store_photo(tx: &Transaction<'_>, root: &str, photo: ImportedPhoto
                 params![id, tag.label.to_lowercase(), tag.label, tag.provenance, tag.accepted],
             )?;
         }
+        super::text_search::refresh_text_variant(tx, id)?;
     }
     Ok(())
 }

@@ -385,6 +385,7 @@ impl Catalog {
                     )?;
                     if moved == 1 {
                         photo.exif.store(&tx, prior.id)?;
+                        super::text_search::refresh_text_asset(&tx, prior.id)?;
                         tx.execute(
                             "DELETE FROM asset_observation WHERE asset_id = ?1",
                             [prior.id],

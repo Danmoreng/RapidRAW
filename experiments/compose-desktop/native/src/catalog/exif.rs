@@ -157,11 +157,14 @@ impl PhotoExif {
     }
 
     pub fn store(&self, tx: &Transaction<'_>, asset: i64) -> Result<()> {
-        tx.execute(
+        let inserted = tx.execute(
             "INSERT INTO asset_exif(asset_id, capture_date, camera, lens) VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT(asset_id) DO NOTHING",
             params![asset, self.capture_date, self.camera, self.lens],
         )?;
+        if inserted == 1 {
+            super::text_search::refresh_text_asset(tx, asset)?;
+        }
         Ok(())
     }
 }

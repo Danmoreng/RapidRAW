@@ -14,6 +14,7 @@ use serde_json::Value;
 
 use crate::raw::{ffi_result, ffi_string};
 
+mod albums;
 mod backup;
 mod conflicts;
 mod exif;
@@ -24,9 +25,10 @@ mod migration;
 mod recipes;
 mod roots;
 mod semantic_index;
+mod text_search;
 
 const APPLICATION_ID: i64 = 0x5252_4157;
-const SCHEMA_VERSION: i64 = 6;
+const SCHEMA_VERSION: i64 = 7;
 const MINIMUM_WAL_SQLITE: i32 = 3_051_003;
 const PLATFORM: &str = if cfg!(windows) { "windows" } else { "linux" };
 const SCHEMA: &str = include_str!("schema.sql");
@@ -35,6 +37,7 @@ const V3: &str = include_str!("schema_v3.sql");
 const V4: &str = include_str!("schema_v4.sql");
 const V5: &str = include_str!("schema_v5.sql");
 const V6: &str = include_str!("schema_v6.sql");
+const V7: &str = include_str!("schema_v7.sql");
 
 pub(crate) struct Catalog {
     connection: Mutex<Connection>,
@@ -63,6 +66,28 @@ struct Root {
 enum Request {
     Info,
     Roots,
+    Albums,
+    CreateAlbum {
+        name: String,
+    },
+    RenameAlbum {
+        album: i64,
+        name: String,
+    },
+    DeleteAlbum {
+        album: i64,
+    },
+    ChangeAlbum {
+        album: i64,
+        variants: Vec<i64>,
+        add: bool,
+    },
+    ListMetadata {
+        offset: u32,
+        limit: u32,
+        #[serde(default)]
+        filter: text_search::MetadataFilter,
+    },
     PlanImport {
         path: String,
     },
@@ -210,6 +235,26 @@ impl Catalog {
         Ok(match request {
             Request::Info => serde_json::to_value(self.info()?)?,
             Request::Roots => serde_json::to_value(self.roots()?)?,
+            Request::Albums => serde_json::to_value(self.albums()?)?,
+            Request::CreateAlbum { name } => serde_json::to_value(self.create_album(&name)?)?,
+            Request::RenameAlbum { album, name } => {
+                self.rename_album(album, &name)?;
+                Value::Null
+            }
+            Request::DeleteAlbum { album } => {
+                self.delete_album(album)?;
+                Value::Null
+            }
+            Request::ChangeAlbum {
+                album,
+                variants,
+                add,
+            } => serde_json::to_value(self.change_album(album, variants, add)?)?,
+            Request::ListMetadata {
+                offset,
+                limit,
+                filter,
+            } => serde_json::to_value(self.list_metadata(offset, limit, filter)?)?,
             Request::PlanImport { path } => {
                 serde_json::to_value(inventory::scan(Path::new(&path))?.plan())?
             }
@@ -327,6 +372,9 @@ fn prepare_schema(connection: &mut Connection) -> Result<()> {
     }
     if current < 6 {
         transaction.execute_batch(V6)?;
+    }
+    if current < 7 {
+        transaction.execute_batch(V7)?;
     }
     transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     transaction.commit()?;

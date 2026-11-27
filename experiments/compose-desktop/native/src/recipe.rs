@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::color_edits::{COLOR_RANGES, CURVE_POINTS, Curve, curves_default, mixer_default};
 use crate::lens;
+use crate::monochrome::Monochrome;
 use crate::perspective::PerspectiveGuides;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -123,6 +124,8 @@ pub(crate) struct Edit {
     pub color_mixer: [[f32; 3]; COLOR_RANGES],
     #[serde(skip_serializing_if = "ColorGrading::is_default")]
     pub color_grading: ColorGrading,
+    #[serde(skip_serializing_if = "Monochrome::is_default")]
+    pub monochrome: Monochrome,
 }
 
 fn is_zero(value: &f32) -> bool {
@@ -169,6 +172,7 @@ impl Default for Edit {
             curves: [Curve::default(); 4],
             color_mixer: [[0.0; 3]; COLOR_RANGES],
             color_grading: ColorGrading::default(),
+            monochrome: Monochrome::default(),
         }
     }
 }
@@ -182,13 +186,18 @@ impl Edit {
     const DETAIL_OFFSET: usize = Self::GLOBAL_OFFSET + 6;
     const PERSPECTIVE_OFFSET: usize = Self::DETAIL_OFFSET + 2;
     const GRADING_OFFSET: usize = Self::PERSPECTIVE_OFFSET + PerspectiveGuides::WORDS;
-    pub const LENGTH: usize = Self::GRADING_OFFSET + ColorGrading::WORDS;
+    pub const MONOCHROME_OFFSET: usize = Self::GRADING_OFFSET + ColorGrading::WORDS;
+    pub const LENGTH: usize = Self::MONOCHROME_OFFSET + Monochrome::WORDS;
     const DEFAULT_SHARPENING_THRESHOLD: f32 = 15.0;
 
     pub fn accepts_length(length: usize) -> bool {
         matches!(
             length,
-            Self::DETAIL_OFFSET | Self::PERSPECTIVE_OFFSET | Self::GRADING_OFFSET | Self::LENGTH
+            Self::DETAIL_OFFSET
+                | Self::PERSPECTIVE_OFFSET
+                | Self::GRADING_OFFSET
+                | Self::MONOCHROME_OFFSET
+                | Self::LENGTH
         )
     }
 
@@ -196,7 +205,7 @@ impl Edit {
     pub unsafe fn read_wire(pointer: *const f32, length: usize) -> Result<Self> {
         let mut values = [0.0; Self::LENGTH];
         values[Self::DETAIL_OFFSET + 1] = Self::DEFAULT_SHARPENING_THRESHOLD;
-        values[Self::GRADING_OFFSET..].copy_from_slice(&ColorGrading::default().wire());
+        values[Self::GRADING_OFFSET..Self::MONOCHROME_OFFSET].copy_from_slice(&ColorGrading::default().wire());
         values[..length].copy_from_slice(unsafe { std::slice::from_raw_parts(pointer, length) });
         Self::from_values(values)
     }
@@ -267,7 +276,8 @@ impl Edit {
             .copy_from_slice(&[self.color_noise_reduction, self.sharpening_threshold]);
         values[Self::PERSPECTIVE_OFFSET..Self::GRADING_OFFSET]
             .copy_from_slice(&self.perspective.wire());
-        values[Self::GRADING_OFFSET..].copy_from_slice(&self.color_grading.wire());
+        values[Self::GRADING_OFFSET..Self::MONOCHROME_OFFSET].copy_from_slice(&self.color_grading.wire());
+        values[Self::MONOCHROME_OFFSET..].copy_from_slice(&self.monochrome.wire());
         values
     }
 
@@ -377,7 +387,8 @@ impl Edit {
             lens_corrections: lens_corrections as u8,
             curves,
             color_mixer,
-            color_grading: ColorGrading::from_wire(&values[Self::GRADING_OFFSET..]),
+            color_grading: ColorGrading::from_wire(&values[Self::GRADING_OFFSET..Self::MONOCHROME_OFFSET]),
+            monochrome: Monochrome::from_wire(&values[Self::MONOCHROME_OFFSET..])?,
         })
     }
 }

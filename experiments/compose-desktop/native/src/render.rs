@@ -6,6 +6,8 @@ pub mod color_grading;
 pub mod color_space;
 #[path = "../../../../src-tauri/src/render/hdr.rs"]
 pub mod hdr;
+#[path = "../../../../src-tauri/src/render/monochrome.rs"]
+pub mod monochrome;
 
 pub mod gpu {
     pub mod context {

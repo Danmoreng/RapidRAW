@@ -31,9 +31,15 @@ import kotlin.math.hypot
 
 @Composable
 internal fun ColorTools(state: EditorState, workspace: WorkspaceUi, photoViewport: Container) {
+    ToolPanel(ToolSection.Monochrome, workspace) { MonochromePanel(state, photoViewport) }
     ToolPanel(ToolSection.Curves, workspace) { CurvePanel(state, workspace) }
-    ToolPanel(ToolSection.Mixer, workspace) { MixerPanel(state, workspace, photoViewport) }
-    ToolPanel(ToolSection.Grading, workspace) { GradingPanel(state, photoViewport) }
+    if (state.edit.monochrome.enabled) {
+        ToolPanel(ToolSection.Mixer, workspace, "Black & white mixer") { MonochromeMixer(state, workspace, photoViewport) }
+        ToolPanel(ToolSection.Grading, workspace, "Toning") { MonochromeToningPanel(state, photoViewport) }
+    } else {
+        ToolPanel(ToolSection.Mixer, workspace) { MixerPanel(state, workspace, photoViewport) }
+        ToolPanel(ToolSection.Grading, workspace) { GradingPanel(state, photoViewport) }
+    }
 }
 
 @Composable

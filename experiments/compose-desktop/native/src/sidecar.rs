@@ -105,6 +105,7 @@ const ORGANIZATION_VERSION: u32 = 9;
 const PERSPECTIVE_VERSION: u32 = 10;
 const HEALING_VERSION: u32 = 11;
 const GRADING_VERSION: u32 = 12;
+const MONOCHROME_VERSION: u32 = 13;
 
 fn sibling(source: &Path, suffix: &str) -> PathBuf {
     let mut path = source.as_os_str().to_owned();
@@ -124,7 +125,8 @@ fn from_compose(bytes: &[u8]) -> Result<Sidecar> {
     let mut sidecar: Sidecar =
         serde_json::from_slice(bytes).context("Compose sidecar is damaged.")?;
     ensure!(
-        (BASE_VERSION..=GRADING_VERSION).contains(&sidecar.version)
+        (BASE_VERSION..=MONOCHROME_VERSION).contains(&sidecar.version)
+            && (sidecar.version >= MONOCHROME_VERSION || sidecar.edit.monochrome.is_default())
             && (sidecar.version >= GRADING_VERSION || sidecar.edit.color_grading.is_default())
             && (sidecar.version >= HEALING_VERSION || sidecar.healing.is_empty())
             && (sidecar.version >= PERSPECTIVE_VERSION || sidecar.edit.perspective.is_empty())
@@ -218,7 +220,7 @@ fn save(
     copy: u32,
     create: bool,
     mut edit: Edit,
-    carries_grading: bool,
+    edit_length: usize,
     rating: u8,
     flag: Option<Flag>,
     organization: Option<Organization>,
@@ -239,8 +241,13 @@ fn save(
             }
         }
     };
-    if !carries_grading && let Some(sidecar) = existing.as_ref() {
-        edit.color_grading = sidecar.edit.color_grading;
+    if let Some(sidecar) = existing.as_ref() {
+        if edit_length < Edit::MONOCHROME_OFFSET {
+            edit.color_grading = sidecar.edit.color_grading;
+        }
+        if edit_length < Edit::LENGTH {
+            edit.monochrome = sidecar.edit.monochrome;
+        }
     }
     let (base_organization, base_healing) = existing
         .map(|sidecar| (sidecar.organization, sidecar.healing))
@@ -248,7 +255,9 @@ fn save(
     let organization = organization.unwrap_or(base_organization);
     let healing = healing.unwrap_or(base_healing);
     let sidecar = Sidecar {
-        version: if !edit.color_grading.is_default() {
+        version: if !edit.monochrome.is_default() {
+            MONOCHROME_VERSION
+        } else if !edit.color_grading.is_default() {
             GRADING_VERSION
         } else if !healing.is_empty() {
             HEALING_VERSION
@@ -552,7 +561,7 @@ unsafe fn save_wire(
         copy,
         create != 0,
         unsafe { Edit::read_wire(edit, edit_length) }?,
-        edit_length == Edit::LENGTH,
+        edit_length,
         rating as u8,
         flag,
         organization,

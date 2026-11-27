@@ -14,6 +14,7 @@ const VERSION: u32 = 1;
 const DETAIL_VERSION: u32 = 2;
 const PERSPECTIVE_VERSION: u32 = 3;
 const GRADING_VERSION: u32 = 4;
+const MONOCHROME_VERSION: u32 = 5;
 const GROUPS: u8 = 0b1_1111;
 
 #[derive(Deserialize, Serialize)]
@@ -27,7 +28,9 @@ fn save(path: &Path, edit: Edit, groups: u8) -> Result<()> {
     let result = write_json(
         path,
         &Preset {
-            version: if !edit.color_grading.is_default() {
+            version: if !edit.monochrome.is_default() {
+                MONOCHROME_VERSION
+            } else if !edit.color_grading.is_default() {
                 GRADING_VERSION
             } else if !edit.perspective.is_empty() {
                 PERSPECTIVE_VERSION
@@ -67,7 +70,8 @@ unsafe extern "C" fn preset_load(
             fs::read(Path::new(unsafe { ffi_string(path)? })).context("Could not read preset.")?;
         let preset: Preset = serde_json::from_slice(&bytes).context("Preset is damaged.")?;
         ensure!(
-            (VERSION..=GRADING_VERSION).contains(&preset.version)
+            (VERSION..=MONOCHROME_VERSION).contains(&preset.version)
+                && (preset.version >= MONOCHROME_VERSION || preset.edit.monochrome.is_default())
                 && (preset.version >= GRADING_VERSION || preset.edit.color_grading.is_default())
                 && (preset.version >= PERSPECTIVE_VERSION || preset.edit.perspective.is_empty())
                 && (preset.version >= DETAIL_VERSION || !preset.edit.has_detail_settings())

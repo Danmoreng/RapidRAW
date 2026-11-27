@@ -78,9 +78,8 @@ internal fun GradingPanel(state: EditorState, photoViewport: Container) {
             updateWheel { it.copy(hue = hue ?: it.hue, saturation = saturation) }
         }
     }
-    EditSlider("Hue", wheel.hue, 0f..359f, "${wheel.hue.roundToInt().mod(360)}°",
-        state::finishEdit, trackStart = 0f) { value ->
-        updateWheel { it.copy(hue = value.roundToInt().toFloat()) }
+    HueSlider("Hue", wheel.hue, state::finishEdit) { value ->
+        updateWheel { it.copy(hue = value) }
     }
     EditSlider("Saturation", wheel.saturation, 0f..100f, wheel.saturation.roundToInt().toString(),
         state::finishEdit, trackStart = 0f) { value ->
@@ -158,5 +157,12 @@ private fun GradingWheel(
         val handle = center + Offset(distance * cos(angle), distance * sin(angle))
         drawCircle(Color.Black, 6.dp.toPx(), handle)
         drawCircle(Color.White, 5.dp.toPx(), handle, style = Stroke(1.5.dp.toPx()))
+    }
+}
+
+@Composable
+internal fun HueSlider(label: String, hue: Float, onFinish: () -> Unit, onChange: (Float) -> Unit) {
+    EditSlider(label, hue, 0f..359f, "${hue.roundToInt().mod(360)}°", onFinish, trackStart = 0f) { value ->
+        onChange(value.roundToInt().toFloat())
     }
 }

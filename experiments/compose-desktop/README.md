@@ -42,6 +42,8 @@ Use **White balance picker** on a developed RAW and click an area that should lo
 
 In **Color grading**, select Shadows, Midtones, Highlights or Global. Drag the wheel to set hue and saturation, then adjust Luminance for the selected range. Blending controls the overlap of the tonal ranges and Balance shifts their weighting. Color grading is included when transferring the Color adjustment group or saving it in a preset.
 
+Open **Black & white** to switch to monochrome and choose a film response or color filter. The **Black & white mixer** adjusts how each of eight source hues contributes to the result. Use **Toning** for looks such as Sepia, Cyanotype and Split tone, or set the shadow and highlight colors by hand. Switching back to Color restores your color mixer and grading settings.
+
 Scroll over the photo to zoom at the pointer. Click a photo in **Fit** to zoom to **100%** at the clicked area, and click again to fit. Drag a zoomed photo to pan. The zoom menu offers **Fit**, **25%**, **50%**, **100%** and a custom percentage from 5 to 200.
 
 Open **Compare** above the photo to switch between the edited image and **Before** or the matching **Camera JPEG**. Both references can fill the frame, use a draggable left/right or top/bottom divider, or appear next to the edited photo with linked zoom and pan. **Before** keeps the RAW profile, crop geometry and lens corrections. Press **B** to toggle the last Before mode, or **Escape** to return to the edited view.

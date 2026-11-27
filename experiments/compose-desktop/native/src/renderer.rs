@@ -53,7 +53,7 @@ pub(crate) fn photo_shader(device: &wgpu::Device) -> wgpu::ShaderModule {
     let rgb_lms = rgb_to_lms();
     let gamut = compression_uniform(&OutputTransform::srgb(true).compression);
     let source = with_shader_prelude(&format!(
-        "{}{}\nconst WB_RGB_TO_LMS = {};\nconst WB_LMS_TO_RGB = {};\nconst OUTPUT_GAMUT = vec4f({:?}, {:?}, {:?}, {:?});\nconst CURVE_SAMPLES = {}u;\n{}{}{}{}{}{}{}{}",
+        "{}{}\nconst WB_RGB_TO_LMS = {};\nconst WB_LMS_TO_RGB = {};\nconst OUTPUT_GAMUT = vec4f({:?}, {:?}, {:?}, {:?});\nconst CURVE_SAMPLES = {}u;\n{}{}{}{}{}{}{}{}{}{}",
         crate::render::agx::agx().shader_constants(),
         crate::render::hdr::shader_constants(),
         wgsl_mat3(rgb_lms),
@@ -67,6 +67,8 @@ pub(crate) fn photo_shader(device: &wgpu::Device) -> wgpu::ShaderModule {
         include_str!("../../../../src-tauri/src/shaders/detail.wgsl"),
         include_str!("canon_profiles.wgsl"),
         include_str!("../../../../src-tauri/src/shaders/lens_warp.wgsl"),
+        include_str!("../../../../src-tauri/src/shaders/hue_ranges.wgsl"),
+        include_str!("../../../../src-tauri/src/shaders/monochrome.wgsl"),
         include_str!("color_mixer.wgsl"),
         include_str!("global_adjustments.wgsl"),
         include_str!("../../../../src-tauri/src/shaders/color_grading.wgsl"),
@@ -138,7 +140,8 @@ const GUIDE_POINTS_START: usize = PERSPECTIVE_START + 12;
 const GUIDE_KINDS_START: usize = GUIDE_POINTS_START + 16;
 const GRADING_START: usize = GUIDE_KINDS_START + 4;
 const GRADING_CONTROLS: usize = GRADING_START + 16;
-const PARAMETER_WORDS: usize = GRADING_CONTROLS + 4;
+const MONOCHROME_START: usize = GRADING_CONTROLS + 4;
+const PARAMETER_WORDS: usize = MONOCHROME_START + crate::monochrome::Monochrome::GPU_WORDS;
 
 impl Renderer {
     fn parameter_buffer(device: &wgpu::Device) -> wgpu::Buffer {
@@ -451,6 +454,9 @@ impl Renderer {
         }
         values[GRADING_CONTROLS] = edit.color_grading.blending / 100.0;
         values[GRADING_CONTROLS + 1] = edit.color_grading.balance / 100.0;
+        if edit.monochrome.enabled {
+            values[MONOCHROME_START..].copy_from_slice(&edit.monochrome.parameters());
+        }
         queue.write_buffer(&self.parameters, 0, bytemuck::cast_slice(&values));
     }
 

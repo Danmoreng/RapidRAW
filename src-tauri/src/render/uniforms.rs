@@ -2,11 +2,12 @@ use crate::decode::as_shot::AsShot;
 use crate::decode::white_balance::{self, WhiteBalance};
 use crate::masks::generation::MaskDefinition;
 use crate::render::adjustment_utils::{effective_baseline_exposure, is_tool_active};
-use crate::render::color_grading::{grade_components, hue_to_linear_srgb, oklab_hue_direction};
-use crate::render::color_space::{OutputTransform, TransferCurve, compression_uniform, working_to_srgb};
+use crate::render::color_grading::grade_components;
+use crate::render::color_space::{OutputTransform, TransferCurve, compression_uniform};
+use crate::render::monochrome::{FilmResponse, monochrome_response, monochrome_tone_components};
 use crate::render::options::RenderOptions;
 use bytemuck::{Pod, Zeroable};
-use glam::{Mat3, Vec2, Vec3};
+use glam::{Mat3, Vec2};
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, Pod, Zeroable, Default)]
@@ -287,7 +288,6 @@ struct AdjustmentScales {
     color_calibration_saturation: f32,
 
     monochrome_mix: f32,
-    monochrome_toning_saturation: f32,
 
     glow: f32,
     halation: f32,
@@ -335,7 +335,6 @@ const SCALES: AdjustmentScales = AdjustmentScales {
     color_calibration_saturation: 120.0,
 
     monochrome_mix: 100.0,
-    monochrome_toning_saturation: 800.0,
 
     glow: 100.0,
     halation: 100.0,
@@ -389,21 +388,6 @@ fn parse_color_grade_settings(js_cg: &serde_json::Value) -> ColorGradeSettings {
     }
 }
 
-fn monochrome_film_response(film: &str) -> (Vec3, [f32; 8]) {
-    match film {
-        "panchromatic" => (Vec3::new(0.19, 0.36, 0.45), [0.0; 8]),
-        "balanced" => (Vec3::new(0.33, 0.36, 0.31), [0.0; 8]),
-        "orthoPanchromatic" => (Vec3::new(0.237, 0.418, 0.345), [0.0; 8]),
-        "extendedRed" => (Vec3::new(0.45, 0.35, 0.20), [0.0; 8]),
-        "orthochromatic" => (Vec3::new(0.0, 0.4, 0.6), [0.0; 8]),
-        "infrared" => (
-            Vec3::new(0.45, 0.55, 0.0),
-            [0.3, 0.3, 0.6, 1.0, -0.5, -1.0, -0.3, 0.2],
-        ),
-        _ => (Vec3::new(0.2126, 0.7152, 0.0722), [0.0; 8]),
-    }
-}
-
 fn parse_monochrome_settings(
     js_adjustments: &serde_json::Value,
     mix_visible: bool,
@@ -411,22 +395,21 @@ fn parse_monochrome_settings(
 ) -> MonochromeSettings {
     let get = |value: &serde_json::Value, default: f64| value.as_f64().unwrap_or(default) as f32;
 
-    let filter_strength =
-        (get(&js_adjustments["monochromeFilterStrength"], 0.0) / 100.0).clamp(0.0, 1.0);
-    let filter = Vec3::ONE.lerp(
-        hue_to_linear_srgb(get(&js_adjustments["monochromeFilterHue"], 0.0)),
-        filter_strength,
+    let film = js_adjustments["monochromeFilm"].as_str().unwrap_or("");
+    let film = match film {
+        "panchromatic" => FilmResponse::Panchromatic,
+        "balanced" => FilmResponse::Balanced,
+        "orthoPanchromatic" => FilmResponse::OrthoPanchromatic,
+        "extendedRed" => FilmResponse::ExtendedRed,
+        "orthochromatic" => FilmResponse::Orthochromatic,
+        "infrared" => FilmResponse::Infrared,
+        _ => FilmResponse::Neutral,
+    };
+    let (weights, mut mix) = monochrome_response(
+        film,
+        get(&js_adjustments["monochromeFilterHue"], 0.0),
+        get(&js_adjustments["monochromeFilterStrength"], 0.0),
     );
-    let (film, mut mix) =
-        monochrome_film_response(js_adjustments["monochromeFilm"].as_str().unwrap_or(""));
-    let filtered = (film * filter).max(Vec3::ZERO);
-    let filtered_sum = filtered.x + filtered.y + filtered.z;
-    let weights = working_to_srgb().transpose()
-        * if filtered_sum > 1e-4 {
-            filtered / filtered_sum
-        } else {
-            film
-        };
 
     if mix_visible {
         let js_mix = &js_adjustments["monochromeMix"];
@@ -446,9 +429,7 @@ fn parse_monochrome_settings(
         if !toning_visible {
             return Vec2::ZERO;
         }
-        let saturation = get(&js_toning[saturation_key], 0.0).clamp(0.0, 100.0);
-        oklab_hue_direction(get(&js_toning[hue_key], 0.0))
-            * (saturation / SCALES.monochrome_toning_saturation)
+        monochrome_tone_components(get(&js_toning[hue_key], 0.0), get(&js_toning[saturation_key], 0.0))
     };
     let shadow = toning("shadowHue", "shadowSaturation");
     let highlight = toning("highlightHue", "highlightSaturation");

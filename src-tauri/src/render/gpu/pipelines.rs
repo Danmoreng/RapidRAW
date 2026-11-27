@@ -107,12 +107,14 @@ pub fn shader_features(adjustments: &AllAdjustments) -> u32 {
 
 pub fn output_shader_source(precision: RenderOutputPrecision) -> String {
     let source = with_shader_prelude(&format!(
-        "{}{}{}{}{}{}",
+        "{}{}{}{}{}{}{}{}",
         agx().shader_constants(),
         crate::render::hdr::shader_constants(),
         include_str!("../../shaders/raw_display.wgsl"),
         include_str!("../../shaders/detail.wgsl"),
         include_str!("../../shaders/color_grading.wgsl"),
+        include_str!("../../shaders/hue_ranges.wgsl"),
+        include_str!("../../shaders/monochrome.wgsl"),
         include_str!("../../shaders/shader.wgsl")
     ));
     match precision {

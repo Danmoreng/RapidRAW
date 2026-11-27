@@ -11,6 +11,7 @@ mod lens_warp;
 pub mod gpu;
 pub mod hdr;
 pub mod image_processing;
+pub(crate) mod monochrome;
 pub mod options;
 pub mod preview;
 pub mod preview_jpeg;

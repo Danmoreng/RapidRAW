@@ -33,6 +33,7 @@ mod lens_warp;
 #[path = "../../../../src-tauri/src/adjustments/line_math.rs"]
 mod line_math;
 mod monitor;
+mod monochrome;
 mod perspective;
 mod platform;
 mod preset;

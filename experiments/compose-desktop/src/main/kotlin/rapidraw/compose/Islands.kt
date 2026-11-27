@@ -93,7 +93,12 @@ internal fun Island(
 }
 
 @Composable
-internal fun ToolPanel(section: ToolSection, workspace: WorkspaceUi, content: @Composable ColumnScope.() -> Unit) {
+internal fun ToolPanel(
+    section: ToolSection,
+    workspace: WorkspaceUi,
+    title: String = section.label,
+    content: @Composable ColumnScope.() -> Unit,
+) {
     val expanded = section in workspace.layout.expanded
     val colors = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(7.dp)
@@ -111,7 +116,7 @@ internal fun ToolPanel(section: ToolSection, workspace: WorkspaceUi, content: @C
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(section.label, color = colors.onSurface, style = MaterialTheme.typography.labelMedium,
+            Text(title, color = colors.onSurface, style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.SemiBold)
             Canvas(Modifier.size(9.dp)) {
                 val color = colors.onSurfaceVariant

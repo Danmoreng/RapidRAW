@@ -10,7 +10,7 @@ import java.nio.file.StandardCopyOption
 import java.util.Properties
 
 internal enum class ToolSection(val label: String) {
-    Basic("Basic"), Curves("Curves"), Mixer("Color mixer"), Grading("Color grading"), Detail("Detail"), Lens("Lens correction"), File("File");
+    Basic("Basic"), Monochrome("Black & white"), Curves("Curves"), Mixer("Color mixer"), Grading("Color grading"), Detail("Detail"), Lens("Lens correction"), File("File");
 
     companion object {
         val defaults = setOf(Basic, File)

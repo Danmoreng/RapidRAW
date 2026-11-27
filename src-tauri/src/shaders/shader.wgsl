@@ -192,22 +192,6 @@ struct AllAdjustments {
     mask_atlas_cols: u32,
 }
 
-struct HslRange {
-    center: f32,
-    width: f32,
-}
-
-const HSL_RANGES: array<HslRange, 8> = array<HslRange, 8>(
-    HslRange(358.0, 35.0),  // Red
-    HslRange(25.0, 45.0),   // Orange
-    HslRange(60.0, 40.0),   // Yellow
-    HslRange(115.0, 90.0),  // Green
-    HslRange(180.0, 60.0),  // Aqua
-    HslRange(225.0, 60.0),  // Blue
-    HslRange(280.0, 55.0),  // Purple
-    HslRange(330.0, 50.0)   // Magenta
-);
-
 @group(0) @binding(0) var input_texture: texture_2d<f32>;
 @group(0) @binding(1) var output_texture: texture_storage_2d<rgba8unorm, write>;
 @group(0) @binding(2) var<storage, read> adjustments: AllAdjustments;
@@ -354,17 +338,8 @@ fn linear_to_vlog(c: vec3<f32>) -> vec3<f32> {
     return select(high, low, safe_c <= vec3<f32>(0.01));
 }
 
-fn working_to_extended_srgb(c: vec3<f32>) -> vec3<f32> {
-    let srgb = WORKING_TO_SRGB * c;
-    return sign(srgb) * linear_to_srgb_extended(abs(srgb));
-}
-
 fn extended_srgb_to_working(srgb: vec3<f32>) -> vec3<f32> {
     return SRGB_TO_WORKING * (sign(srgb) * srgb_to_linear(abs(srgb)));
-}
-
-fn working_to_hsv(c: vec3<f32>) -> vec3<f32> {
-    return rgb_to_hsv(working_to_extended_srgb(c));
 }
 
 fn hsv_to_working(hsv: vec3<f32>) -> vec3<f32> {
@@ -379,13 +354,6 @@ fn apply_hue_shift(color: vec3<f32>, shift_degrees: f32) -> vec3<f32> {
     var shifted_h = hsv.x + shift_degrees;
     shifted_h = (shifted_h + 360.0) % 360.0;
     return hsv_to_working(vec3<f32>(shifted_h, hsv.y, hsv.z));
-}
-
-fn get_raw_hsl_influence(hue: f32, center: f32, width: f32) -> f32 {
-    let dist = min(abs(hue - center), 360.0 - abs(hue - center));
-    const sharpness = 1.5;
-    let falloff = dist / (width * 0.5);
-    return exp(-sharpness * falloff * falloff);
 }
 
 fn grain_hash(cell: vec2<i32>, seed: u32) -> vec4<f32> {
@@ -978,46 +946,23 @@ fn display_lightness(scene_lightness: f32) -> f32 {
     return signed_cbrt(get_luma(srgb_to_linear(display)));
 }
 
-const MONOCHROME_MIX_EV: f32 = 2.0;
-
 fn apply_monochrome_mix(color: vec3<f32>, mono: MonochromeSettings, local_hsl: array<HslColor, 8>) -> vec3<f32> {
-    let safe_color = max(color, vec3<f32>(0.0));
-    var gray = max(dot(safe_color, vec3<f32>(mono.weight_r, mono.weight_g, mono.weight_b)), 0.0);
-
-    let hsv = working_to_hsv(safe_color);
-    let chroma = hsv.y * hsv.z;
-    let chroma_gate = smoothstep(0.05, 0.4, hsv.y) * smoothstep(0.0, 0.1, chroma);
-    if (chroma_gate <= 0.0) {
-        return vec3<f32>(gray);
+    var mix_offsets: array<f32, 8>;
+    for (var i = 0u; i < 8u; i += 1u) {
+        mix_offsets[i] = clamp(mono.mix[i] + local_hsl[i].luminance, -1.0, 1.0);
     }
-
-    var total_influence: f32 = 0.0;
-    var total_mix: f32 = 0.0;
-    for (var i = 0u; i < 8u; i = i + 1u) {
-        let range = HSL_RANGES[i];
-        let influence = get_raw_hsl_influence(hsv.x, range.center, range.width);
-        total_influence += influence;
-        total_mix += influence * clamp(mono.mix[i] + local_hsl[i].luminance, -1.0, 1.0);
-    }
-    if (total_influence > 0.0) {
-        gray *= exp2(total_mix / total_influence * chroma_gate * MONOCHROME_MIX_EV);
-    }
-    return vec3<f32>(gray);
+    return monochrome_mix(color, vec3f(mono.weight_r, mono.weight_g, mono.weight_b), mix_offsets);
 }
 
 fn apply_monochrome_toning(srgb_gray: f32, mono: MonochromeSettings) -> vec3<f32> {
-    let shadow_ab = vec2<f32>(mono.shadow_a, mono.shadow_b);
-    let highlight_ab = vec2<f32>(mono.highlight_a, mono.highlight_b);
+    let shadow_ab = vec2f(mono.shadow_a, mono.shadow_b);
+    let highlight_ab = vec2f(mono.highlight_a, mono.highlight_b);
     let gray = clamp(srgb_gray, 0.0, adjustments.global.display_peak);
-    if (all(shadow_ab == vec2<f32>(0.0)) && all(highlight_ab == vec2<f32>(0.0))) {
-        return vec3<f32>(gray);
+    if (all(shadow_ab == vec2f(0.0)) && all(highlight_ab == vec2f(0.0))) {
+        return vec3f(gray);
     }
-
-    let lightness = pow(srgb_to_linear(vec3<f32>(gray)).x, 1.0 / 3.0);
-    let highlight_weight = smoothstep(0.2, 0.8, lightness + 0.4 * mono.toning_balance);
-    let envelope = smoothstep(0.0, 0.3, lightness) * (1.0 - 0.6 * smoothstep(0.8, 1.0, lightness));
-    let ab = mix(shadow_ab, highlight_ab, highlight_weight) * envelope;
-    return display_encode(oklab_to_working(vec3<f32>(lightness, ab)));
+    let linear = srgb_to_linear(vec3f(gray)).x;
+    return display_encode(monochrome_tone(linear, shadow_ab, highlight_ab, mono.toning_balance));
 }
 
 fn sample_gf_tex(tex: texture_2d<f32>, abs_coord: vec2<u32>) -> vec4<f32> {

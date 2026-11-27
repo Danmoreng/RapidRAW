@@ -1,26 +1,18 @@
 // Adapted from apply_hsl_panel and HSL_RANGES in src-tauri/src/shaders/shader.wgsl.
-const MIXER_RANGES = array(
-    vec2f(358.0, 35.0), vec2f(25.0, 45.0), vec2f(60.0, 40.0), vec2f(115.0, 90.0),
-    vec2f(180.0, 60.0), vec2f(225.0, 60.0), vec2f(280.0, 55.0), vec2f(330.0, 50.0),
-);
-
 fn mix_working_color(color: vec3f, offsets: array<vec4f, 8>) -> vec3f {
     let safe = max(color, vec3f(0.0));
     if abs(safe.r - safe.g) < 0.001 && abs(safe.g - safe.b) < 0.001 {
         return color;
     }
-    let rgb = WORKING_TO_SRGB * safe;
-    let hsv = rgb_to_hsv(sign(rgb) * linear_to_srgb_extended(abs(rgb)));
+    let hsv = working_to_hsv(safe);
     let hue = hsv.x;
     let saturation = smoothstep(0.05, 0.20, hsv.y);
     let luminance = smoothstep(0.0, 1.0, hsv.y);
     var weight = 0.0;
     var shift = vec3f(0.0);
     for (var i = 0u; i < 8u; i += 1u) {
-        let range = MIXER_RANGES[i];
-        let distance = abs(hue - range.x);
-        let falloff = min(distance, 360.0 - distance) / (range.y * 0.5);
-        let influence = exp(-1.5 * falloff * falloff);
+        let range = HSL_RANGES[i];
+        let influence = get_raw_hsl_influence(hue, range.center, range.width);
         weight += influence;
         shift += offsets[i].xyz * influence;
     }

@@ -27,6 +27,10 @@ struct Parameters {
     perspective_kinds: vec4f,
     grading: array<ColorGradeSettings, 4>,
     grading_controls: vec4f, // blending, balance
+    monochrome_weights: vec4f, // channel weights, enabled
+    monochrome_mix: array<vec4f, 2>,
+    monochrome_tint: vec4f, // shadow ab, highlight ab
+    monochrome_controls: vec4f, // toning balance
 }
 
 @group(0) @binding(0) var<uniform> settings: Parameters;
@@ -208,8 +212,11 @@ fn unrotated_uv(uv: vec2f) -> vec2f {
 fn finish_sdr(color: vec3f, luma_weights: vec3f, srgb: bool) -> vec3f {
     let luma = dot(color, luma_weights);
     let toe = 1.0 - smoothstep(0.0, 0.16, luma);
-    let base = (color + (color - vec3f(luma)) * settings.finish.y) * exp2(1.5 * settings.finish.x * toe);
-    let vibrant = apply_vibrance(base, settings.tone_extra.z, luma_weights, srgb);
+    let monochrome = settings.monochrome_weights.w > 0.0;
+    let saturation = select(settings.finish.y, 0.0, monochrome);
+    let vibrance = select(settings.tone_extra.z, 0.0, monochrome);
+    let base = (color + (color - vec3f(luma)) * saturation) * exp2(1.5 * settings.finish.x * toe);
+    let vibrant = apply_vibrance(base, vibrance, luma_weights, srgb);
     return filmic_brightness(vibrant, settings.tone_extra.y, luma_weights);
 }
 
@@ -258,6 +265,21 @@ fn display_lightness(scene_lightness: f32) -> f32 {
     return signed_cbrt(get_luma(clamp(gray, vec3f(0.0), vec3f(1.0))));
 }
 
+fn finish_color(linear_srgb: vec3f) -> vec3f {
+    let curved = apply_curves(linear_srgb);
+    if settings.monochrome_weights.w == 0.0 {
+        return curved;
+    }
+    let gray = srgb_to_linear(vec3f(dot(linear_to_srgb(curved), SRGB_LUMA_COEFF))).x;
+    let shadow = settings.monochrome_tint.xy;
+    let highlight = settings.monochrome_tint.zw;
+    if all(shadow == vec2f(0.0)) && all(highlight == vec2f(0.0)) {
+        return vec3f(gray);
+    }
+    let toned = monochrome_tone(gray, shadow, highlight, settings.monochrome_controls.x);
+    return clamp(fit_gamut(WORKING_TO_SRGB * toned, 0.0, vec3f(0.0)), vec3f(0.0), vec3f(1.0));
+}
+
 fn edited_pixel(uv: vec2f) -> vec4f {
     if settings.flags.x == 1.0 {
         return vec4f(test_pattern(uv) * exp2(settings.tone.x), 1.0);
@@ -287,20 +309,27 @@ fn edited_pixel(uv: vec2f) -> vec4f {
     let working = working_color(source.rgb, raw);
     let present = apply_local_contrast(adjust_detail(working, source_uv, raw), source_uv, raw);
     var adjusted = adjust_linear(apply_haze(present, source_uv, raw));
-    if settings.finish.w > 0.0 {
-        adjusted = mix_working_color(adjusted, settings.mixer);
+    if settings.monochrome_weights.w > 0.0 {
+        let low = settings.monochrome_mix[0];
+        let high = settings.monochrome_mix[1];
+        let offsets = array(low.x, low.y, low.z, low.w, high.x, high.y, high.z, high.w);
+        adjusted = monochrome_mix(adjusted, settings.monochrome_weights.xyz, offsets);
+    } else {
+        if settings.finish.w > 0.0 {
+            adjusted = mix_working_color(adjusted, settings.mixer);
+        }
+        adjusted = apply_color_grading(
+            adjusted, settings.grading[0], settings.grading[1], settings.grading[2], settings.grading[3],
+            settings.grading_controls.x, settings.grading_controls.y,
+        );
     }
-    adjusted = apply_color_grading(
-        adjusted, settings.grading[0], settings.grading[1], settings.grading[2], settings.grading[3],
-        settings.grading_controls.x, settings.grading_controls.y,
-    );
     var display_linear = adjusted;
     if raw {
         display_linear = raw_display_linear(adjusted);
     }
     if raw && settings.flags.w >= 2.0 {
         let profile = canon_display_linear(display_linear);
-        return vec4f(apply_curves(finish_sdr(profile, SRGB_LUMA_COEFF, true)), source.a);
+        return vec4f(finish_color(finish_sdr(profile, SRGB_LUMA_COEFF, true)), source.a);
     }
     let adjusted_display = finish_sdr(display_linear, LUMA_COEFF, false);
     let srgb = fit_gamut(
@@ -308,7 +337,7 @@ fn edited_pixel(uv: vec2f) -> vec4f {
         select(0.0, OUTPUT_GAMUT.w, raw),
         select(vec3f(0.0), OUTPUT_GAMUT.xyz, raw),
     );
-    return vec4f(apply_curves(srgb), source.a);
+    return vec4f(finish_color(srgb), source.a);
 }
 
 fn clipping(pixel: vec3f) -> vec2<bool> {

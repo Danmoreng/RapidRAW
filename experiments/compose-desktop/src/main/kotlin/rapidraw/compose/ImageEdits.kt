@@ -96,6 +96,7 @@ internal data class Edit(
     val colorNoiseReduction: Float = 0f,
     val sharpeningThreshold: Float = 15f,
     val grading: ColorGrading = ColorGrading(),
+    val monochrome: Monochrome = Monochrome(),
 ) {
     val turnsSideways: Boolean get() = quarterTurns % 2 == 1
 
@@ -142,6 +143,7 @@ internal data class Edit(
         }
         values[GRADING_CONTROLS] = grading.blending
         values[GRADING_CONTROLS + 1] = grading.balance
+        monochrome.writeNative(values, MONOCHROME_OFFSET)
         return values
     }
 
@@ -155,7 +157,8 @@ internal data class Edit(
         private const val PERSPECTIVE_OFFSET = DETAIL_OFFSET + 2
         private const val GRADING_OFFSET = PERSPECTIVE_OFFSET + perspectiveGuideWords
         private const val GRADING_CONTROLS = GRADING_OFFSET + 12
-        const val NATIVE_LENGTH = GRADING_CONTROLS + 2
+        private const val MONOCHROME_OFFSET = GRADING_CONTROLS + 2
+        const val NATIVE_LENGTH = MONOCHROME_OFFSET + monochromeWords
 
         fun fromNative(v: FloatArray): Edit = Edit(
             v[0], v[1], v[2], v[3], v[4], v[5], v[6], Crop(v[7], v[8], v[9], v[10]),
@@ -190,6 +193,7 @@ internal data class Edit(
                 blending = v[GRADING_CONTROLS],
                 balance = v[GRADING_CONTROLS + 1],
             ),
+            monochrome = readMonochrome(v, MONOCHROME_OFFSET),
         )
     }
 }
@@ -309,6 +313,13 @@ private fun describeChange(before: Recipe, after: Recipe): String {
     }
     number("Grading blending", a.grading.blending, b.grading.blending)
     number("Grading balance", a.grading.balance, b.grading.balance)
+    if (a.monochrome.enabled != b.monochrome.enabled) changes += if (b.monochrome.enabled) "Black & white" else "Color"
+    if (a.monochrome.film != b.monochrome.film) changes += b.monochrome.film.label
+    if (a.monochrome.mix != b.monochrome.mix) changes += "Black & white mixer"
+    if (a.monochrome.toning != b.monochrome.toning) changes += "Toning"
+    if (a.monochrome.filterHue != b.monochrome.filterHue || a.monochrome.filterStrength != b.monochrome.filterStrength) {
+        changes += "Black & white filter"
+    }
     if (a.crop != b.crop || a.cropAspect != b.cropAspect) changes += "Crop"
     if (a.perspective != b.perspective) changes += "Guided perspective"
     if (before.healing != after.healing) changes += "Healing brush"

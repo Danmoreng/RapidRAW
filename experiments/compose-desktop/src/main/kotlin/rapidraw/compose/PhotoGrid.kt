@@ -71,7 +71,7 @@ import kotlin.io.path.name
 internal fun PhotoGrid(
     state: EditorState, workspace: WorkspaceUi, viewport: Container, modifier: Modifier,
     chooseFolder: () -> Unit, relinkCatalog: (CatalogRoot) -> Unit, backupCatalog: () -> Unit,
-    restoreCatalog: () -> Unit, showExport: () -> Unit,
+    restoreCatalog: () -> Unit, chooseModel: () -> Unit, showExport: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val focus = remember { FocusRequester() }
@@ -79,6 +79,7 @@ internal fun PhotoGrid(
     val table = workspace.layout.photoTable
     val count = state.marked.size.takeIf { it > 0 } ?: if (state.selected != null) 1 else 0
     val hidden = state.marked.size - state.photos.count { it.id in state.marked }
+    val contentSearch = state.semantic.visible
     Island(modifier.onPreviewKeyEvent {
         if (it.type == KeyEventType.KeyDown && it.key == Key.F && it.isCtrlPressed) {
             searchFocus.requestFocus()
@@ -94,41 +95,57 @@ internal fun PhotoGrid(
                 Action("Catalogue", { state.showCatalog(!state.catalogExpanded) }, selected = state.catalogExpanded)
                 Text(state.folder?.name ?: "Library", color = colors.onSurface, style = MaterialTheme.typography.titleMedium,
                     modifier = Modifier.widthIn(max = 220.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                val total = state.photos.size
+                val total = if (contentSearch) state.semantic.photoResults.size else state.photos.size
                 val totalLabel = if (total == 1) "1 photo" else "$total photos"
                 val selection = "$count selected" + if (hidden > 0) " ($hidden hidden)" else ""
-                Text("$totalLabel · $selection", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                Text(if (contentSearch) totalLabel else "$totalLabel · $selection",
+                    color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                 Spacer(Modifier.weight(1f))
-                Action("Grid", { workspace.update { copy(photoTable = false) } }, selected = !table)
-                Action("List", { workspace.update { copy(photoTable = true) } }, selected = table)
-                Action("Editor", { state.showLibrary(false) }, enabled = state.selected != null && !state.catalogImporting)
-                EditMenu(state, viewport)
-                Action("Save all", state::saveAll, enabled = state.canSaveAll)
-                Action("Export…", showExport, enabled = state.canExport)
+                if (contentSearch) {
+                    Action("Editor", { state.semantic.selected?.let(state::openSemanticPhoto) },
+                        enabled = state.semantic.selected != null && !state.catalogImporting)
+                } else {
+                    Action("Grid", { workspace.update { copy(photoTable = false) } }, selected = !table)
+                    Action("List", { workspace.update { copy(photoTable = true) } }, selected = table)
+                    Action("Editor", { state.showLibrary(false) }, enabled = state.selected != null && !state.catalogImporting)
+                    EditMenu(state, viewport)
+                    Action("Save all", state::saveAll, enabled = state.canSaveAll)
+                    Action("Export…", showExport, enabled = state.canExport)
+                }
             }
             if (state.catalogExpanded) {
                 CatalogPanel(state, relinkCatalog, backupCatalog, restoreCatalog)
             }
             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                PhotoSearch(state, searchFocus)
-                SortPhotosMenu(state, viewport)
-                Action("Compare photos", state::beginCulling, enabled = state.canCullSelection,
-                    description = "Compare two to six selected photos")
+                if (contentSearch) SemanticQueryField(state.semantic, searchFocus, state::openSemanticPhoto)
+                else PhotoSearch(state, searchFocus)
+                Action("Content search", { state.semantic.show(!contentSearch) }, selected = contentSearch)
+                if (!contentSearch) {
+                    SortPhotosMenu(state, viewport)
+                    Action("Compare photos", state::beginCulling, enabled = state.canCullSelection,
+                        description = "Compare two to six selected photos")
+                    state.selected?.takeIf { it.catalogVersion != null }?.let { photo ->
+                        Action("Find similar", { state.semantic.findSimilar(photo.id) })
+                    }
+                }
                 RatingFilter(state, viewport)
                 GridFlagFilter(state, viewport)
                 ColorLabelsFilter(state, viewport)
-                Action("Pick", { state.flagSelected(PhotoFlag.Pick) }, enabled = state.canApplyEdits)
-                Action("Reject", { state.flagSelected(PhotoFlag.Reject) }, enabled = state.canApplyEdits)
-                Action("Clear flag", { state.flagSelected(PhotoFlag.None) }, enabled = state.canApplyEdits)
-                OrganizePhotosMenu(state, state.markedPhotos.ifEmpty { listOfNotNull(state.selected) }, viewport)
+                if (!contentSearch) {
+                    Action("Pick", { state.flagSelected(PhotoFlag.Pick) }, enabled = state.canApplyEdits)
+                    Action("Reject", { state.flagSelected(PhotoFlag.Reject) }, enabled = state.canApplyEdits)
+                    Action("Clear flag", { state.flagSelected(PhotoFlag.None) }, enabled = state.canApplyEdits)
+                    OrganizePhotosMenu(state, state.markedPhotos.ifEmpty { listOfNotNull(state.selected) }, viewport)
+                }
             }
+            if (contentSearch) SemanticControls(state, chooseModel)
             val metadata = state.selected?.let(state::metadataOf)
             val capture = metadata?.let {
                 listOfNotNull(it.settings.takeIf(String::isNotEmpty), it.captureLabel)
                     .joinToString(" · ")
             }.orEmpty()
-            if (!table && capture.isNotEmpty()) Text(capture, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+            if (!contentSearch && !table && capture.isNotEmpty()) Text(capture, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
             Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
                 if (workspace.layout.sources.isNotEmpty()) {
                     FolderSources(workspace, state.folder, { state.openFolder(it) },
@@ -137,6 +154,7 @@ internal fun PhotoGrid(
                 }
                 val content = Modifier.weight(1f).fillMaxHeight()
                 when {
+                    contentSearch -> SemanticResults(state, content)
                     state.photos.isEmpty() -> Text(state.message ?: "Open a photo folder.", content,
                         color = colors.onSurfaceVariant)
                     table -> PhotoTable(state, focus, content)
@@ -145,8 +163,9 @@ internal fun PhotoGrid(
             }
         }
     }
-    LaunchedEffect(table) {
-        if (state.photos.isNotEmpty()) focus.requestFocus()
+    LaunchedEffect(table, contentSearch) {
+        if (contentSearch) searchFocus.requestFocus()
+        else if (state.photos.isNotEmpty()) focus.requestFocus()
     }
 }
 

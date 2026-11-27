@@ -149,11 +149,16 @@ private fun openEditor(initialFolder: Path?, layout: WorkspaceLayout, pattern: B
             }
         }
     }
+    val chooseModel = {
+        dialogs.chooseFolder("Choose EmbeddingGemma 2 model files", state.semantic.modelDirectory, "_Choose") { directory ->
+            state.semantic.configure(directory)
+        }
+    }
     val compose = ComposePanel().apply {
         background = windowBackground
         setContent {
             EditorScreen(state, viewport, workspace, chooseFolder, chooseLut, exportFolder, relinkCatalog,
-                backupCatalog, restoreCatalog, fullscreen, toggleFullscreen)
+                backupCatalog, restoreCatalog, chooseModel, fullscreen, toggleFullscreen)
         }
     }
     window.contentPane = object : JLayeredPane() {
@@ -273,6 +278,7 @@ internal class EditorState(
     private val sidecarIo = Dispatchers.IO.limitedParallelism(1)
     private val raw = RawRequest()
     private val catalog = Catalog()
+    val semantic = SemanticBrowser(SemanticSearch(catalog), io)
     private val editedThumbnails = EditedThumbnails()
     private val uneditedThumbnail = Edit()
     private val sessions = mutableStateMapOf<PhotoId, EditSession>()
@@ -457,6 +463,7 @@ internal class EditorState(
     init {
         io.coroutineContext[Job]?.invokeOnCompletion {
             raw.close()
+            semantic.close()
             catalog.close()
         }
     }
@@ -534,6 +541,7 @@ internal class EditorState(
                 if (closed || generation != folderGeneration) return@invokeLater
                 result.onSuccess { (entries, root, warning) ->
                     catalogRoot = root
+                    if (semantic.visible) semantic.refresh()
                     for (photo in entries) {
                         val active = sessions[photo.id] ?: continue
                         if (photo.catalogVersion != active.catalogVersion && active.committed == active.saved) {
@@ -562,6 +570,12 @@ internal class EditorState(
     }
 
     fun metadataOf(photo: Photo): PhotoMetadata? = photoMetadata[photo.path]
+
+    fun openSemanticPhoto(photo: Photo) {
+        if (catalogImporting || !libraryVisible) return
+        openFolder(photo.path.parent, photo.name)
+        showLibrary(false)
+    }
 
     fun updateCameraDefaults(defaults: CameraDefaults) {
         cameraDefaults = defaults

@@ -36,6 +36,11 @@ interface PreviewLibrary : Library {
     fun catalog_request(catalog: Pointer, request: String, output: PointerByReference): Int
     fun catalog_restore_backup(source: String, destination: String, output: PointerByReference): Int
     fun catalog_free_result(output: Pointer)
+    fun catalog_semantic_request(catalog: Pointer, model: Pointer?, request: String, output: PointerByReference): Int
+    fun semantic_model_manifest(): String
+    fun semantic_verify_assets(directory: String): Int
+    fun semantic_model_open(directory: String, runtime: String): Pointer?
+    fun semantic_model_close(model: Pointer)
     fun raw_request_create(): Pointer
     fun raw_request_update(request: Pointer, generation: Long)
     fun raw_request_destroy(request: Pointer)

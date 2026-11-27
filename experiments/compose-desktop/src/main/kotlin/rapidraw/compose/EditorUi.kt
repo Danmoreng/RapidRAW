@@ -154,6 +154,7 @@ internal fun EditorScreen(
     relinkCatalog: (CatalogRoot) -> Unit,
     backupCatalog: () -> Unit,
     restoreCatalog: () -> Unit,
+    chooseModel: () -> Unit,
     fullscreen: Boolean,
     toggleFullscreen: () -> Unit,
 ) {
@@ -213,7 +214,7 @@ internal fun EditorScreen(
                 CullPanel(state, viewport, culling, Modifier.weight(1f).fillMaxWidth()) { showExport = true }
             } else if (state.libraryVisible) {
                 PhotoGrid(state, workspace, viewport.component, Modifier.weight(1f).fillMaxWidth(), chooseFolder,
-                    relinkCatalog, backupCatalog, restoreCatalog) { showExport = true }
+                    relinkCatalog, backupCatalog, restoreCatalog, chooseModel) { showExport = true }
             } else {
                 EditorPanels(state, viewport, workspace, Modifier.weight(1f).fillMaxWidth(),
                     chooseFolder, chooseLut, { showExport = true }, fullscreen, toggleFullscreen)

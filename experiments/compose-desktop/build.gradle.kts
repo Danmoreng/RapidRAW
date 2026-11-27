@@ -66,6 +66,12 @@ val buildPreview = tasks.register<Exec>("buildPreview") {
 val stagePreview = tasks.register<Sync>("stagePreview") {
     dependsOn(buildPreview)
     from(previewLibrary)
+    providers.environmentVariable("RAPIDRAW_ONNX_RUNTIME").orNull?.takeIf(String::isNotBlank)?.let { location ->
+        val runtime = file(location)
+        val runtimeName = if (windowsX64) "onnxruntime.dll" else "libonnxruntime.so"
+        from(runtime) { rename { runtimeName } }
+        from(runtime.parentFile.resolve("ONNX-RUNTIME-LICENSE.txt"))
+    }
     into(packageResources.map { it.dir("common/native") })
 }
 
@@ -76,7 +82,7 @@ compose.desktop {
             packageName = distributableName
             packageVersion = "0.1.0"
             appResourcesRootDir.set(packageResources)
-            modules("java.desktop", "java.logging", "jdk.unsupported")
+            modules("java.desktop", "java.logging", "java.net.http", "jdk.unsupported")
         }
     }
 }

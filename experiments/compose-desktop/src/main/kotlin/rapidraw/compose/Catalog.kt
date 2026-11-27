@@ -1,6 +1,7 @@
 package rapidraw.compose
 
 import com.sun.jna.ptr.PointerByReference
+import com.sun.jna.Pointer
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
 import java.nio.file.Files
@@ -83,6 +84,14 @@ internal class Catalog : AutoCloseable {
             }
             nativeImages.catalog_request(pointer.value, input.toString(), output)
         }
+
+    fun semantic(model: Pointer?, type: String, fields: JsonObjectBuilder.() -> Unit = {}) = nativeReply { output ->
+        val input = buildJsonObject {
+            put("type", type)
+            fields()
+        }
+        nativeImages.catalog_semantic_request(pointer.value, model, input.toString(), output)
+    }
 
     fun roots(): List<CatalogRoot> = request("roots").jsonArray.map { entry ->
         val root = entry.jsonObject

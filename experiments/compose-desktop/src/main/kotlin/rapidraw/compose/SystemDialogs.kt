@@ -22,13 +22,15 @@ internal interface GtkDialogApi : Library {
     fun gtk_dialog_set_default_response(dialog: Pointer, response: Int)
     fun gtk_widget_realize(widget: Pointer)
     fun gtk_widget_get_window(widget: Pointer): Pointer?
+    fun gtk_widget_get_display(widget: Pointer): Pointer
+    fun gtk_widget_hide(widget: Pointer)
     fun gtk_dialog_run(dialog: Pointer): Int
     fun gtk_widget_destroy(widget: Pointer)
 }
 
 internal interface GdkDialogApi : Library {
     fun gdk_set_allowed_backends(backends: String)
-    fun gdk_window_get_display(window: Pointer): Pointer
+    fun gdk_display_sync(display: Pointer)
     fun gdk_x11_window_foreign_new_for_display(display: Pointer, xid: NativeLong): Pointer?
     fun gdk_window_set_transient_for(window: Pointer, parent: Pointer)
 }
@@ -75,7 +77,7 @@ internal class SystemDialogs(private val owner: Window, private val onError: (St
                     glib.g_free(filename)
                 }
             } finally {
-                gtk.gtk_widget_destroy(dialog)
+                dismiss(dialog)
             }
         }) { it?.let(onSelect) }
     }
@@ -91,7 +93,7 @@ internal class SystemDialogs(private val owner: Window, private val onError: (St
                 gtk.gtk_dialog_set_default_response(dialog, cancelResponse)
                 show(dialog, parent) == acceptResponse
             } finally {
-                gtk.gtk_widget_destroy(dialog)
+                dismiss(dialog)
             }
         }) { if (it) onDiscard() }
     }
@@ -100,7 +102,7 @@ internal class SystemDialogs(private val owner: Window, private val onError: (St
         gtk.gtk_window_set_modal(dialog, 1)
         gtk.gtk_widget_realize(dialog)
         val dialogWindow = checkNotNull(gtk.gtk_widget_get_window(dialog))
-        val display = gdk.gdk_window_get_display(dialogWindow)
+        val display = gtk.gtk_widget_get_display(dialog)
         val parentWindow = checkNotNull(gdk.gdk_x11_window_foreign_new_for_display(display, parent))
         try {
             gdk.gdk_window_set_transient_for(dialogWindow, parentWindow)
@@ -108,6 +110,15 @@ internal class SystemDialogs(private val owner: Window, private val onError: (St
         } finally {
             objects.g_object_unref(parentWindow)
         }
+    }
+
+    private fun dismiss(dialog: Pointer) {
+        val display = gtk.gtk_widget_get_display(dialog)
+        gtk.gtk_widget_hide(dialog)
+        gtk.gtk_widget_destroy(dialog)
+        // The GTK thread goes idle after gtk_dialog_run. Complete the X11 teardown
+        // before AWT re-enables the owner and starts loading the selected folder.
+        gdk.gdk_display_sync(display)
     }
 
     private fun <T> request(open: (NativeLong) -> T, complete: (T) -> Unit) {

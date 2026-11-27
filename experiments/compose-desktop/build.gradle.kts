@@ -71,7 +71,12 @@ val stagePreview = tasks.register<Sync>("stagePreview") {
         val runtimeName = if (windowsX64) "onnxruntime.dll" else "libonnxruntime.so"
         from(runtime) { rename { runtimeName } }
         from(runtime.parentFile.resolve("ONNX-RUNTIME-LICENSE.txt"))
-        if (windowsX64) from(runtime.parentFile.resolve("DirectML.dll"))
+        from(runtime.parentFile.resolve("ONNX-RUNTIME-THIRD-PARTY-NOTICES.txt"))
+        if (windowsX64) {
+            from(runtime.parentFile) {
+                include("DirectML.dll", "onnxruntime_providers_shared.dll", "DIRECTML-*.txt")
+            }
+        }
     }
     if (!windowsX64) providers.environmentVariable("RAPIDRAW_ONNX_WEBGPU").orNull?.takeIf(String::isNotBlank)?.let { location ->
         val plugin = file(location)

@@ -27,7 +27,7 @@ struct ThumbnailSource {
     healing: Vec<HealingStroke>,
 }
 
-struct ThumbnailRenderer {
+pub(crate) struct ThumbnailRenderer {
     decoding: rayon::ThreadPool,
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -37,7 +37,7 @@ struct ThumbnailRenderer {
 }
 
 impl ThumbnailRenderer {
-    fn new(luts: Option<SharedLuts>) -> Result<Self> {
+    pub(crate) fn new(luts: Option<SharedLuts>) -> Result<Self> {
         let adapter = pollster::block_on(vulkan_instance().request_adapter(
             &wgpu::RequestAdapterOptions {
                 power_preference: wgpu::PowerPreference::HighPerformance,
@@ -181,13 +181,33 @@ impl ThumbnailRenderer {
     }
 
     fn render(&self, edit: Edit, pixels: &mut [u8]) -> Result<[u32; 2]> {
+        self.render_at_size(edit, THUMBNAIL_EDGE, pixels)
+    }
+
+    pub(crate) fn semantic_base(&mut self, path: &Path) -> Result<image::RgbImage> {
+        self.source = None;
+        let result = (|| {
+            self.load(path, "", None)?;
+            let mut rgba = vec![0; (SOURCE_EDGE * SOURCE_EDGE * 4) as usize];
+            let [width, height] = self.render_at_size(Edit::default(), SOURCE_EDGE, &mut rgba)?;
+            let pixels = rgba[..(width * height * 4) as usize]
+                .chunks_exact(4)
+                .flat_map(|pixel| [pixel[0], pixel[1], pixel[2]])
+                .collect();
+            image::RgbImage::from_raw(width, height, pixels).context("Invalid RAW embedding preview.")
+        })();
+        self.source = None;
+        result
+    }
+
+    fn render_at_size(&self, edit: Edit, edge: u32, pixels: &mut [u8]) -> Result<[u32; 2]> {
         let source = self
             .source
             .as_ref()
             .context("The thumbnail source is missing.")?;
         let [source_width, source_height] = source.original_size;
         let (width, height) = edit.output_size(source_width, source_height);
-        let (width, height) = fit_longest_edge(width, height, THUMBNAIL_EDGE);
+        let (width, height) = fit_longest_edge(width, height, edge);
         let row = width * 4;
         let padded = row.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         ensure!(

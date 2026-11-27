@@ -22,15 +22,17 @@ mod inventory;
 mod migration;
 mod recipes;
 mod roots;
+mod semantic_index;
 
 const APPLICATION_ID: i64 = 0x5252_4157;
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
 const MINIMUM_WAL_SQLITE: i32 = 3_051_003;
 const PLATFORM: &str = if cfg!(windows) { "windows" } else { "linux" };
 const SCHEMA: &str = include_str!("schema.sql");
 const V2: &str = include_str!("schema_v2.sql");
 const V3: &str = include_str!("schema_v3.sql");
 const V4: &str = include_str!("schema_v4.sql");
+const V5: &str = include_str!("schema_v5.sql");
 
 pub(crate) struct Catalog {
     connection: Mutex<Connection>,
@@ -311,6 +313,9 @@ fn prepare_schema(connection: &mut Connection) -> Result<()> {
     }
     if current < 4 {
         transaction.execute_batch(V4)?;
+    }
+    if current < 5 {
+        transaction.execute_batch(V5)?;
     }
     transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     transaction.commit()?;

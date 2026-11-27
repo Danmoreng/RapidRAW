@@ -44,6 +44,7 @@ mod recipe;
 #[allow(dead_code)]
 mod render;
 mod renderer;
+mod semantic;
 mod sidecar;
 mod source_coordinates;
 mod straighten;

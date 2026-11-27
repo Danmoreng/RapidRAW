@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -46,11 +47,13 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -81,7 +84,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import java.awt.AWTEvent
+import java.awt.Container
 import java.awt.Cursor
+import java.awt.KeyEventDispatcher
+import java.awt.KeyboardFocusManager
+import java.awt.Toolkit
+import java.awt.event.AWTEventListener
+import java.awt.event.KeyEvent as AwtKeyEvent
+import java.awt.event.MouseEvent
 import java.util.Locale
 import kotlin.io.path.name
 import kotlin.math.roundToInt
@@ -181,7 +192,7 @@ private fun EditorPanels(
                 requestedAdjustmentWidth = (requestedAdjustmentWidth - delta)
                     .coerceIn(minimumAdjustmentWidth, limit)
             }
-            AdjustmentPanel(state, viewport.histogram, Modifier.width(adjustmentWidth).fillMaxHeight(), chooseExportFolder)
+            AdjustmentPanel(state, viewport, Modifier.width(adjustmentWidth).fillMaxHeight(), chooseExportFolder)
         }
     }
 }
@@ -291,8 +302,6 @@ private fun PreviewPanel(state: EditorState, viewport: NativeViewport, modifier:
         val photo = state.selected
         val message = state.gpuError ?: state.message
         val crop = state.cropDraft
-        val zoom = state.viewTransform.zoom
-        var zoomPresetsOpen by remember(photo?.path, state.canZoom) { mutableStateOf(false) }
         Row(
             modifier = Modifier.fillMaxWidth().height(25.dp).padding(horizontal = 3.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -304,30 +313,14 @@ private fun PreviewPanel(state: EditorState, viewport: NativeViewport, modifier:
                 Action("Cancel", state::cancelCrop, description = "Cancel crop")
                 Action("Apply", state::applyCrop, primary = true, description = "Apply crop")
             } else {
-                if (state.canZoom) {
-                    val label = if (zoom == 0f) "Fit" else "${(zoom * 100).roundToInt()}%"
-                    Action("$label ▾", { zoomPresetsOpen = !zoomPresetsOpen },
-                        selected = zoomPresetsOpen, description = "Zoom presets, current $label")
-                }
+                if (state.canZoom) ZoomMenu(state, viewport.component)
                 if (state.canAdjust) {
                     Action(if (state.guides) "Hide grid" else "Show grid", state::toggleGuides, selected = state.guides)
                     if (state.session != null) Action("Crop", state::beginCrop)
                 }
             }
         }
-        if (zoomPresetsOpen) {
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 3.dp),
-                horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.End),
-            ) {
-                for ((label, scale) in listOf("Fit" to 0f, "25%" to 0.25f, "50%" to 0.5f, "100%" to 1f)) {
-                    Action(label, {
-                        state.setZoom(scale)
-                        zoomPresetsOpen = false
-                    }, selected = zoom == scale)
-                }
-            }
-        } else if (crop != null) {
+        if (crop != null) {
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 3.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -351,14 +344,33 @@ private fun PreviewPanel(state: EditorState, viewport: NativeViewport, modifier:
 }
 
 @Composable
+private fun ZoomMenu(state: EditorState, photoViewport: Container) {
+    val zoom = state.viewTransform.zoom
+    val label = if (zoom == 0f) "Fit" else "${(zoom * 100).roundToInt()}%"
+    var expanded by remember(state.selected?.path) { mutableStateOf(false) }
+    Box {
+        Action("$label ▾", { expanded = true }, selected = expanded, description = "Zoom presets, current $label")
+        EditorDropdown(expanded, { expanded = false }, photoViewport, Modifier.width(76.dp)) {
+            for ((name, scale) in listOf("Fit" to 0f, "25%" to 0.25f, "50%" to 0.5f, "100%" to 1f)) {
+                EditorDropdownItem(name, selected = zoom == scale) {
+                    state.setZoom(scale)
+                    expanded = false
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun AdjustmentPanel(
-    state: EditorState, histogram: PhotoHistogram?, modifier: Modifier,
+    state: EditorState, viewport: NativeViewport, modifier: Modifier,
     chooseExportFolder: (ExportFormat) -> Unit,
 ) {
     var detailOpen by remember { mutableStateOf(false) }
     Island(modifier, padding = 8.dp, spacing = 4.dp) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             if (state.pixels != null) {
+                val histogram = viewport.histogram
                 HistogramPlot(histogram)
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Action("Clipping", state::toggleClipping, selected = state.clipping,
@@ -377,7 +389,7 @@ private fun AdjustmentPanel(
                 val edit = state.edit
                 val developed = state.pixels as? DevelopedRaw
                 if (developed != null) {
-                    RawProfileMenu(state, developed.hasCanonProfiles)
+                    RawProfileMenu(state, developed.hasCanonProfiles, viewport.component)
                 }
                 EditSlider("Exposure", edit.exposure, -5f..5f, String.format(Locale.ROOT, "%+.2f EV", edit.exposure),
                     state::finishEdit) { state.changeEdit(edit.copy(exposure = it)) }
@@ -454,35 +466,20 @@ private fun AdjustmentPanel(
 }
 
 @Composable
-private fun RawProfileMenu(state: EditorState, hasCanonProfiles: Boolean) {
+private fun RawProfileMenu(state: EditorState, hasCanonProfiles: Boolean, photoViewport: Container) {
     val stored = state.edit.rawProfile
     val current = if (stored.canon && !hasCanonProfiles) RawProfile.Basic else stored
     var expanded by remember(state.selected?.path) { mutableStateOf(false) }
     Detail("RAW profile")
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         Action("${current.label} ▾", { expanded = true }, description = "RAW profile, ${current.label}")
-        DropdownMenu(
-            expanded = expanded,
-            onDismissRequest = { expanded = false },
-            modifier = Modifier.width(maxWidth),
-            shape = RoundedCornerShape(6.dp),
-            containerColor = MaterialTheme.colorScheme.surfaceVariant,
-            tonalElevation = 0.dp,
-        ) {
+        EditorDropdown(expanded, { expanded = false }, photoViewport, Modifier.width(maxWidth)) {
             for (option in RawProfile.entries) {
                 if (option.canon && !hasCanonProfiles) continue
-                DropdownMenuItem(
-                    text = {
-                        Text(option.label, style = MaterialTheme.typography.labelMedium,
-                            fontWeight = if (option == current) FontWeight.SemiBold else FontWeight.Normal)
-                    },
-                    onClick = {
-                        state.setRawProfile(option)
-                        expanded = false
-                    },
-                    modifier = Modifier.height(32.dp).semantics { selected = option == current },
-                    contentPadding = PaddingValues(horizontal = 8.dp),
-                )
+                EditorDropdownItem(option.label, selected = option == current) {
+                    state.setRawProfile(option)
+                    expanded = false
+                }
             }
             if (hasCanonProfiles) {
                 Box(Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) { Detail("Experimental Canon matches") }
@@ -491,6 +488,66 @@ private fun RawProfileMenu(state: EditorState, hasCanonProfiles: Boolean) {
     }
     if (current.canon) Detail("Experimental Canon match")
     if (current != stored) Detail("Saved profile requires EOS R6 Mark III")
+}
+
+@Composable
+private fun EditorDropdown(
+    expanded: Boolean,
+    onDismiss: () -> Unit,
+    photoViewport: Container,
+    modifier: Modifier,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val dismiss by rememberUpdatedState(onDismiss)
+    if (expanded) {
+        DisposableEffect(photoViewport) {
+            // On X11 either the popup or the editor window can receive Escape.
+            val keyboard = KeyboardFocusManager.getCurrentKeyboardFocusManager()
+            val escape = KeyEventDispatcher { event ->
+                if (event.id != AwtKeyEvent.KEY_PRESSED || event.keyCode != AwtKeyEvent.VK_ESCAPE) {
+                    return@KeyEventDispatcher false
+                }
+                dismiss()
+                true
+            }
+            // The photo canvas is an AWT sibling outside the Compose input tree.
+            val toolkit = Toolkit.getDefaultToolkit()
+            val photoPress = AWTEventListener { event ->
+                if (event is MouseEvent && event.id == MouseEvent.MOUSE_PRESSED &&
+                    (event.component === photoViewport || photoViewport.isAncestorOf(event.component))) {
+                    dismiss()
+                }
+            }
+            keyboard.addKeyEventDispatcher(escape)
+            toolkit.addAWTEventListener(photoPress, AWTEvent.MOUSE_EVENT_MASK)
+            onDispose {
+                keyboard.removeKeyEventDispatcher(escape)
+                toolkit.removeAWTEventListener(photoPress)
+            }
+        }
+    }
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismiss,
+        modifier = modifier,
+        shape = RoundedCornerShape(6.dp),
+        containerColor = MaterialTheme.colorScheme.surfaceVariant,
+        tonalElevation = 0.dp,
+        content = content,
+    )
+}
+
+@Composable
+private fun EditorDropdownItem(label: String, selected: Boolean, onClick: () -> Unit) {
+    DropdownMenuItem(
+        text = {
+            Text(label, style = MaterialTheme.typography.labelMedium,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
+        },
+        onClick = onClick,
+        modifier = Modifier.height(32.dp).semantics { this.selected = selected },
+        contentPadding = PaddingValues(horizontal = 8.dp),
+    )
 }
 
 private fun offset(value: Float): String = String.format(Locale.ROOT, "%+.0f", value)

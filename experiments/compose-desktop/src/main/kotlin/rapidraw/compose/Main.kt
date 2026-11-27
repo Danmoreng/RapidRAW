@@ -34,6 +34,8 @@ fun main(args: Array<String>) {
     check(System.getenv("DISPLAY")?.isNotBlank() == true) { "An X11 display is required." }
     // The renderers own their canvases. AWT must not paint over them during a resize.
     System.setProperty("sun.awt.noerasebackground", "true")
+    // Dropdowns need their own window to appear above the native Vulkan canvas.
+    System.setProperty("compose.layers.type", "WINDOW")
     val pattern = args.singleOrNull() == "--test-pattern"
     val initialFolder = args.singleOrNull()?.takeUnless { pattern }?.let(Path::of)
     require(args.size <= 1) { "Pass one photo folder or --test-pattern." }

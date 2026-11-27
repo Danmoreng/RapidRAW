@@ -3,12 +3,14 @@ use std::ffi::{CString, c_char, c_int};
 use std::fs::{self, File};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
+use std::ptr;
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::color_edits::{curves_default, mixer_default};
+use crate::healing::{HealingStroke, parse_healing};
 use crate::raw::{ffi_result, ffi_string};
 use crate::recipe::Edit;
 
@@ -21,6 +23,8 @@ struct Sidecar {
     flag: Option<Flag>,
     #[serde(flatten)]
     organization: Organization,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    healing: Vec<HealingStroke>,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -99,6 +103,7 @@ const GLOBAL_VERSION: u32 = 7;
 const DETAIL_VERSION: u32 = 8;
 const ORGANIZATION_VERSION: u32 = 9;
 const PERSPECTIVE_VERSION: u32 = 10;
+const HEALING_VERSION: u32 = 11;
 
 fn sibling(source: &Path, suffix: &str) -> PathBuf {
     let mut path = source.as_os_str().to_owned();
@@ -118,7 +123,8 @@ fn from_compose(bytes: &[u8]) -> Result<Sidecar> {
     let mut sidecar: Sidecar =
         serde_json::from_slice(bytes).context("Compose sidecar is damaged.")?;
     ensure!(
-        (BASE_VERSION..=PERSPECTIVE_VERSION).contains(&sidecar.version)
+        (BASE_VERSION..=HEALING_VERSION).contains(&sidecar.version)
+            && (sidecar.version >= HEALING_VERSION || sidecar.healing.is_empty())
             && (sidecar.version >= PERSPECTIVE_VERSION || sidecar.edit.perspective.is_empty())
             && (sidecar.version >= ORGANIZATION_VERSION || sidecar.organization.is_empty())
             && (sidecar.version >= DETAIL_VERSION || !sidecar.edit.has_detail_settings())
@@ -134,6 +140,9 @@ fn from_compose(bytes: &[u8]) -> Result<Sidecar> {
     );
     sidecar.edit = Edit::from_values(sidecar.edit.values())?;
     sidecar.rating = sidecar.rating.min(5);
+    for stroke in &sidecar.healing {
+        stroke.validate()?;
+    }
     sidecar.organization.tags = clean_tags(sidecar.organization.tags.iter().map(String::as_str));
     Ok(sidecar)
 }
@@ -146,6 +155,7 @@ fn legacy(path: &Path) -> Result<Sidecar> {
             rating: 0,
             flag: None,
             organization: Organization::default(),
+            healing: Vec::new(),
         });
     };
     let data: Value = serde_json::from_slice(&bytes).context("RapidRAW sidecar is damaged.")?;
@@ -181,6 +191,7 @@ fn legacy(path: &Path) -> Result<Sidecar> {
             color_label,
             tags: clean_tags(tags.filter_map(|tag| tag.strip_prefix("user:"))),
         },
+        healing: Vec::new(),
     })
 }
 
@@ -208,6 +219,7 @@ fn save(
     rating: u8,
     flag: Option<Flag>,
     organization: Option<Organization>,
+    healing: Option<Vec<HealingStroke>>,
 ) -> Result<()> {
     let destination = compose_sidecar(source, copy);
     let existing = if create {
@@ -224,11 +236,15 @@ fn save(
             }
         }
     };
-    let organization = organization
-        .or_else(|| existing.map(|sidecar| sidecar.organization))
+    let (base_organization, base_healing) = existing
+        .map(|sidecar| (sidecar.organization, sidecar.healing))
         .unwrap_or_default();
+    let organization = organization.unwrap_or(base_organization);
+    let healing = healing.unwrap_or(base_healing);
     let sidecar = Sidecar {
-        version: if !edit.perspective.is_empty() {
+        version: if !healing.is_empty() {
+            HEALING_VERSION
+        } else if !edit.perspective.is_empty() {
             PERSPECTIVE_VERSION
         } else if !organization.is_empty() {
             ORGANIZATION_VERSION
@@ -253,6 +269,7 @@ fn save(
         rating,
         flag,
         organization,
+        healing,
     };
     write_json(&destination, &sidecar, !create).context("Could not save the Compose sidecar.")
 }
@@ -320,6 +337,29 @@ unsafe extern "C" fn sidecar_load_for_photo_v2(
     metadata: *mut [c_int; 3],
     tags: *mut *mut c_char,
 ) -> c_int {
+    unsafe {
+        sidecar_load_for_photo_v3(
+            source,
+            copy,
+            edit,
+            edit_length,
+            metadata,
+            tags,
+            ptr::null_mut(),
+        )
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn sidecar_load_for_photo_v3(
+    source: *const c_char,
+    copy: u32,
+    edit: *mut f32,
+    edit_length: usize,
+    metadata: *mut [c_int; 3],
+    tags: *mut *mut c_char,
+    healing: *mut *mut c_char,
+) -> c_int {
     ffi_result(1, || {
         ensure!(
             !edit.is_null()
@@ -329,10 +369,13 @@ unsafe extern "C" fn sidecar_load_for_photo_v2(
             "Invalid sidecar output."
         );
         let sidecar = load(Path::new(unsafe { ffi_string(source)? }), copy)?;
-        let tag_string = if sidecar.organization.tags.is_empty() {
-            std::ptr::null_mut()
+        let tag_string = (!sidecar.organization.tags.is_empty())
+            .then(|| CString::new(sidecar.organization.tags.join("\n")))
+            .transpose()?;
+        let healing_string = if !healing.is_null() && !sidecar.healing.is_empty() {
+            Some(CString::new(serde_json::to_string(&sidecar.healing)?)?)
         } else {
-            CString::new(sidecar.organization.tags.join("\n"))?.into_raw()
+            None
         };
         unsafe {
             sidecar.edit.write_wire(edit, edit_length);
@@ -344,7 +387,10 @@ unsafe extern "C" fn sidecar_load_for_photo_v2(
                     .color_label
                     .map_or(0, |label| label as c_int),
             ];
-            *tags = tag_string;
+            *tags = tag_string.map_or(ptr::null_mut(), CString::into_raw);
+            if !healing.is_null() {
+                *healing = healing_string.map_or(ptr::null_mut(), CString::into_raw);
+            }
         }
         Ok(0)
     })
@@ -355,6 +401,11 @@ unsafe extern "C" fn sidecar_free_tags(tags: *mut c_char) {
     if !tags.is_null() {
         drop(unsafe { CString::from_raw(tags) });
     }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn sidecar_free_healing(healing: *mut c_char) {
+    unsafe { sidecar_free_tags(healing) }
 }
 
 #[unsafe(no_mangle)]
@@ -379,7 +430,19 @@ unsafe extern "C" fn sidecar_save_for_photo(
     flag: c_int,
 ) -> c_int {
     ffi_result(1, || {
-        unsafe { save_wire(source, copy, create, edit, edit_length, rating, flag, None) }?;
+        unsafe {
+            save_wire(
+                source,
+                copy,
+                create,
+                edit,
+                edit_length,
+                rating,
+                flag,
+                None,
+                None,
+            )
+        }?;
         Ok(0)
     })
 }
@@ -396,11 +459,43 @@ unsafe extern "C" fn sidecar_save_for_photo_v2(
     color_label: c_int,
     tags: *const c_char,
 ) -> c_int {
+    unsafe {
+        sidecar_save_for_photo_v3(
+            source,
+            copy,
+            create,
+            edit,
+            edit_length,
+            rating,
+            flag,
+            color_label,
+            tags,
+            ptr::null(),
+        )
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn sidecar_save_for_photo_v3(
+    source: *const c_char,
+    copy: u32,
+    create: c_int,
+    edit: *const f32,
+    edit_length: usize,
+    rating: c_int,
+    flag: c_int,
+    color_label: c_int,
+    tags: *const c_char,
+    healing: *const c_char,
+) -> c_int {
     ffi_result(1, || {
         let organization = Organization {
             color_label: ColorLabel::from_code(color_label)?,
             tags: clean_tags(unsafe { ffi_string(tags)? }.lines()),
         };
+        let healing = (!healing.is_null())
+            .then(|| parse_healing(unsafe { ffi_string(healing)? }))
+            .transpose()?;
         unsafe {
             save_wire(
                 source,
@@ -411,6 +506,7 @@ unsafe extern "C" fn sidecar_save_for_photo_v2(
                 rating,
                 flag,
                 Some(organization),
+                healing,
             )
         }?;
         Ok(0)
@@ -426,6 +522,7 @@ unsafe fn save_wire(
     rating: c_int,
     flag: c_int,
     organization: Option<Organization>,
+    healing: Option<Vec<HealingStroke>>,
 ) -> Result<()> {
     ensure!(
         !edit.is_null()
@@ -449,5 +546,6 @@ unsafe fn save_wire(
         rating as u8,
         flag,
         organization,
+        healing,
     )
 }

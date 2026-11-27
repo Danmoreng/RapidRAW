@@ -39,14 +39,16 @@ interface PreviewLibrary : Library {
         guides: FloatArray, angle: FloatArray): Int
     fun guided_perspective_crop(guides: FloatArray, width: Int, height: Int, angle: Float, crop: FloatArray): Int
     fun raw_release(frame: Pointer)
-    fun sidecar_load_for_photo_v2(
+    fun sidecar_load_for_photo_v3(
         path: String, copy: Int, edit: FloatArray, editLength: Long, metadata: IntArray, tags: PointerByReference,
+        healing: PointerByReference,
     ): Int
-    fun sidecar_save_for_photo_v2(
+    fun sidecar_save_for_photo_v3(
         path: String, copy: Int, create: Int, edit: FloatArray, editLength: Long, rating: Int,
-        flag: Int, colorLabel: Int, tags: ByteArray,
+        flag: Int, colorLabel: Int, tags: ByteArray, healing: String,
     ): Int
     fun sidecar_free_tags(tags: Pointer)
+    fun sidecar_free_healing(healing: Pointer)
     fun raw_thumbnail(path: String, pixels: ByteArray, length: Long, dimensions: IntArray): Int
     fun thumbnail_renderer_create(): Pointer?
     fun thumbnail_renderer_destroy(renderer: Pointer)
@@ -58,8 +60,8 @@ interface PreviewLibrary : Library {
     fun preset_save(path: String, edit: FloatArray, editLength: Long, groups: Int): Int
     fun export_capture_time(source: String, timestamp: ByteArray): Int
     fun raw_photo_metadata(source: String, timestamp: ByteArray, values: DoubleArray): Int
-    fun export_photo_configured_v2(path: String, output: String, edit: FloatArray, editLength: Long,
-        settings: IntArray, request: Pointer): Int
+    fun export_photo_configured_v3(path: String, output: String, edit: FloatArray, editLength: Long,
+        settings: IntArray, healing: String, request: Pointer): Int
 }
 
 internal val nativeImages: PreviewLibrary by lazy {
@@ -179,27 +181,33 @@ internal fun loadRecipe(photo: PhotoId): Recipe {
     val edit = FloatArray(Edit.NATIVE_LENGTH)
     val metadata = IntArray(3)
     val tagBuffer = PointerByReference()
+    val healingBuffer = PointerByReference()
     checkNative(
-        nativeImages.sidecar_load_for_photo_v2(photo.source.toString(), photo.copy, edit, edit.size.toLong(), metadata, tagBuffer),
+        nativeImages.sidecar_load_for_photo_v3(
+            photo.source.toString(), photo.copy, edit, edit.size.toLong(), metadata, tagBuffer, healingBuffer,
+        ),
         "Could not read sidecar.",
     )
-    val tags = tagBuffer.value?.let { pointer ->
-        try {
-            pointer.getString(0, "UTF-8").split('\n')
-        } finally {
-            nativeImages.sidecar_free_tags(pointer)
-        }
-    }.orEmpty()
-    val organization = PhotoOrganization(PhotoColorLabel.entries[metadata[2]], tags)
-    return Recipe(Edit.fromNative(edit), metadata[0], PhotoFlag.entries[metadata[1]], organization)
+    val tagPointer = tagBuffer.value
+    val healingPointer = healingBuffer.value
+    try {
+        val tags = tagPointer?.getString(0, "UTF-8")?.split('\n').orEmpty()
+        val healing = healingPointer?.getString(0, "UTF-8")?.let(::HealingRecipe) ?: HealingRecipe.Empty
+        val organization = PhotoOrganization(PhotoColorLabel.entries[metadata[2]], tags)
+        return Recipe(Edit.fromNative(edit), metadata[0], PhotoFlag.entries[metadata[1]], organization, healing)
+    } finally {
+        tagPointer?.let(nativeImages::sidecar_free_tags)
+        healingPointer?.let(nativeImages::sidecar_free_healing)
+    }
 }
 
 internal fun saveRecipe(photo: PhotoId, recipe: Recipe, create: Boolean = false) {
     checkNative(
-        nativeImages.sidecar_save_for_photo_v2(
+        nativeImages.sidecar_save_for_photo_v3(
             photo.source.toString(), photo.copy, if (create) 1 else 0, recipe.edit.native(),
             Edit.NATIVE_LENGTH.toLong(), recipe.rating, recipe.flag.ordinal, recipe.organization.color.ordinal,
             recipe.organization.tags.joinToString("\n", postfix = "\u0000").encodeToByteArray(),
+            recipe.healing.json,
         ),
         "Could not save sidecar.",
     )

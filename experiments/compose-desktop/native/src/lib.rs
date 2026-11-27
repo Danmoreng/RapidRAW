@@ -18,8 +18,12 @@ mod export;
 mod export_metadata;
 mod global_adjustments;
 #[allow(dead_code)]
+#[path = "../../../../src-tauri/src/retouch/clone_heal.rs"]
+mod clone_heal;
+#[allow(dead_code)]
 #[path = "../../../../src-tauri/src/adjustments/guided_perspective_math.rs"]
 mod guided_perspective_math;
+mod healing;
 mod histogram;
 mod lens;
 #[allow(dead_code)]

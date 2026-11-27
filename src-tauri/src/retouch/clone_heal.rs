@@ -222,12 +222,29 @@ pub fn heal_patch(
         [dest[0] - src[0], dest[1] - src[1], dest[2] - src[2]]
     };
 
-    let mut levels = vec![build_level(
-        img_w,
-        img_h,
-        masked_pixels(mask, bounds),
-        |x, y| difference(x as i64, y as i64),
-    )];
+    let correction =
+        solve_patch_correction(img_w, img_h, masked_pixels(mask, bounds), difference, 0.01);
+    patch_canvas(image, bounds, |x, y| {
+        if mask.get_pixel(x, y)[0] == 0 {
+            return None;
+        }
+        let v = correction(x, y);
+        let src = pixel(image, x as i64 + ox, y as i64 + oy);
+        Some([0, 1, 2].map(|c| (src[c] + v[c]).round().clamp(0.0, 255.0) as u8))
+    })
+}
+
+/// Interpolate the destination-minus-source color difference inside a sorted mask.
+pub(crate) fn solve_patch_correction(
+    img_w: u32,
+    img_h: u32,
+    positions: Vec<(u32, u32)>,
+    difference: impl Fn(i64, i64) -> [f32; 3] + Sync,
+    tolerance: f32,
+) -> impl Fn(u32, u32) -> [f32; 3] + Sync {
+    let mut levels = vec![build_level(img_w, img_h, positions, |x, y| {
+        difference(x as i64, y as i64)
+    })];
 
     while levels.len() < 12 {
         let fine = levels.last().unwrap();
@@ -288,7 +305,7 @@ pub fn heal_patch(
     {
         *v = ring_mean;
     }
-    relax(coarsest, 1.85, 2000, 0.01);
+    relax(coarsest, 1.85, 2000, tolerance);
 
     for index in (0..levels.len() - 1).rev() {
         let (fine_levels, coarse_levels) = levels.split_at_mut(index + 1);
@@ -326,20 +343,15 @@ pub fn heal_patch(
         for (i, value) in guesses {
             fine.values[i] = value;
         }
-        relax(fine, 1.9, if index == 0 { 150 } else { 80 }, 0.01);
+        relax(fine, 1.9, if index == 0 { 150 } else { 80 }, tolerance);
     }
 
-    let finest = &levels[0];
-    patch_canvas(image, bounds, |x, y| {
-        if mask.get_pixel(x, y)[0] == 0 {
-            return None;
-        }
-        let v = finest
+    let finest = levels.swap_remove(0);
+    move |x, y| {
+        finest
             .find(x as i64, y as i64)
-            .map_or([0.0; 3], |i| finest.values[i]);
-        let src = pixel(image, x as i64 + ox, y as i64 + oy);
-        Some([0, 1, 2].map(|c| (src[c] + v[c]).round().clamp(0.0, 255.0) as u8))
-    })
+            .map_or([0.0; 3], |i| finest.values[i])
+    }
 }
 
 fn distance_to(grid: &[bool], width: usize, height: usize) -> Vec<f32> {

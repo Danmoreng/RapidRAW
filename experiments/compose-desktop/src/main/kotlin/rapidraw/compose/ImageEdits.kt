@@ -163,7 +163,15 @@ internal data class Recipe(
     val rating: Int = 0,
     val flag: PhotoFlag = PhotoFlag.None,
     val organization: PhotoOrganization = PhotoOrganization(),
+    val healing: HealingRecipe = HealingRecipe.Empty,
 )
+
+@JvmInline
+internal value class HealingRecipe(val json: String) {
+    companion object {
+        val Empty = HealingRecipe("[]")
+    }
+}
 
 internal data class EditStep(val recipe: Recipe, val label: String)
 
@@ -258,6 +266,7 @@ private fun describeChange(before: Recipe, after: Recipe): String {
     }
     if (a.crop != b.crop || a.cropAspect != b.cropAspect) changes += "Crop"
     if (a.perspective != b.perspective) changes += "Guided perspective"
+    if (before.healing != after.healing) changes += "Healing brush"
     if (a.quarterTurns != b.quarterTurns) changes += "Rotate"
     number("Straighten", a.angle, b.angle, 1)
     if (before.rating != after.rating) changes += "Rating ${after.rating}★"

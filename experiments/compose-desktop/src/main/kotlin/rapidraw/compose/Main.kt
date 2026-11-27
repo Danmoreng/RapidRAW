@@ -1116,7 +1116,7 @@ internal class EditorState(
         val template = ExportNameTemplate.parse(options.filenameTemplate) ?: return
         val paths = if (marked.isEmpty()) listOfNotNull(selected?.id)
             else photoSort.order(folderPhotos.filter { it.id in marked }, photoMetadata).map { it.id }
-        val snapshots = paths.map { it to sessions[it]?.current?.edit }
+        val snapshots = paths.map { it to sessions[it]?.current }
         val request = ExportRequest()
         exportRequest = request
         exportOptions = options
@@ -1135,7 +1135,7 @@ internal class EditorState(
                     if (request.cancelled) break
                     val progress = ExportProgress(completed, snapshots.size, id.name)
                     EventQueue.invokeLater { if (!closed && exportRequest === request) exportProgress = progress }
-                    val effective = cached ?: loadRecipe(id).edit
+                    val effective = cached ?: loadRecipe(id)
                     val time = if (template.needsCaptureTime) exportCaptureTime(source) else null
                     val stem = template.stem(id.exportStem, index + 1, snapshots.size, time)
                     val format = options.format

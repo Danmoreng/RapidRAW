@@ -30,10 +30,11 @@ internal class ExportRequest : AutoCloseable {
         nativeImages.raw_request_update(request, 1L)
     }
 
-    fun write(source: Path, target: Path, edit: Edit, options: ExportOptions) {
+    fun write(source: Path, target: Path, recipe: Recipe, options: ExportOptions) {
         val settings = intArrayOf(options.format.code, options.longestEdge, options.jpegQuality, options.metadata.code)
-        checkNative(nativeImages.export_photo_configured_v2(
-            source.toString(), target.toString(), edit.native(), Edit.NATIVE_LENGTH.toLong(), settings, request,
+        checkNative(nativeImages.export_photo_configured_v3(
+            source.toString(), target.toString(), recipe.edit.native(), Edit.NATIVE_LENGTH.toLong(),
+            settings, recipe.healing.json, request,
         ), "Could not export ${source.fileName}.")
     }
 

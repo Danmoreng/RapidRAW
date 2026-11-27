@@ -17,11 +17,12 @@ use tiff::{
 use little_exif::ifd::ExifTagGroup;
 
 use crate::export_metadata::{ExportMetadata, is_cr3};
-use crate::tiff_metadata::{write_main_ifd, write_sub_ifd};
+use crate::healing::{HealingStroke, apply_healing, parse_healing};
 use crate::raw::{DecodeRequest, develop_file, ffi_result, ffi_string};
 use crate::recipe::Edit;
 use crate::render::color_space::{OutputColorSpace, srgb_decode, srgb_encode};
 use crate::renderer::{Renderer, SourceColor, Viewing, vulkan_instance};
+use crate::tiff_metadata::{write_main_ifd, write_sub_ifd};
 
 pub(crate) struct ExportSource {
     pub width: u32,
@@ -122,6 +123,7 @@ fn export(
     destination: &Path,
     edit: Edit,
     options: Options,
+    healing: &[HealingStroke],
     cancel: Option<(DecodeRequest, usize)>,
 ) -> Result<()> {
     let check_cancel = || -> Result<()> {
@@ -136,9 +138,16 @@ fn export(
     check_cancel()?;
     ensure!(!destination.exists(), "The output file already exists.");
     let source_path = source;
-    let source =
+    let mut source =
         load_source(source_path, cancel.clone()).context("Could not load the export source.")?;
-    check_cancel()?;
+    apply_healing(
+        &mut source.rgba,
+        source.width,
+        source.height,
+        healing,
+        check_cancel,
+    )
+    .context("Could not apply the healing strokes.")?;
     let (width, height) = edit.output_size(source.width, source.height);
     let instance = vulkan_instance();
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -258,7 +267,9 @@ fn export(
         None
     };
     check_cancel()?;
-    let metadata = options.metadata.collect(source_path, [output_width, output_height]);
+    let metadata = options
+        .metadata
+        .collect(source_path, [output_width, output_height]);
     check_cancel()?;
     let icc = OutputColorSpace::Srgb.icc_profile();
     let parent = destination
@@ -384,6 +395,7 @@ unsafe extern "C" fn export_photo_v2(
                 jpeg_quality: 94,
                 metadata: ExportMetadata::None,
             },
+            &[],
             None,
         )?;
         Ok(0)
@@ -399,8 +411,17 @@ unsafe extern "C" fn export_photo_configured(
     settings: *const [c_int; 3],
     request: *const DecodeRequest,
 ) -> c_int {
-    let settings = unsafe { settings.as_ref() }.map(|&[format, edge, quality]| [format, edge, quality, 0]);
-    configured_export(source, destination, edit, edit_length, settings, request)
+    let settings =
+        unsafe { settings.as_ref() }.map(|&[format, edge, quality]| [format, edge, quality, 0]);
+    configured_export(
+        source,
+        destination,
+        edit,
+        edit_length,
+        settings,
+        std::ptr::null(),
+        request,
+    )
 }
 
 #[unsafe(no_mangle)]
@@ -412,7 +433,36 @@ unsafe extern "C" fn export_photo_configured_v2(
     settings: *const [c_int; 4],
     request: *const DecodeRequest,
 ) -> c_int {
-    configured_export(source, destination, edit, edit_length, unsafe { settings.as_ref().copied() }, request)
+    configured_export(
+        source,
+        destination,
+        edit,
+        edit_length,
+        unsafe { settings.as_ref().copied() },
+        std::ptr::null(),
+        request,
+    )
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn export_photo_configured_v3(
+    source: *const c_char,
+    destination: *const c_char,
+    edit: *const f32,
+    edit_length: usize,
+    settings: *const [c_int; 4],
+    healing: *const c_char,
+    request: *const DecodeRequest,
+) -> c_int {
+    configured_export(
+        source,
+        destination,
+        edit,
+        edit_length,
+        unsafe { settings.as_ref().copied() },
+        healing,
+        request,
+    )
 }
 
 fn configured_export(
@@ -421,10 +471,14 @@ fn configured_export(
     edit: *const f32,
     edit_length: usize,
     settings: Option<[c_int; 4]>,
+    healing: *const c_char,
     request: *const DecodeRequest,
 ) -> c_int {
     ffi_result(1, || {
-        ensure!(!edit.is_null() && Edit::accepts_length(edit_length), "Invalid export parameters.");
+        ensure!(
+            !edit.is_null() && Edit::accepts_length(edit_length),
+            "Invalid export parameters."
+        );
         let [format, longest_edge, jpeg_quality, metadata] =
             settings.context("Invalid export options.")?;
         ensure!(
@@ -432,6 +486,11 @@ fn configured_export(
             "Invalid export options."
         );
         let cancel = (!request.is_null()).then(|| (unsafe { Arc::clone(&*request) }, 0));
+        let healing = if healing.is_null() {
+            Vec::new()
+        } else {
+            parse_healing(unsafe { ffi_string(healing)? })?
+        };
         export(
             Path::new(unsafe { ffi_string(source)? }),
             Path::new(unsafe { ffi_string(destination)? }),
@@ -442,6 +501,7 @@ fn configured_export(
                 jpeg_quality: jpeg_quality as u8,
                 metadata: ExportMetadata::from_code(metadata)?,
             },
+            &healing,
             cancel,
         )?;
         Ok(0)

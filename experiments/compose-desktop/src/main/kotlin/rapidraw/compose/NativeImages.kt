@@ -10,10 +10,11 @@ import java.util.concurrent.atomic.AtomicInteger
 interface PreviewLibrary : Library {
     fun preview_create(window: NativeLong, clipWindow: NativeLong): Pointer?
     fun preview_upload(preview: Pointer, width: Int, height: Int, rgba: ByteArray, length: Int): Int
+    fun preview_upload_camera(preview: Pointer, width: Int, height: Int, rgba: ByteArray, length: Int): Int
     fun preview_upload_raw(preview: Pointer, raw: Pointer): Int
-    fun preview_draw_v2(preview: Pointer, width: Int, height: Int, surfaceWidth: Int, surfaceHeight: Int,
-        edit: FloatArray, editLength: Long, view: FloatArray, mode: Int, flags: Int): Int
-    fun preview_start_histogram_v2(preview: Pointer, edit: FloatArray, editLength: Long, mode: Int): Int
+    fun preview_draw_v3(preview: Pointer, width: Int, height: Int, surfaceWidth: Int, surfaceHeight: Int,
+        edit: FloatArray, editLength: Long, view: FloatArray, mode: Int, flags: Int, compare: Int): Int
+    fun preview_start_histogram_v3(preview: Pointer, edit: FloatArray, editLength: Long, mode: Int, compare: Int): Int
     fun preview_poll_histogram(preview: Pointer, counts: IntArray): Int
     fun preview_destroy(preview: Pointer)
     fun image_error(): String?

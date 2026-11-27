@@ -1,6 +1,10 @@
 use std::ffi::{c_int, c_ulong, c_void};
 use std::ptr::{self, NonNull};
 use std::slice;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::Instant;
 
 use anyhow::{Result, anyhow, ensure};
@@ -66,14 +70,40 @@ struct Preview {
     queue: wgpu::Queue,
     renderer: Renderer,
     picture: Picture,
+    reference: Renderer,
+    before_binding: Option<wgpu::BindGroup>,
+    camera: Option<Picture>,
     monitor: MonitorLut,
     histogram: Histogram,
     configured: bool,
+    device_lost: Arc<AtomicBool>,
     trace: bool,
     // Resources and surface are dropped before the X connection.
     _display: X11Display,
     // The Vulkan loader must remain alive while X11 runs its driver close hooks.
     _instance: wgpu::Instance,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Compare {
+    Off,
+    Before,
+    Camera,
+    BeforeSplit,
+    CameraSplit,
+}
+
+impl Compare {
+    fn from_code(code: c_int) -> Result<Self> {
+        match code {
+            0 => Ok(Self::Off),
+            1 => Ok(Self::Before),
+            2 => Ok(Self::Camera),
+            3 => Ok(Self::BeforeSplit),
+            4 => Ok(Self::CameraSplit),
+            _ => Err(anyhow!("Invalid comparison view.")),
+        }
+    }
 }
 
 impl Preview {
@@ -125,8 +155,17 @@ impl Preview {
                 required_limits: wgpu::Limits::default().using_resolution(adapter.limits()),
                 ..Default::default()
             }))?;
+        let device_lost = Arc::new(AtomicBool::new(false));
+        let lost = Arc::clone(&device_lost);
+        device.set_device_lost_callback(move |_, message| {
+            lost.store(true, Ordering::Release);
+            if !message.is_empty() {
+                eprintln!("RapidRAW Vulkan device lost: {message}");
+            }
+        });
         let monitor = MonitorLut::new(display.0.as_ptr(), &device, &queue);
         let renderer = Renderer::new(&device, config.format, "fragment_main");
+        let reference = renderer.with_separate_parameters(&device);
         let histogram = Histogram::new(&device);
         let picture = renderer.picture(
             &device,
@@ -143,9 +182,13 @@ impl Preview {
             queue,
             renderer,
             picture,
+            reference,
+            before_binding: None,
+            camera: None,
             monitor,
             histogram,
             configured: false,
+            device_lost,
             trace: std::env::var_os("RAPIDRAW_COMPOSE_TRACE").is_some(),
             _display: display,
             _instance: instance,
@@ -158,14 +201,21 @@ impl Preview {
         height: u32,
         rgba: &[u8],
         color: Option<SourceColor>,
+        camera: bool,
     ) -> Result<()> {
+        self.check_device()?;
         let start = Instant::now();
         let format = if color.is_some() {
             wgpu::TextureFormat::Rgba16Float
         } else {
             wgpu::TextureFormat::Rgba8UnormSrgb
         };
-        let picture = self.renderer.picture(
+        let renderer = if camera {
+            &self.reference
+        } else {
+            &self.renderer
+        };
+        let picture = renderer.picture(
             &self.device,
             width,
             height,
@@ -174,15 +224,79 @@ impl Preview {
             Some(&self.monitor.view),
         )?;
         picture.upload(&self.queue, rgba);
-        self.picture = picture;
+        if camera {
+            self.camera = Some(picture);
+        } else {
+            self.before_binding = Some(self.reference.bind_picture(
+                &self.device,
+                &picture,
+                &self.monitor.view,
+            ));
+            self.picture = picture;
+            self.camera = None;
+        }
         if self.trace {
+            let role = if camera {
+                "camera reference"
+            } else {
+                "primary"
+            };
             eprintln!(
-                "Uploaded {width}x{height} {:?} source in {:.0} ms",
+                "Uploaded {width}x{height} {:?} {role} source in {:.0} ms",
                 format,
                 start.elapsed().as_secs_f64() * 1000.0
             );
         }
         Ok(())
+    }
+
+    fn check_device(&self) -> Result<()> {
+        ensure!(
+            !self.device_lost.load(Ordering::Acquire),
+            "Vulkan device lost. Close RapidRAW and reopen once the GPU is available."
+        );
+        Ok(())
+    }
+
+    fn reference_edit(edit: Edit, camera: bool) -> Edit {
+        Edit {
+            crop: edit.crop,
+            angle: edit.angle,
+            quarter_turns: edit.quarter_turns,
+            agx: !camera && edit.agx,
+            raw_profile: if camera { None } else { edit.raw_profile },
+            ..Edit::default()
+        }
+    }
+
+    fn reference_picture(
+        &self,
+        edit: Edit,
+        compare: Compare,
+        mode: u32,
+    ) -> Result<(&Picture, &wgpu::BindGroup, Edit, u32)> {
+        if matches!(compare, Compare::Camera | Compare::CameraSplit) {
+            let camera = self
+                .camera
+                .as_ref()
+                .ok_or_else(|| anyhow!("The camera JPEG is still loading."))?;
+            return Ok((
+                camera,
+                camera.bindings(),
+                Self::reference_edit(edit, true),
+                5,
+            ));
+        }
+        let before = self
+            .before_binding
+            .as_ref()
+            .ok_or_else(|| anyhow!("The photo is still loading."))?;
+        Ok((
+            &self.picture,
+            before,
+            Self::reference_edit(edit, false),
+            mode,
+        ))
     }
 
     fn draw(
@@ -192,7 +306,9 @@ impl Preview {
         edit: Edit,
         mut viewing: Viewing,
         mode: u32,
+        compare: Compare,
     ) -> Result<()> {
+        self.check_device()?;
         let start = Instant::now();
         let [width, height] = extents;
         let [surface_width, surface_height] = surface_size;
@@ -209,6 +325,7 @@ impl Preview {
             }
         }
         let mut frame = self.surface.get_current_texture();
+        self.check_device()?;
         if matches!(
             frame,
             CurrentSurfaceTexture::Outdated | CurrentSurfaceTexture::Lost
@@ -226,24 +343,74 @@ impl Preview {
             error => return Err(anyhow!("Could not acquire presentation texture: {error:?}")),
         };
         viewing.monitor = self.monitor.active;
-        self.renderer
-            .update(&self.queue, extents, &self.picture, edit, viewing, mode);
         let view = frame.texture.create_view(&Default::default());
         let mut commands = self.device.create_command_encoder(&Default::default());
-        self.renderer
-            .render(&mut commands, &view, &self.picture, Some(extents));
+        if compare == Compare::Off {
+            self.renderer
+                .update(&self.queue, extents, &self.picture, edit, viewing, mode);
+            self.renderer
+                .render(&mut commands, &view, &self.picture, Some(extents));
+        } else {
+            let (reference, bindings, reference_edit, reference_mode) =
+                self.reference_picture(edit, compare, mode)?;
+            let split = if matches!(compare, Compare::BeforeSplit | Compare::CameraSplit) {
+                viewing.split.filter(|x| *x > 0 && *x < width)
+            } else {
+                None
+            };
+            viewing.split = split;
+            let mut ref_viewing = viewing;
+            ref_viewing.geometry = Some([self.picture.extent.width, self.picture.extent.height]);
+            self.reference.update(
+                &self.queue,
+                extents,
+                reference,
+                reference_edit,
+                ref_viewing,
+                reference_mode,
+            );
+            let gray = f64::from(render::color_space::srgb_decode(35.0 / 255.0));
+            let clear = wgpu::Color {
+                r: gray,
+                g: gray,
+                b: gray,
+                a: 1.0,
+            };
+            self.reference.render_layer(
+                &mut commands,
+                &view,
+                bindings,
+                Some(clear),
+                Some([0, 0, split.unwrap_or(width), height]),
+            );
+            if let Some(split) = split {
+                self.renderer
+                    .update(&self.queue, extents, &self.picture, edit, viewing, mode);
+                self.renderer.render_layer(
+                    &mut commands,
+                    &view,
+                    self.picture.bindings(),
+                    None,
+                    Some([split, 0, width - split, height]),
+                );
+            }
+        }
         self.queue.submit([commands.finish()]);
         frame.present();
         if self.trace {
-            let source = match mode {
-                3 => "developed_preview",
-                4 => "jpeg_companion",
-                5 => "camera_reference",
+            let source = match (compare, mode) {
+                (Compare::Camera, _) => "camera_reference",
+                (Compare::CameraSplit, _) => "camera_raw_split",
+                (Compare::Before, _) => "before_preview",
+                (Compare::BeforeSplit, _) => "before_after_split",
+                (_, 3) => "developed_preview",
+                (_, 4) => "jpeg_companion",
                 _ => "preview",
             };
             eprintln!(
-                "{source}: presented {width}x{height} at {:+.2} EV mode={mode}, grid={}, zoom={}, {:.2} ms on render thread",
+                "{source}: presented {width}x{height} at {:+.2} EV mode={mode}, compare={}, grid={}, zoom={}, {:.2} ms on render thread",
                 edit.exposure,
+                compare as u32,
                 viewing.guides,
                 viewing.zoom,
                 start.elapsed().as_secs_f64() * 1000.0
@@ -268,6 +435,28 @@ unsafe extern "C" fn preview_upload(
     rgba: *const u8,
     length: c_int,
 ) -> c_int {
+    upload_raster(preview, width, height, rgba, length, false)
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn preview_upload_camera(
+    preview: *mut Preview,
+    width: c_int,
+    height: c_int,
+    rgba: *const u8,
+    length: c_int,
+) -> c_int {
+    upload_raster(preview, width, height, rgba, length, true)
+}
+
+fn upload_raster(
+    preview: *mut Preview,
+    width: c_int,
+    height: c_int,
+    rgba: *const u8,
+    length: c_int,
+    camera: bool,
+) -> c_int {
     ffi_result(1, || {
         ensure!(
             !preview.is_null()
@@ -281,7 +470,7 @@ unsafe extern "C" fn preview_upload(
         );
         // The JVM holds the source array through this synchronous upload.
         let rgba = unsafe { slice::from_raw_parts(rgba, length as usize) };
-        unsafe { &mut *preview }.upload(width as u32, height as u32, rgba, None)?;
+        unsafe { &mut *preview }.upload(width as u32, height as u32, rgba, None, camera)?;
         Ok(0)
     })
 }
@@ -299,13 +488,14 @@ unsafe extern "C" fn preview_upload_raw(preview: *mut Preview, raw: *const RawFr
             raw.height,
             bytemuck::cast_slice(&raw.rgba),
             Some(raw.color),
+            false,
         )?;
         Ok(0)
     })
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn preview_draw_v2(
+unsafe extern "C" fn preview_draw_v3(
     preview: *mut Preview,
     width: c_int,
     height: c_int,
@@ -313,9 +503,10 @@ unsafe extern "C" fn preview_draw_v2(
     surface_height: c_int,
     settings: *const [f32; Edit::LENGTH],
     edit_length: usize,
-    view: *const [f32; 7],
+    view: *const [f32; 8],
     mode: c_int,
     view_flags: c_int,
+    compare: c_int,
 ) -> c_int {
     ffi_result(1, || {
         ensure!(
@@ -324,9 +515,10 @@ unsafe extern "C" fn preview_draw_v2(
                 && height > 0
                 && surface_width >= width
                 && surface_height >= height
-                && !settings.is_null() && edit_length == Edit::LENGTH
+                && !settings.is_null()
+                && edit_length == Edit::LENGTH
                 && !view.is_null()
-                && (0..=5).contains(&mode),
+                && (0..=4).contains(&mode),
             "Invalid viewport parameters."
         );
         let edit = Edit::from_values(unsafe { *settings })?;
@@ -335,13 +527,14 @@ unsafe extern "C" fn preview_draw_v2(
             values.iter().all(|value| value.is_finite()),
             "Viewport values must be finite."
         );
-        let [zoom, x, y, left, top, right, bottom] = values;
+        let [zoom, x, y, left, top, right, bottom, split] = values;
         let viewing = Viewing {
             zoom,
             pan: [x, y],
             draft: [left, top, right, bottom],
             guides: view_flags & 1 != 0,
             clipping: view_flags & 2 != 0,
+            split: (split > 0.0 && split < width as f32).then_some(split as u32),
             ..Default::default()
         };
         unsafe { &mut *preview }.draw(
@@ -350,39 +543,61 @@ unsafe extern "C" fn preview_draw_v2(
             edit,
             viewing,
             mode as u32,
+            Compare::from_code(compare)?,
         )?;
         Ok(0)
     })
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn preview_start_histogram_v2(
+unsafe extern "C" fn preview_start_histogram_v3(
     preview: *mut Preview,
     settings: *const [f32; Edit::LENGTH],
     edit_length: usize,
     mode: c_int,
+    compare: c_int,
 ) -> c_int {
     ffi_result(1, || {
         ensure!(
-            !preview.is_null() && !settings.is_null() && edit_length == Edit::LENGTH && (2..=5).contains(&mode),
+            !preview.is_null()
+                && !settings.is_null()
+                && edit_length == Edit::LENGTH
+                && (2..=4).contains(&mode),
             "Invalid histogram request."
         );
         let preview = unsafe { &mut *preview };
+        preview.check_device()?;
         let edit = Edit::from_values(unsafe { *settings })?;
+        let (picture, edit, mode) = match Compare::from_code(compare)? {
+            Compare::Before => (
+                &preview.picture,
+                Preview::reference_edit(edit, false),
+                mode as u32,
+            ),
+            Compare::Camera => (
+                preview
+                    .camera
+                    .as_ref()
+                    .ok_or_else(|| anyhow!("The camera JPEG is still loading."))?,
+                Preview::reference_edit(edit, true),
+                5,
+            ),
+            _ => (&preview.picture, edit, mode as u32),
+        };
         preview.renderer.update(
             &preview.queue,
             [1, 1],
-            &preview.picture,
+            picture,
             edit,
-            Viewing::default(),
-            mode as u32,
+            Viewing {
+                geometry: Some([preview.picture.extent.width, preview.picture.extent.height]),
+                ..Default::default()
+            },
+            mode,
         );
-        preview.histogram.start(
-            &preview.device,
-            &preview.queue,
-            &preview.renderer,
-            &preview.picture,
-        )?;
+        preview
+            .histogram
+            .start(&preview.device, &preview.queue, &preview.renderer, picture)?;
         Ok(0)
     })
 }
@@ -398,6 +613,7 @@ unsafe extern "C" fn preview_poll_histogram(
             "Invalid histogram output."
         );
         let preview = unsafe { &mut *preview };
+        preview.check_device()?;
         Ok(i32::from(
             preview
                 .histogram

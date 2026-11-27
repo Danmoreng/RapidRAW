@@ -9,6 +9,7 @@ struct Parameters {
     draft_crop: vec4f,
     finish: vec4f, // blacks, saturation, clipping warning, mixer active
     detail: vec4f, // sharpening, luma noise reduction, clockwise quarter-turns, curves active
+    compare: vec4f, // split position in physical viewport pixels, negative when hidden
     lens_scales: vec4f, // correction flags, distortion scale, TCA scale, vignette scale
     lens_distortion: vec4f,
     lens_red: vec4f, // red TCA coefficients, automatic border crop
@@ -310,7 +311,19 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4f {
     } else if settings.flags.y > 0.0 {
         color = mix(color, vec3f(0.9), thirds(uv, extent));
     }
-    return vec4f(display_color(color), 1.0);
+    let displayed = display_color(color);
+    if settings.compare.x >= 0.0 {
+        let x = abs(input.position.x - settings.compare.x);
+        let mid_y = (max(origin.y, 0.0) + min(origin.y + extent.y, settings.viewport.y)) * 0.5;
+        let y = abs(input.position.y - mid_y);
+        if x <= 0.6 || (x <= 7.0 && y <= 1.0) {
+            return vec4f(0.92, 0.92, 0.92, 1.0);
+        }
+        if x <= 1.8 || (x <= 8.0 && y <= 2.5) {
+            return vec4f(0.025, 0.025, 0.025, 1.0);
+        }
+    }
+    return vec4f(displayed, 1.0);
 }
 
 @fragment

@@ -154,6 +154,7 @@ internal fun EditorScreen(
                         state.cropping && key == Key.Escape -> state.cancelCrop()
                         state.pickingWhiteBalance && key == Key.Escape -> state.toggleWhiteBalancePicker()
                         state.cropping && key == Key.Enter -> state.applyCrop()
+                        !showExport && state.comparison != Comparison.Off && key == Key.Escape -> state.selectComparison(Comparison.Off)
                         !showExport && key == Key.PageUp && state.canStep(-1) -> state.step(-1)
                         !showExport && key == Key.PageDown && state.canStep(1) -> state.step(1)
                         else -> return@onPreviewKeyEvent false
@@ -182,14 +183,6 @@ internal fun EditorScreen(
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
                     PanelTitle("RapidRAW")
-                    if (state.pixels != null) {
-                        Action(if (state.before) "After" else "Before", state::toggleBefore,
-                            enabled = !state.camera && !state.cropping, selected = state.before)
-                        if (state.selected?.format == PhotoFormat.Raw && state.selected?.raster != null && state.pixels is DevelopedRaw) {
-                            Action(if (state.camera) "Developed RAW" else "Camera JPEG", state::toggleCamera,
-                                enabled = !state.cropping, selected = state.camera)
-                        }
-                    }
                     Spacer(Modifier.weight(1f))
                     Action("↶", state::undo, enabled = !state.cropping && state.session?.canUndo == true, description = "Undo")
                     Action("↷", state::redo, enabled = !state.cropping && state.session?.canRedo == true, description = "Redo")
@@ -395,16 +388,22 @@ private fun PreviewPanel(state: EditorState, viewport: NativeViewport, modifier:
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            val title = photo?.name ?: if (state.pattern) "GPU test pattern" else "Preview"
+            val filename = photo?.name ?: if (state.pattern) "GPU test pattern" else "Preview"
+            val title = when {
+                state.cameraLoading -> "$filename · Loading camera JPEG…"
+                state.comparison != Comparison.Off -> "$filename · ${state.comparison.label}"
+                else -> filename
+            }
             PanelTitle(title, Modifier.weight(1f), overflow = TextOverflow.MiddleEllipsis)
             if (crop != null) {
                 Action("Cancel", state::cancelCrop, description = "Cancel crop")
                 Action("Apply", state::applyCrop, primary = true, description = "Apply crop")
             } else {
+                if (state.canCompare) ComparisonMenu(state, viewport.component)
                 if (state.canZoom) ZoomMenu(state, viewport.component)
-                if (state.canAdjust) {
+                if (state.canZoom || state.canAdjust) {
                     Action(if (state.guides) "Hide grid" else "Show grid", state::toggleGuides, selected = state.guides)
-                    if (state.session != null) Action("Crop", state::beginCrop)
+                    if (state.session != null) Action("Crop", state::beginCrop, enabled = state.canAdjust)
                 }
             }
         }
@@ -428,6 +427,23 @@ private fun PreviewPanel(state: EditorState, viewport: NativeViewport, modifier:
             Modifier.weight(1f).fillMaxWidth().background(matte)
                 .onGloballyPositioned { viewport.place(it.boundsInRoot()) },
         )
+    }
+}
+
+@Composable
+private fun ComparisonMenu(state: EditorState, photoViewport: Container) {
+    var expanded by remember(state.selected?.path) { mutableStateOf(false) }
+    Box {
+        Action("Compare ▾", { expanded = !expanded }, selected = state.comparison != Comparison.Off)
+        EditorDropdown(expanded, { expanded = false }, photoViewport, Modifier) {
+            for (option in Comparison.entries) {
+                if (option.camera && !state.hasCameraComparison) continue
+                EditorDropdownItem(option.label, selected = state.comparison == option) {
+                    expanded = false
+                    state.selectComparison(option)
+                }
+            }
+        }
     }
 }
 

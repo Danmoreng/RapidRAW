@@ -25,6 +25,8 @@ pub(crate) struct Viewing {
     pub monitor: bool,
     pub clipping: bool,
     pub draft: [f32; 4],
+    pub geometry: Option<[u32; 2]>,
+    pub split: Option<u32>,
 }
 
 pub(crate) fn photo_shader(device: &wgpu::Device) -> wgpu::ShaderModule {
@@ -98,27 +100,53 @@ pub(crate) struct Picture {
     lens: Option<LensWarp>,
 }
 
-const BASE_WORDS: usize = 36;
+const BASE_WORDS: usize = 40;
 const MIXER_START: usize = BASE_WORDS + LensWarp::LENGTH;
 const CURVE_START: usize = MIXER_START + COLOR_RANGES * 4;
 const PARAMETER_WORDS: usize = CURVE_START + CURVE_SAMPLES * 4;
 
 impl Renderer {
+    fn parameter_buffer(device: &wgpu::Device) -> wgpu::Buffer {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Photo development parameters"),
+            size: (PARAMETER_WORDS * size_of::<f32>()) as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        })
+    }
+
     pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat, fragment: &str) -> Self {
         Self {
             pipeline: pipeline(device, format, fragment),
-            parameters: device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("Photo development parameters"),
-                size: (PARAMETER_WORDS * size_of::<f32>()) as u64,
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            }),
+            parameters: Self::parameter_buffer(device),
             sampler: device.create_sampler(&wgpu::SamplerDescriptor {
                 mag_filter: wgpu::FilterMode::Linear,
                 min_filter: wgpu::FilterMode::Linear,
                 ..Default::default()
             }),
         }
+    }
+
+    pub fn with_separate_parameters(&self, device: &wgpu::Device) -> Self {
+        Self {
+            pipeline: self.pipeline.clone(),
+            parameters: Self::parameter_buffer(device),
+            sampler: self.sampler.clone(),
+        }
+    }
+
+    pub fn bind_picture(
+        &self,
+        device: &wgpu::Device,
+        picture: &Picture,
+        monitor: &wgpu::TextureView,
+    ) -> wgpu::BindGroup {
+        self.source_group(
+            device,
+            &self.pipeline.get_bind_group_layout(0),
+            &picture.view,
+            Some(monitor),
+        )
     }
 
     pub fn picture(
@@ -232,11 +260,14 @@ impl Renderer {
         };
         let has_mixer = !mixer_default(&edit.color_mixer);
         let has_curves = !curves_default(&edit.curves);
+        let [width, height] = viewing
+            .geometry
+            .unwrap_or([picture.extent.width, picture.extent.height]);
         let base = [
             viewport[0] as f32,
             viewport[1] as f32,
-            picture.extent.width as f32,
-            picture.extent.height as f32,
+            width as f32,
+            height as f32,
             edit.exposure,
             edit.contrast / 100.0,
             edit.highlights / 100.0,
@@ -269,6 +300,10 @@ impl Renderer {
             edit.luma_noise_reduction / 100.0,
             f32::from(edit.quarter_turns),
             u8::from(has_curves) as f32,
+            viewing.split.map_or(-1.0, |x| x as f32),
+            0.0,
+            0.0,
+            0.0,
         ];
         let mut values = [0.0; PARAMETER_WORDS];
         values[..BASE_WORDS].copy_from_slice(&base);
@@ -311,28 +346,49 @@ impl Renderer {
         } else {
             wgpu::Color::BLACK
         };
+        self.render_layer(
+            commands,
+            destination,
+            &picture.bindings,
+            Some(clear),
+            viewport.map(|[width, height]| [0, 0, width, height]),
+        );
+    }
+
+    pub fn render_layer(
+        &self,
+        commands: &mut wgpu::CommandEncoder,
+        destination: &wgpu::TextureView,
+        bindings: &wgpu::BindGroup,
+        clear: Option<wgpu::Color>,
+        scissor: Option<[u32; 4]>,
+    ) {
         let mut pass = commands.begin_render_pass(&wgpu::RenderPassDescriptor {
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: destination,
                 resolve_target: None,
                 depth_slice: None,
                 ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(clear),
+                    load: clear.map_or(wgpu::LoadOp::Load, wgpu::LoadOp::Clear),
                     store: wgpu::StoreOp::Store,
                 },
             })],
             ..Default::default()
         });
         pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &picture.bindings, &[]);
-        if let Some([width, height]) = viewport {
-            pass.set_scissor_rect(0, 0, width, height);
+        pass.set_bind_group(0, bindings, &[]);
+        if let Some([x, y, width, height]) = scissor {
+            pass.set_scissor_rect(x, y, width, height);
         }
         pass.draw(0..3, 0..1);
     }
 }
 
 impl Picture {
+    pub fn bindings(&self) -> &wgpu::BindGroup {
+        &self.bindings
+    }
+
     pub fn upload(&self, queue: &wgpu::Queue, rgba: &[u8]) {
         let stride = self
             .texture

@@ -68,6 +68,7 @@ private fun openEditor(initialFolder: Path?, layout: WorkspaceLayout, pattern: B
         onClosed = { window.dispose() },
         onCrop = { state.updateCrop(it) },
         onFocusPhoto = { state.focusPhoto() },
+        onSplitChange = { state.moveComparison(it) },
         onViewChange = { state.changeView(it) },
         onWhiteBalance = { u, v, displayed -> state.pickWhiteBalance(u, v, displayed) },
     )
@@ -117,8 +118,12 @@ private fun openEditor(initialFolder: Path?, layout: WorkspaceLayout, pattern: B
     bind("ctrl S", action = state::save)
     bind("ctrl Z", action = state::undo)
     bind("ctrl Y", action = state::redo)
-    bind("ESCAPE", { state.cropping || state.pickingWhiteBalance }) {
-        if (state.cropping) state.cancelCrop() else state.toggleWhiteBalancePicker()
+    bind("ESCAPE", { state.cropping || state.pickingWhiteBalance || state.comparison != Comparison.Off }) {
+        when {
+            state.cropping -> state.cancelCrop()
+            state.pickingWhiteBalance -> state.toggleWhiteBalancePicker()
+            else -> state.selectComparison(Comparison.Off)
+        }
     }
     bind("ENTER", { state.cropping }, state::applyCrop)
     bind("PAGE_UP", { state.canStep(-1) }) { state.step(-1) }
@@ -209,7 +214,7 @@ internal class EditorState(
     var gpuError by mutableStateOf<String?>(null)
     var pixels by mutableStateOf<PreviewImage?>(null)
         private set
-    private var cameraPixels: PreviewPixels? = null
+    private var cameraPixels by mutableStateOf<PreviewPixels?>(null)
     var pattern by mutableStateOf(testPattern)
         private set
     var guides by mutableStateOf(false)
@@ -218,10 +223,11 @@ internal class EditorState(
         private set
     var viewTransform by mutableStateOf(PreviewTransform())
         private set
-    var before by mutableStateOf(false)
+    var comparison by mutableStateOf(Comparison.Off)
         private set
-    var camera by mutableStateOf(false)
-        private set
+    private var splitPosition = 0.5f
+    val camera: Boolean get() = comparison == Comparison.Camera && cameraPixels != null
+    val cameraLoading: Boolean get() = comparison.camera && cameraPixels == null
     var cropDraft by mutableStateOf<CropDraft?>(null)
         private set
     var pickingWhiteBalance by mutableStateOf(false)
@@ -248,6 +254,8 @@ internal class EditorState(
 
     val canAdjust: Boolean get() = gpuError == null && (pixels != null || pattern) && !camera
     val canZoom: Boolean get() = gpuError == null && pixels != null && !cropping
+    val canCompare: Boolean get() = canZoom && session != null
+    val hasCameraComparison: Boolean get() = pixels is DevelopedRaw && selected?.raster != null
     val canPickWhiteBalance: Boolean get() = canAdjust && pixels is DevelopedRaw && !cropping
     val edit: Edit get() = session?.current?.edit ?: Edit(exposure = patternExposure)
     val canSave: Boolean get() = selected != null && session?.let { it.current != it.saved } == true && !saving && !cropping
@@ -282,8 +290,8 @@ internal class EditorState(
         val previous = pixels
         pixels = null
         cameraPixels = null
-        camera = false
-        before = false
+        comparison = Comparison.Off
+        splitPosition = 0.5f
         cropDraft = null
         pickingWhiteBalance = false
         viewTransform = PreviewTransform()
@@ -416,7 +424,7 @@ internal class EditorState(
     }
 
     fun changeEdit(value: Edit) {
-        before = false
+        if (comparison == Comparison.Before) comparison = Comparison.Off
         val active = session
         if (active != null) active.preview(value)
         else if (pattern) patternExposure = value.exposure
@@ -428,6 +436,7 @@ internal class EditorState(
     fun toggleWhiteBalancePicker() {
         if (!canPickWhiteBalance) return
         pickingWhiteBalance = !pickingWhiteBalance
+        if (pickingWhiteBalance) comparison = Comparison.Off
         refreshViewport()
     }
 
@@ -455,14 +464,14 @@ internal class EditorState(
         val active = session ?: return
         if (!canAdjust) return
         val edit = edit.copy(lensCorrections = selected and developed.lens.available)
-        before = false
+        if (comparison == Comparison.Before) comparison = Comparison.Off
         active.replace(active.current.copy(edit = edit))
         refreshViewport()
     }
 
     fun reset() {
         if (cropping) return
-        before = false
+        if (comparison == Comparison.Before) comparison = Comparison.Off
         if (pattern) patternExposure = 0f
         session?.let { it.replace(it.current.copy(edit = Edit(rawProfile = edit.rawProfile))) }
         refreshViewport()
@@ -580,7 +589,7 @@ internal class EditorState(
                         if (photo.path == selected?.path) {
                             session = active
                             if (AdjustmentGroup.Geometry in selection.groups) viewTransform = PreviewTransform()
-                            before = false
+                            if (comparison == Comparison.Before) comparison = Comparison.Off
                         }
                     }
                     if (changed > 0) refreshViewport()
@@ -665,50 +674,40 @@ internal class EditorState(
         refreshViewport()
     }
 
-    fun toggleBefore() {
-        if (cropping) return
-        before = !before
+    fun selectComparison(view: Comparison) {
+        if (!canCompare || (view.camera && !hasCameraComparison) || comparison == view) return
+        comparison = view
+        pickingWhiteBalance = false
         refreshViewport()
-    }
-
-    fun toggleCamera() {
-        if (cropping) return
-        if (camera) {
-            camera = false
-            refreshViewport()
-            return
-        }
-        cameraPixels?.let {
-            showCamera()
-            return
-        }
-        val photo = selected ?: return
-        val jpeg = photo.raster ?: return
-        if (photo.format != PhotoFormat.Raw || cameraJob?.isActive == true) return
+        if (!view.camera || cameraPixels != null || cameraJob?.isActive == true) return
+        val jpeg = selected?.raster ?: return
         val generation = imageGeneration
         cameraJob = io.launch {
-            val result = runCatching { loadPreview(jpeg).copy(mode = 5) }
+            val result = runCatching { loadPreview(jpeg) }
             ensureActive()
             EventQueue.invokeLater {
                 if (closed || generation != imageGeneration) return@invokeLater
                 result.onSuccess {
                     cameraPixels = it
-                    if (!cropping) showCamera()
-                }.onFailure { notice = "Could not open camera JPEG." }
+                }.onFailure {
+                    if (comparison.camera) comparison = Comparison.Off
+                    notice = "Could not open camera JPEG."
+                }
+                refreshViewport()
             }
         }
     }
 
-    private fun showCamera() {
-        camera = true
-        pickingWhiteBalance = false
-        viewTransform = PreviewTransform()
+    fun moveComparison(position: Float) {
+        if (!comparison.split || cameraLoading || position == splitPosition) return
+        splitPosition = position
         refreshViewport()
     }
 
     fun beginCrop() {
         if (!canAdjust || session == null || cropping || applyingEdits) return
         pickingWhiteBalance = false
+        comparison = Comparison.Off
         val edit = edit
         cropDraft = CropDraft(edit.crop, edit.angle, edit.quarterTurns)
         refreshViewport()
@@ -745,7 +744,6 @@ internal class EditorState(
         val updated = draft.applyTo(edit)
         if (updated != edit) {
             active.replace(active.current.copy(edit = updated))
-            before = false
             viewTransform = PreviewTransform()
         }
         cropDraft = null
@@ -755,14 +753,10 @@ internal class EditorState(
     fun refreshViewport() {
         val recipe = edit
         val draft = cropDraft
-        val active = when {
-            draft != null -> draft.applyTo(recipe)
-            camera -> Edit(quarterTurns = recipe.quarterTurns)
-            before -> Edit(crop = recipe.crop, angle = recipe.angle, rawProfile = recipe.rawProfile, quarterTurns = recipe.quarterTurns)
-            else -> recipe
-        }
+        val active = if (draft == null) recipe else draft.applyTo(recipe)
+        val shownComparison = comparison.takeUnless { cameraLoading || draft != null } ?: Comparison.Off
         viewport.update(ViewportState(
-            image = if (camera) cameraPixels else pixels,
+            image = pixels,
             pattern = pattern,
             edit = active,
             guides = guides,
@@ -770,6 +764,9 @@ internal class EditorState(
             transform = if (draft == null) viewTransform else PreviewTransform(),
             cropping = draft != null,
             pickingWhiteBalance = pickingWhiteBalance,
+            comparison = shownComparison,
+            camera = cameraPixels,
+            splitPosition = splitPosition,
         ))
     }
 

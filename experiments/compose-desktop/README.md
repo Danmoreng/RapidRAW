@@ -10,7 +10,7 @@ Use Linux x86-64 with an X11 session, a Vulkan-capable driver, the X11 client de
 gradle run
 ```
 
-Gradle builds the Rust library and opens the editor. Use **Open folder…** or **Ctrl+O** to browse CR3, JPEG and PNG files. Full-resolution CR3 development uses RapidRAW and Rawler. When a matching JPEG is present, **Camera JPEG** switches to the camera reference. If RAW development fails, the matching JPEG appears with a fallback label.
+Gradle builds the Rust library and opens the editor. Use **Open folder…** or **Ctrl+O** to browse CR3, JPEG and PNG files. Full-resolution CR3 development uses RapidRAW and Rawler. If RAW development fails, the matching JPEG appears with a fallback label.
 
 Drag either divider beside the preview to resize the library or the adjustment panel. A focused divider also responds to the left and right arrow keys. Closing the editor remembers the panel widths, open tool panels, window size and maximized state, and the last folder and selected photo. On the next launch, a folder passed on the command line takes precedence.
 
@@ -21,6 +21,8 @@ The RGB histogram samples the current edit in sRGB and stays visible above the s
 Use **White balance picker** on a developed RAW and click an area that should look neutral. This updates Temperature and Tint together. In **Curves**, RGB adjusts all three channels, and R, G and B adjust individual channels. Click the graph to add a point, drag to move it, or select an interior point and use **Remove point**. The **Color mixer** adjusts hue, saturation and luminance for each of eight overlapping color ranges. These adjustments are shared by the preview, histogram and export.
 
 Scroll over the photo to zoom at the pointer. Drag a zoomed photo to pan. The zoom control beside **Show grid** offers **Fit**, **25%**, **50%** and **100%**.
+
+Open **Compare** above the photo to switch between the edited image and **Before** or the matching **Camera JPEG**. **Before** keeps the RAW profile and the crop geometry. The split modes put the chosen reference to the left and the edited image to the right. Drag the vertical divider to change how much each side occupies. Zoom and pan stay in place across modes. Press Escape or choose **After** to return to the edited view.
 
 Open **Crop** to see the full photo with a thirds grid over the crop frame. Drag a corner or edge to resize it, or drag inside the frame to move it. Reopen **Crop** to extend an existing crop. Both **90°** buttons and **Straighten** edit the same draft. **Apply** or **Enter** adds the geometry to the edit history. **Cancel** or **Esc** discards the draft.
 
@@ -34,8 +36,8 @@ For diagnostics, `gradle run --args=--test-pattern` opens the synthetic GPU targ
 
 ## Surface and lifecycle
 
-The JVM owns the top-level window and places the native AWT viewport above a continuously painted Compose matte. A native panel clips a screen-sized Canvas to the current viewport rectangle, keeping the Vulkan surface stable as the panel or window changes size. JNA supplies the X11 window IDs to Rust. A dedicated render thread owns the wgpu surface, device, queue and presentation. Closing the editor drops the Rust surface before AWT disposes of the canvas.
+The JVM owns the top-level window and places the native AWT viewport above a continuously painted Compose matte. A native panel clips a screen-sized Canvas to the current viewport rectangle, keeping the Vulkan surface stable as the panel or window changes size. JNA supplies the X11 window IDs to Rust. A dedicated render thread owns the wgpu surface, device, queue and presentation. Normal window close drops the Rust surface before AWT disposes of the canvas. A stalled driver call triggers a viewport message. Closing after such a stall uses a bounded wait before exiting the application.
 
-The JVM scans folders and decodes bounded JPEG/PNG previews and thumbnails off the event thread. Rust develops RAW sensor data on a background CPU worker and uploads a half-float Rec.2020 texture when the image is selected. While that texture is active, slider and view changes send parameters to Vulkan. Exports render in float32 before encoding tagged sRGB JPEG or 16-bit TIFF.
+The JVM scans folders and decodes bounded JPEG/PNG previews and thumbnails off the event thread. Rust develops RAW sensor data on a background CPU worker and uploads a half-float Rec.2020 texture when the image is selected. A requested camera reference stays resident alongside the current RAW texture. The split view draws both sources on the same Vulkan surface. Slider and view changes send parameters to Vulkan. Exports render in float32 before encoding tagged sRGB JPEG or 16-bit TIFF.
 
 The viewport applies a monitor transform from the X11 root `_ICC_PROFILE` or from an ICC file selected through `RAPIDRAW_MONITOR_PROFILE`. Without one, the display path uses sRGB. The export path always uses the embedded sRGB profile. The initial display configuration supports SDR on X11.

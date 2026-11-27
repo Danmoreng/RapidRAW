@@ -18,12 +18,15 @@ import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
 import java.awt.event.MouseWheelEvent
 import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.atomic.AtomicLong
+import javax.swing.Timer
 import kotlin.concurrent.thread
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.system.exitProcess
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -32,6 +35,12 @@ import kotlinx.coroutines.runBlocking
 
 // Zoom is physical display pixels per source pixel. Zero means fit to the viewport.
 internal data class PreviewTransform(val zoom: Float = 0f, val panX: Float = 0f, val panY: Float = 0f)
+
+internal enum class Comparison(val code: Int, val label: String, val camera: Boolean = false, val split: Boolean = false) {
+    Off(0, "After"), Before(1, "Before"), Camera(2, "Camera JPEG", camera = true),
+    BeforeSplit(3, "Before | After", split = true),
+    CameraSplit(4, "Camera JPEG | RAW", camera = true, split = true),
+}
 
 internal data class ViewportState(
     val image: PreviewImage? = null,
@@ -42,6 +51,9 @@ internal data class ViewportState(
     val transform: PreviewTransform = PreviewTransform(),
     val cropping: Boolean = false,
     val pickingWhiteBalance: Boolean = false,
+    val comparison: Comparison = Comparison.Off,
+    val camera: PreviewPixels? = null,
+    val splitPosition: Float = 0.5f,
 ) {
     val displayedEdit: Edit get() = if (cropping) edit.copy(crop = Crop()) else edit
 }
@@ -52,6 +64,7 @@ internal class NativeViewport(
     private val onViewChange: (PreviewTransform) -> Unit,
     private val onCrop: (Crop) -> Unit,
     private val onFocusPhoto: () -> Unit,
+    private val onSplitChange: (Float) -> Unit,
     private val onWhiteBalance: (Float, Float, Edit) -> Unit,
 ) {
     private data class Frame(
@@ -77,13 +90,21 @@ internal class NativeViewport(
             }
     }
     private data class CropDrag(val start: Point, val crop: Crop, val handle: CropHandle)
-    private data class HistogramRequest(val image: PreviewImage, val edit: Edit)
+    private data class HistogramRequest(val image: PreviewImage, val edit: Edit, val comparison: Comparison)
 
     private val pending = AtomicReference<Frame?>(null)
     private val wake = Channel<Unit>(Channel.CONFLATED)
+    private val nativeSince = AtomicLong()
+    private val watchdog = Timer(500) {
+        val since = nativeSince.get()
+        if (since != 0L && System.nanoTime() - since > 5_000_000_000L) {
+            onFailure("Vulkan is not responding. Close RapidRAW and reopen once the GPU is available.")
+        }
+    }
     private var state = ViewportState()
     private var cropDrag: CropDrag? = null
     private var lastPan: Point? = null
+    private var draggingSplit = false
     private var started = false
     private var workerActive = false
     private var closing = false
@@ -120,10 +141,21 @@ internal class NativeViewport(
                     val handle = cropHandle(event, point, crop) ?: return
                     cropDrag = CropDrag(point, crop, handle)
                     syncCursor(handle)
+                } else if (state.comparison.split && overSplit(event)) {
+                    draggingSplit = true
+                    syncCursor()
                 } else if (state.transform.zoom > 0f) lastPan = physicalPoint(event)
             }
 
             override fun mouseDragged(event: MouseEvent) {
+                if (draggingSplit) {
+                    val viewport = viewportSize()
+                    val frame = placement(state, viewport) ?: return
+                    val bounds = splitBounds(state, frame, viewport) ?: return
+                    onSplitChange(((physicalPoint(event).x - bounds.start) / (bounds.endInclusive - bounds.start))
+                        .coerceIn(0.02f, 0.98f))
+                    return
+                }
                 cropDrag?.let { drag ->
                     val point = imagePoint(event) ?: return
                     val crop = drag.crop
@@ -164,11 +196,15 @@ internal class NativeViewport(
             override fun mouseReleased(event: MouseEvent) {
                 cropDrag = null
                 lastPan = null
+                draggingSplit = false
                 mouseMoved(event)
             }
 
             override fun mouseMoved(event: MouseEvent) {
-                if (!state.cropping) return
+                if (!state.cropping) {
+                    syncCursor(nearSplit = overSplit(event))
+                    return
+                }
                 val point = imagePoint(event) ?: return
                 syncCursor(cropHandle(event, point, state.edit.crop.oriented(state.edit.quarterTurns)))
             }
@@ -287,6 +323,27 @@ internal class NativeViewport(
         )
     }
 
+    private fun splitBounds(view: ViewportState, geometry: ImagePlacement, available: Point): ClosedFloatingPointRange<Float>? {
+        val pan = geometry.bounded(view.transform, available)
+        val width = geometry.extent.x
+        val start = (available.x - width) / 2f + pan.panX * width
+        val left = start.coerceAtLeast(0f)
+        val right = (start + width).coerceAtMost(available.x)
+        return (left..right).takeIf { right - left >= 2f }
+    }
+
+    private fun overSplit(event: MouseEvent): Boolean {
+        if (!state.comparison.split) return false
+        val point = displayedPoint(event) ?: return false
+        if (point.y !in 0f..1f) return false
+        val available = viewportSize()
+        val geometry = placement(state, available) ?: return false
+        val bounds = splitBounds(state, geometry, available) ?: return false
+        val x = bounds.start + state.splitPosition * (bounds.endInclusive - bounds.start)
+        val scale = event.component.graphicsConfiguration.defaultTransform.scaleX.toFloat()
+        return abs(physicalPoint(event).x - x) <= 12f * scale
+    }
+
     private fun cropHandle(event: MouseEvent, point: Point, crop: Crop): CropHandle? {
         val (width, height) = cropFit(event) ?: return null
         val toleranceX = min(10f / width, crop.width / 3f)
@@ -301,19 +358,21 @@ internal class NativeViewport(
         return CropHandle(side(point.x, crop.left, crop.right, toleranceX), side(point.y, crop.top, crop.bottom, toleranceY))
     }
 
-    private fun syncCursor(handle: CropHandle? = cropDrag?.handle) {
+    private fun syncCursor(handle: CropHandle? = cropDrag?.handle, nearSplit: Boolean = false) {
         canvas.cursor = Cursor.getPredefinedCursor(when {
             state.cropping -> handle?.cursor ?: Cursor.DEFAULT_CURSOR
             state.pickingWhiteBalance -> Cursor.CROSSHAIR_CURSOR
+            draggingSplit || nearSplit -> Cursor.E_RESIZE_CURSOR
             state.transform.zoom > 0f -> Cursor.MOVE_CURSOR
             else -> Cursor.DEFAULT_CURSOR
         })
     }
 
     fun update(viewport: ViewportState) {
-        if (viewport.image !== state.image) histogram = null
+        if (viewport.image !== state.image || viewport.comparison != state.comparison) histogram = null
         if (viewport.image !== state.image || !viewport.cropping || viewport.edit.quarterTurns != state.edit.quarterTurns) cropDrag = null
         if (viewport.transform.zoom == 0f || viewport.image !== state.image) lastPan = null
+        if (!viewport.comparison.split || viewport.image !== state.image) draggingSplit = false
         state = viewport
         syncCursor()
         publish()
@@ -322,9 +381,21 @@ internal class NativeViewport(
     fun close() {
         if (closing) return
         closing = true
+        watchdog.stop()
         pending.set(null)
         wake.cancel()
-        if (!workerActive) onClosed()
+        if (!workerActive) {
+            onClosed()
+        } else {
+            // A driver call that never returns cannot be interrupted safely.
+            // Process exit lets X11 release the peer without racing preview_destroy.
+            Timer(2000) {
+                if (workerActive) {
+                    System.err.println("Vulkan preview did not stop. Exiting RapidRAW.")
+                    exitProcess(0)
+                }
+            }.apply { isRepeats = false; start() }
+        }
     }
 
     private fun start() {
@@ -338,7 +409,8 @@ internal class NativeViewport(
             return
         }
         workerActive = true
-        thread(name = "RapidRAW viewport") {
+        watchdog.start()
+        thread(name = "RapidRAW viewport", isDaemon = true) {
             try {
                 runViewport(window, clipWindow)
             } catch (_: CancellationException) {
@@ -350,10 +422,16 @@ internal class NativeViewport(
             } finally {
                 EventQueue.invokeLater {
                     workerActive = false
+                    watchdog.stop()
                     if (closing) onClosed()
                 }
             }
         }
+    }
+
+    private inline fun <T> nativeCall(action: () -> T): T {
+        nativeSince.set(System.nanoTime())
+        return try { action() } finally { nativeSince.set(0L) }
     }
 
     private fun publish() {
@@ -375,11 +453,12 @@ internal class NativeViewport(
     }
 
     private fun runViewport(window: NativeLong, clipWindow: NativeLong) {
-        val preview = nativeImages.preview_create(window, clipWindow)
+        val preview = nativeCall { nativeImages.preview_create(window, clipWindow) }
             ?: error(nativeImages.image_error()?.takeIf { it.isNotBlank() } ?: "Could not initialize the Vulkan viewport.")
         val trace = System.getenv("RAPIDRAW_COMPOSE_TRACE") != null
         try {
             var uploaded: PreviewImage? = null
+            var cameraUploaded: PreviewPixels? = null
             var lastHistogram: HistogramRequest? = null
             var drawn: Frame? = null
             runBlocking {
@@ -387,18 +466,19 @@ internal class NativeViewport(
                 val analytics = launch {
                     try {
                         for (sample in histogramRequests) {
-                            if (sample.image !== uploaded) continue
+                            if (sample.image !== uploaded || (sample.comparison.camera && cameraUploaded == null)) continue
                             val counts = IntArray(PhotoHistogram.WORDS)
-                            checkNative(nativeImages.preview_start_histogram_v2(preview, sample.edit.native(), Edit.NATIVE_LENGTH.toLong(), sample.image.mode),
+                            checkNative(nativeCall { nativeImages.preview_start_histogram_v3(preview, sample.edit.native(), Edit.NATIVE_LENGTH.toLong(),
+                                sample.image.mode, sample.comparison.code) },
                                 "Could not start the histogram.")
-                            var status = nativeImages.preview_poll_histogram(preview, counts)
+                            var status = nativeCall { nativeImages.preview_poll_histogram(preview, counts) }
                             while (status == 0) {
                                 delay(8)
-                                status = nativeImages.preview_poll_histogram(preview, counts)
+                                status = nativeCall { nativeImages.preview_poll_histogram(preview, counts) }
                             }
                             checkNative(status - 1, "Could not read the histogram.")
                             EventQueue.invokeLater {
-                                if (!closing && state.image === sample.image && state.edit == sample.edit) {
+                                if (!closing && state.image === sample.image && state.edit == sample.edit && state.comparison == sample.comparison) {
                                     histogram = PhotoHistogram(counts)
                                 }
                             }
@@ -416,15 +496,25 @@ internal class NativeViewport(
                     val image = request.state.image
                     if (image != null && image !== uploaded) {
                         when (image) {
-                            is DevelopedRaw -> if (!image.upload(preview)) continue
-                            is PreviewPixels -> checkNative(
-                                nativeImages.preview_upload(preview, image.width, image.height, image.rgba, image.rgba.size),
+                            is DevelopedRaw -> if (!nativeCall { image.upload(preview) }) continue
+                            is PreviewPixels -> checkNative(nativeCall {
+                                nativeImages.preview_upload(preview, image.width, image.height, image.rgba, image.rgba.size)
+                            },
                                 "Could not upload the preview image.",
                             )
                         }
                         uploaded = image
+                        cameraUploaded = null
+                    }
+                    val camera = request.state.camera
+                    if (camera != null && camera !== cameraUploaded) {
+                        checkNative(nativeCall {
+                            nativeImages.preview_upload_camera(preview, camera.width, camera.height, camera.rgba, camera.rgba.size)
+                        }, "Could not upload the camera JPEG.")
+                        cameraUploaded = camera
                     }
                     val frame = pending.get()?.takeIf { it.state.image === image } ?: continue
+                    if (frame.state.comparison.camera && frame.state.camera !== cameraUploaded) continue
                     if (frame === drawn) continue
                     drawn = frame
                     val view = frame.state
@@ -432,16 +522,20 @@ internal class NativeViewport(
                     val available = Point(frame.width.toFloat(), frame.height.toFloat())
                     val geometry = placement(view, available)
                     val transform = geometry?.bounded(view.transform, available) ?: view.transform
+                    val bounds = if (view.comparison.split && geometry != null) splitBounds(view, geometry, available) else null
+                    val split = bounds?.let { it.start + view.splitPosition * (it.endInclusive - it.start) } ?: -1f
                     val position = floatArrayOf(
                         geometry?.textureScale ?: 0f, transform.panX, transform.panY,
                         area?.left ?: 0f, area?.top ?: 0f, area?.right ?: 0f, area?.bottom ?: 0f,
+                        split.roundToInt().toFloat(),
                     )
-                    checkNative(nativeImages.preview_draw_v2(
+                    checkNative(nativeCall { nativeImages.preview_draw_v3(
                         preview, frame.width, frame.height, frame.surfaceWidth, frame.surfaceHeight, view.displayedEdit.native(), Edit.NATIVE_LENGTH.toLong(), position,
                         image?.mode ?: if (view.pattern) 1 else 0,
                         (if (view.guides) 1 else 0) + (if (view.clipping) 2 else 0),
-                    ), "Could not draw the Vulkan viewport.")
-                    val sample = image?.let { HistogramRequest(it, view.edit) }
+                        view.comparison.code,
+                    ) }, "Could not draw the Vulkan viewport.")
+                    val sample = image?.let { HistogramRequest(it, view.edit, view.comparison) }
                     if (sample != null && sample != lastHistogram) histogramRequests.trySend(sample)
                     lastHistogram = sample
                     if (trace && view.edit.exposure != 0f && image is DevelopedRaw) {
@@ -451,7 +545,7 @@ internal class NativeViewport(
                 analytics.cancel()
             }
         } finally {
-            nativeImages.preview_destroy(preview)
+            nativeCall { nativeImages.preview_destroy(preview) }
         }
     }
 }

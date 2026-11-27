@@ -269,7 +269,9 @@ internal class NativeViewport(
         val sourceToTexture = if (edit.turnsSideways) image.sourceHeight.toFloat() / image.height
             else image.sourceWidth.toFloat() / image.width
         val zoom = view.transform.zoom
-        val scale = if (zoom > 0f) zoom * sourceToTexture else 0.95f * min(available.x / size.x, available.y / size.y)
+        val fit = min(available.x / size.x, available.y / size.y)
+        // The crop handles extend past the edge of the full image.
+        val scale = if (zoom > 0f) zoom * sourceToTexture else fit * if (view.cropping) 0.95f else 1f
         return ImagePlacement(Point(size.x * scale, size.y * scale), scale, scale / sourceToTexture)
     }
 

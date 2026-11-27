@@ -284,7 +284,7 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4f {
 
     var extent = settings.viewport;
     if settings.flags.x >= 2.0 {
-        let available = settings.viewport * 0.95;
+        let available = settings.viewport;
         let cropped = settings.image * (settings.crop.zw - settings.crop.xy);
         let size = select(cropped, cropped.yx, u32(settings.detail.z) % 2u == 1u);
         let fit = min(available.x / size.x, available.y / size.y);

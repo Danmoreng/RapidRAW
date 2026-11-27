@@ -21,9 +21,17 @@ internal enum class ToolSection(val label: String) {
     }
 }
 
+internal enum class DockPanel(val label: String) {
+    Library("library"), Adjustments("adjustments"), Filmstrip("filmstrip"),
+}
+
+internal val filmstripHeightRange = 64f..240f
+
 internal data class WorkspaceLayout(
     val libraryWidth: Float? = null,
     val adjustmentWidth: Float? = null,
+    val filmstripHeight: Float = 87f,
+    val hiddenDocks: Set<DockPanel> = emptySet(),
     val expanded: Set<ToolSection> = ToolSection.defaults,
     val curveChannel: CurveChannel = CurveChannel.Master,
     val mixerColor: MixerColor = MixerColor.Red,
@@ -44,6 +52,11 @@ internal data class WorkspaceLayout(
             WorkspaceLayout(
                 libraryWidth = width("libraryWidthDp"),
                 adjustmentWidth = width("adjustmentWidthDp"),
+                filmstripHeight = values.getProperty("filmstripHeightDp")?.toFloatOrNull()
+                    ?.takeIf { it in filmstripHeightRange } ?: defaults.filmstripHeight,
+                hiddenDocks = values.getProperty("hiddenDocks")?.split(',')?.let { names ->
+                    DockPanel.entries.filter { it.name in names }.toSet()
+                }.orEmpty(),
                 expanded = values.getProperty("tools")?.split(',')?.let { names ->
                     ToolSection.entries.filter { it.name in names }.toSet()
                 } ?: defaults.expanded,
@@ -63,6 +76,8 @@ internal data class WorkspaceLayout(
         val values = Properties().apply {
             libraryWidth?.let { setProperty("libraryWidthDp", it.toString()) }
             adjustmentWidth?.let { setProperty("adjustmentWidthDp", it.toString()) }
+            setProperty("filmstripHeightDp", filmstripHeight.toString())
+            setProperty("hiddenDocks", hiddenDocks.joinToString(",") { it.name })
             setProperty("tools", expanded.joinToString(",") { it.name })
             setProperty("curveChannel", curveChannel.name)
             setProperty("mixerColor", mixerColor.name)
@@ -97,5 +112,9 @@ internal class WorkspaceUi(initial: WorkspaceLayout) {
 
     fun toggle(section: ToolSection) {
         update { copy(expanded = if (section in expanded) expanded - section else expanded + section) }
+    }
+
+    fun toggleDock(panel: DockPanel) {
+        update { copy(hiddenDocks = if (panel in hiddenDocks) hiddenDocks - panel else hiddenDocks + panel) }
     }
 }

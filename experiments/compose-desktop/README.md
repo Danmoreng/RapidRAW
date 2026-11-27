@@ -12,7 +12,7 @@ gradle run
 
 Gradle builds the Rust library and opens the editor. Use **Open folder…** or **Ctrl+O** to browse CR3, JPEG and PNG files. Full-resolution CR3 development uses RapidRAW and Rawler. If RAW development fails, the matching JPEG appears with a fallback label.
 
-Drag either divider beside the preview to resize the library or the adjustment panel. A focused divider also responds to the left and right arrow keys. Closing the editor remembers the panel widths, open tool panels, window size and maximized state, and the last folder and selected photo. On the next launch, a folder passed on the command line takes precedence.
+Drag either divider beside the preview to resize the library or the adjustment panel. Drag the divider above the filmstrip to resize its thumbnails. Click a chevron to collapse or restore a panel at its previous size. A focused divider also responds to the arrow keys along its resize axis. Closing the editor remembers the panel sizes and visibility, open tools, window size and maximized state, and the last folder and selected photo. On the next launch, a folder passed on the command line takes precedence.
 
 Use **RAW profile** above the adjustment sliders to select the RAW rendering. EOS R6 Mark III files offer experimental **Canon Standard** and **Canon Neutral** matches alongside **RapidRAW Basic** and **RapidRAW AgX**. The profile is saved per photo and used for the preview, histogram and export. **Reset edits** resets the adjustments for that profile.
 

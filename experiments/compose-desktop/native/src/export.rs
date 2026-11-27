@@ -23,10 +23,10 @@ use crate::recipe::Edit;
 use crate::render::color_space::{OutputColorSpace, srgb_decode, srgb_encode};
 use crate::renderer::{Renderer, SourceColor, Viewing, vulkan_instance};
 
-struct ExportSource {
-    width: u32,
-    height: u32,
-    rgba: Vec<[f32; 4]>,
+pub(crate) struct ExportSource {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<[f32; 4]>,
     raw: Option<SourceColor>,
 }
 
@@ -47,6 +47,10 @@ fn load_source(path: &Path, cancel: Option<(DecodeRequest, usize)>) -> Result<Ex
         });
     }
 
+    load_raster_source(path)
+}
+
+pub(crate) fn load_raster_source(path: &Path) -> Result<ExportSource> {
     let mut decoder = ImageReader::open(path)?
         .with_guessed_format()?
         .into_decoder()?;
@@ -101,18 +105,16 @@ struct Options {
     metadata: ExportMetadata,
 }
 
-impl Options {
-    fn output_size(&self, width: u32, height: u32) -> (u32, u32) {
-        let max = width.max(height);
-        if self.longest_edge == 0 || self.longest_edge >= max {
-            return (width, height);
-        }
-        let scale = |value: u32| {
-            let numerator = u64::from(value) * u64::from(self.longest_edge);
-            ((numerator + u64::from(max / 2)) / u64::from(max)).max(1) as u32
-        };
-        (scale(width), scale(height))
+pub(crate) fn fit_longest_edge(width: u32, height: u32, edge: u32) -> (u32, u32) {
+    let max = width.max(height);
+    if edge == 0 || edge >= max {
+        return (width, height);
     }
+    let scale = |value: u32| {
+        let numerator = u64::from(value) * u64::from(edge);
+        ((numerator + u64::from(max / 2)) / u64::from(max)).max(1) as u32
+    };
+    (scale(width), scale(height))
 }
 
 fn export(
@@ -137,14 +139,7 @@ fn export(
     let source =
         load_source(source_path, cancel.clone()).context("Could not load the export source.")?;
     check_cancel()?;
-    let [left, top, right, bottom] = edit.crop;
-    let cropped_width = (source.width as f32 * (right - left)).round().max(1.0) as u32;
-    let cropped_height = (source.height as f32 * (bottom - top)).round().max(1.0) as u32;
-    let (width, height) = if edit.quarter_turns % 2 == 1 {
-        (cropped_height, cropped_width)
-    } else {
-        (cropped_width, cropped_height)
-    };
+    let (width, height) = edit.output_size(source.width, source.height);
     let instance = vulkan_instance();
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::HighPerformance,
@@ -249,7 +244,7 @@ fn export(
         .context("The export buffer did not become readable.")??;
     check_cancel()?;
     let mapped = readback.slice(..).get_mapped_range();
-    let (output_width, output_height) = options.output_size(width, height);
+    let (output_width, output_height) = fit_longest_edge(width, height, options.longest_edge);
     let resized = if (output_width, output_height) != (width, height) {
         let linear = encode_pixels(&mapped, padded, width, |v| v);
         let full = Rgb32FImage::from_raw(width, height, linear).context("Invalid export image.")?;

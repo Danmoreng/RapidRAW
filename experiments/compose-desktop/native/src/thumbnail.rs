@@ -1,0 +1,287 @@
+use std::ffi::{c_char, c_int};
+use std::path::Path;
+use std::sync::mpsc;
+use std::time::Duration;
+
+use anyhow::{Context, Result, ensure};
+use half::f16;
+use rayon::prelude::*;
+
+use crate::export::{fit_longest_edge, load_raster_source};
+use crate::export_metadata::is_cr3;
+use crate::raw::{RawFrame, develop_file, ffi_result, ffi_string};
+use crate::recipe::Edit;
+use crate::renderer::{Picture, Renderer, SourceColor, Viewing, vulkan_instance};
+
+const THUMBNAIL_EDGE: u32 = 320;
+const SOURCE_EDGE: u32 = 1280;
+const TARGET_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+
+struct ThumbnailSource {
+    key: String,
+    original_size: [u32; 2],
+    picture: Picture,
+}
+
+struct ThumbnailRenderer {
+    decoding: rayon::ThreadPool,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    renderer: Renderer,
+    source: Option<ThumbnailSource>,
+}
+
+impl ThumbnailRenderer {
+    fn new() -> Result<Self> {
+        let adapter = pollster::block_on(vulkan_instance().request_adapter(
+            &wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                ..Default::default()
+            },
+        ))?;
+        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
+        let renderer = Renderer::new(&device, TARGET_FORMAT, "export_main");
+        let decoding = rayon::ThreadPoolBuilder::new().num_threads(2).build()?;
+        Ok(Self {
+            decoding,
+            device,
+            queue,
+            renderer,
+            source: None,
+        })
+    }
+
+    fn load(&mut self, path: &Path, key: &str, frame: Option<&RawFrame>) -> Result<()> {
+        if self.source.as_ref().is_some_and(|source| source.key == key) {
+            return Ok(());
+        }
+        if let Some(raw) = frame {
+            return self.prepare_source(key, raw.width, raw.height, Some(raw.color), |index| {
+                raw.rgba[index].map(f16::to_f32)
+            });
+        }
+        if is_cr3(path) {
+            let (decoded, color, _) = self.decoding.install(|| develop_file(path, None))?;
+            return self.prepare_source(
+                key,
+                decoded.width(),
+                decoded.height(),
+                Some(color),
+                |index| {
+                    let index = index * 3;
+                    let data = decoded.as_raw();
+                    [data[index], data[index + 1], data[index + 2], 1.0]
+                },
+            );
+        }
+        let raster = self.decoding.install(|| load_raster_source(path))?;
+        self.prepare_source(key, raster.width, raster.height, None, |index| {
+            raster.rgba[index]
+        })
+    }
+
+    fn prepare_source(
+        &mut self,
+        key: &str,
+        width: u32,
+        height: u32,
+        color: Option<SourceColor>,
+        pixel: impl Fn(usize) -> [f32; 4] + Sync,
+    ) -> Result<()> {
+        ensure!(width > 0 && height > 0, "The thumbnail source is empty.");
+        let (w, h) = fit_longest_edge(width, height, SOURCE_EDGE);
+        let coordinate = |value: u32, original: u32, reduced: u32| {
+            (u64::from(value) * u64::from(original) / u64::from(reduced)) as u32
+        };
+        let rgba: Vec<[f16; 4]> = self.decoding.install(|| {
+            (0..w * h)
+                .into_par_iter()
+                .map(|index| {
+                    let (x, y) = (index % w, index / w);
+                    let left = coordinate(x, width, w);
+                    let right = coordinate(x + 1, width, w);
+                    let top = coordinate(y, height, h);
+                    let bottom = coordinate(y + 1, height, h);
+                    let mut sum = [0.0; 4];
+                    for y in top..bottom {
+                        for x in left..right {
+                            let [r, g, b, a] = pixel(y as usize * width as usize + x as usize);
+                            sum[0] += r * a;
+                            sum[1] += g * a;
+                            sum[2] += b * a;
+                            sum[3] += a;
+                        }
+                    }
+                    let opacity = sum[3];
+                    if opacity == 0.0 {
+                        return [f16::ZERO; 4];
+                    }
+                    [
+                        f16::from_f32(sum[0] / opacity),
+                        f16::from_f32(sum[1] / opacity),
+                        f16::from_f32(sum[2] / opacity),
+                        f16::from_f32(opacity / ((right - left) as f32 * (bottom - top) as f32)),
+                    ]
+                })
+                .collect()
+        });
+        let mut picture = self.renderer.picture(
+            &self.device,
+            w,
+            h,
+            wgpu::TextureFormat::Rgba16Float,
+            color,
+            None,
+        )?;
+        picture.upload(&self.queue, bytemuck::cast_slice(&rgba));
+        self.source = Some(ThumbnailSource {
+            key: key.to_owned(),
+            original_size: [width, height],
+            picture,
+        });
+        Ok(())
+    }
+
+    fn render(&self, edit: Edit, pixels: &mut [u8]) -> Result<[u32; 2]> {
+        let source = self
+            .source
+            .as_ref()
+            .context("The thumbnail source is missing.")?;
+        let [source_width, source_height] = source.original_size;
+        let (width, height) = edit.output_size(source_width, source_height);
+        let (width, height) = fit_longest_edge(width, height, THUMBNAIL_EDGE);
+        let row = width * 4;
+        let padded = row.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        ensure!(
+            pixels.len() >= row as usize * height as usize,
+            "The thumbnail buffer is too small."
+        );
+        self.renderer.update(
+            &self.queue,
+            [width, height],
+            &source.picture,
+            edit,
+            Viewing::default(),
+            if source.picture.color.is_some() { 3 } else { 2 },
+        );
+        let extent = wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        };
+        let target = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Edited thumbnail"),
+            size: extent,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: TARGET_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Edited thumbnail readback"),
+            size: u64::from(padded) * u64::from(height),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut commands = self.device.create_command_encoder(&Default::default());
+        self.renderer.render(
+            &mut commands,
+            &target.create_view(&Default::default()),
+            &source.picture,
+            None,
+        );
+        commands.copy_texture_to_buffer(
+            target.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded),
+                    rows_per_image: Some(height),
+                },
+            },
+            extent,
+        );
+        let submission = self.queue.submit([commands.finish()]);
+        let (send, receive) = mpsc::channel();
+        readback
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |result| {
+                let _ = send.send(result);
+            });
+        self.device.poll(wgpu::PollType::Wait {
+            submission_index: Some(submission),
+            timeout: Some(Duration::from_secs(4)),
+        })?;
+        receive
+            .recv_timeout(Duration::from_secs(1))
+            .context("Could not read the edited thumbnail.")??;
+        {
+            let mapped = readback.slice(..).get_mapped_range();
+            for (out, input) in pixels
+                .chunks_exact_mut(row as usize)
+                .zip(mapped.chunks_exact(padded as usize))
+            {
+                out.copy_from_slice(&input[..row as usize]);
+            }
+        }
+        readback.unmap();
+        Ok([width, height])
+    }
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn thumbnail_renderer_create() -> *mut ThumbnailRenderer {
+    ffi_result(std::ptr::null_mut(), || {
+        Ok(Box::into_raw(Box::new(ThumbnailRenderer::new()?)))
+    })
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn thumbnail_renderer_destroy(renderer: *mut ThumbnailRenderer) {
+    if !renderer.is_null() {
+        drop(unsafe { Box::from_raw(renderer) });
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn thumbnail_renderer_render(
+    renderer: *mut ThumbnailRenderer,
+    path: *const c_char,
+    source_key: *const c_char,
+    frame: *const RawFrame,
+    edit: *const f32,
+    edit_len: usize,
+    pixels: *mut u8,
+    pixel_len: usize,
+    dimensions: *mut [u32; 2],
+) -> c_int {
+    ffi_result(1, || {
+        ensure!(
+            !renderer.is_null()
+                && !edit.is_null()
+                && Edit::accepts_length(edit_len)
+                && !pixels.is_null()
+                && !dimensions.is_null()
+                && pixel_len == (THUMBNAIL_EDGE * THUMBNAIL_EDGE * 4) as usize,
+            "Invalid thumbnail buffers."
+        );
+        let renderer = unsafe { &mut *renderer };
+        let path = Path::new(unsafe { ffi_string(path)? });
+        let key = unsafe { ffi_string(source_key)? };
+        let edit = unsafe { Edit::read_wire(edit, edit_len)? };
+        renderer.load(path, key, unsafe { frame.as_ref() })?;
+        let size = renderer.render(edit, unsafe {
+            std::slice::from_raw_parts_mut(pixels, pixel_len)
+        })?;
+        unsafe {
+            *dimensions = size;
+        }
+        if std::env::var_os("RAPIDRAW_COMPOSE_TRACE").is_some() {
+            eprintln!("edited_thumbnail: {}x{}", size[0], size[1]);
+        }
+        Ok(0)
+    })
+}

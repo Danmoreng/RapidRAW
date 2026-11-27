@@ -141,7 +141,7 @@ internal fun PhotoGrid(
                         itemsIndexed(state.photos, key = { _, photo -> photo.id }) { index, photo ->
                             var modifiers by remember { mutableStateOf(false to false) }
                             Thumbnail(
-                                photo, state.ratingOf(photo), state.flagOf(photo),
+                                state, photo,
                                 photo.id in state.marked || (state.marked.isEmpty() && index == state.selectedIndex),
                                 Modifier.height(cellHeight).pointerInput(photo.id) {
                                     awaitEachGesture {

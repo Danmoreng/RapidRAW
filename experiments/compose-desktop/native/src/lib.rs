@@ -32,6 +32,7 @@ mod recipe;
 mod render;
 mod renderer;
 mod sidecar;
+mod thumbnail;
 #[path = "../../../../src-tauri/src/metadata/photo_exif.rs"]
 mod photo_exif;
 #[allow(dead_code)]

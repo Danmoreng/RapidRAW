@@ -36,6 +36,12 @@ interface PreviewLibrary : Library {
     fun sidecar_load_for_photo(path: String, copy: Int, edit: FloatArray, editLength: Long, metadata: IntArray): Int
     fun sidecar_save_for_photo(path: String, copy: Int, create: Int, edit: FloatArray, editLength: Long, rating: Int, flag: Int): Int
     fun raw_thumbnail(path: String, pixels: ByteArray, length: Long, dimensions: IntArray): Int
+    fun thumbnail_renderer_create(): Pointer?
+    fun thumbnail_renderer_destroy(renderer: Pointer)
+    fun thumbnail_renderer_render(
+        renderer: Pointer, path: String, sourceKey: String, frame: Pointer?,
+        edit: FloatArray, editLength: Long, pixels: ByteArray, pixelLength: Long, dimensions: IntArray,
+    ): Int
     fun preset_load(path: String, edit: FloatArray, editLength: Long, groups: IntArray): Int
     fun preset_save(path: String, edit: FloatArray, editLength: Long, groups: Int): Int
     fun export_capture_time(source: String, timestamp: ByteArray): Int
@@ -59,15 +65,16 @@ internal class RawRequest : AutoCloseable {
     fun update(generation: Long) = nativeImages.raw_request_update(request, generation)
 
     fun load(path: Path, generation: Long): DevelopedRaw {
+        val sourceStamp = ImageSourceStamp.read(path)
         val frame = nativeImages.raw_load(path.toString(), request, generation)
             ?: error(nativeImages.image_error()?.takeIf { it.isNotBlank() } ?: "Could not develop RAW.")
-        return DevelopedRaw(frame)
+        return DevelopedRaw(frame, sourceStamp)
     }
 
     override fun close() = nativeImages.raw_request_destroy(request)
 }
 
-internal class DevelopedRaw(private val frame: Pointer) : PreviewImage {
+internal class DevelopedRaw(private val frame: Pointer, val sourceStamp: ImageSourceStamp) : PreviewImage {
     private val refs = AtomicInteger(1)
     override val width: Int = nativeImages.raw_width(frame)
     override val height: Int = nativeImages.raw_height(frame)
@@ -95,22 +102,26 @@ internal class DevelopedRaw(private val frame: Pointer) : PreviewImage {
         return values[0] to values[1]
     }
 
-    fun upload(preview: Pointer, secondary: Boolean = false): Boolean {
-        // A render request can outlive selection. Hold a lease through native upload.
+    fun <T : Any> withFrame(use: (Pointer) -> T): T? {
+        // Render requests can outlive selection. Hold a lease through native access.
         while (true) {
             val current = refs.get()
-            if (current == 0) return false
+            if (current == 0) return null
             if (refs.compareAndSet(current, current + 1)) break
         }
         try {
-            val status = if (secondary) nativeImages.preview_upload_secondary_raw(preview, frame)
-                else nativeImages.preview_upload_raw(preview, frame)
-            checkNative(status, "Could not upload RAW preview.")
-            return true
+            return use(frame)
         } finally {
             dispose()
         }
     }
+
+    fun upload(preview: Pointer, secondary: Boolean = false): Boolean =
+        withFrame { frame ->
+            val status = if (secondary) nativeImages.preview_upload_secondary_raw(preview, frame)
+                else nativeImages.preview_upload_raw(preview, frame)
+            checkNative(status, "Could not upload RAW preview.")
+        } != null
 
     override fun dispose() {
         if (refs.decrementAndGet() == 0) nativeImages.raw_release(frame)

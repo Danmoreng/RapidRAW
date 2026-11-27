@@ -7,6 +7,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.awt.ComposePanel
+import androidx.compose.ui.graphics.ImageBitmap
 import java.awt.Color
 import java.awt.Dimension
 import java.awt.EventQueue
@@ -219,6 +220,8 @@ internal class EditorState(
     private val io = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(2))
     private val sidecarIo = Dispatchers.IO.limitedParallelism(1)
     private val raw = RawRequest()
+    private val editedThumbnails = EditedThumbnails()
+    private val uneditedThumbnail = Edit()
     private val sessions = mutableStateMapOf<PhotoId, EditSession>()
     private val pendingSaves = linkedSetOf<PhotoId>()
     private val autoSaveTimer = Timer(550) { savePendingEdits() }.apply { isRepeats = false }
@@ -396,7 +399,10 @@ internal class EditorState(
                 scanPhotos(directory).map { photo ->
                     ensureActive()
                     val recipe = runCatching { loadRecipe(photo.id) }.getOrNull()
-                    photo.copy(storedRating = recipe?.rating ?: 0, storedFlag = recipe?.flag ?: PhotoFlag.None)
+                    photo.copy(
+                        storedRating = recipe?.rating ?: 0, storedFlag = recipe?.flag ?: PhotoFlag.None,
+                        storedEdit = recipe?.edit,
+                    )
                 }
             }
             ensureActive()
@@ -440,6 +446,18 @@ internal class EditorState(
     fun ratingOf(photo: Photo): Int = sessions[photo.id]?.current?.rating ?: photo.storedRating
 
     fun flagOf(photo: Photo): PhotoFlag = sessions[photo.id]?.current?.flag ?: photo.storedFlag
+
+    fun thumbnailEditOf(photo: Photo): Edit? =
+        (sessions[photo.id]?.committed?.edit ?: photo.storedEdit)?.takeUnless { it == uneditedThumbnail }
+
+    suspend fun loadEditedThumbnail(photo: Photo, edit: Edit): ImageBitmap? {
+        // Let the visible RAW load supply the same source to the thumbnail worker.
+        if (photo.format == PhotoFormat.Raw && photo.path == selected?.path && pixels == null) {
+            previewJob?.join()
+        }
+        val activeRaw = (pixels as? DevelopedRaw)?.takeIf { it.sourceStamp.source == photo.path }
+        return editedThumbnails.load(photo.id, edit, activeRaw)
+    }
 
     fun filterByFlag(filter: FlagFilter) {
         if (flagFilter == filter) return
@@ -1290,6 +1308,7 @@ internal class EditorState(
         exportRequest?.cancel()
         invalidateImage()
         io.cancel()
+        editedThumbnails.close()
         releaseCullImages()
         pixels?.dispose()
         pixels = null

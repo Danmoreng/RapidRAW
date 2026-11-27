@@ -55,6 +55,7 @@ internal data class PhotoId(val source: Path, val copy: Int = 0) {
 internal data class Photo(
     val id: PhotoId, val format: PhotoFormat, val raster: Path?,
     val storedRating: Int = 0, val storedFlag: PhotoFlag = PhotoFlag.None,
+    val storedEdit: Edit? = null,
 ) {
     val path: Path get() = id.source
     val name: String get() = id.name
@@ -201,16 +202,24 @@ internal fun loadPreview(path: Path): PreviewPixels {
     return PreviewPixels(image.width, image.height, sourceWidth, sourceHeight, rgba)
 }
 
-private const val thumbnailEdge = 320
-private data class ThumbnailKey(val source: Path, val modified: FileTime, val bytes: Long)
-private val thumbnails = object : LinkedHashMap<ThumbnailKey, BufferedImage>(96, 0.75f, true) {
-    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<ThumbnailKey, BufferedImage>?): Boolean = size > 96
+internal const val thumbnailEdge = 320
+
+internal data class ImageSourceStamp(val source: Path, val modified: FileTime, val bytes: Long, val fileKey: String?) {
+    companion object {
+        fun read(path: Path): ImageSourceStamp {
+            val attrs = Files.readAttributes(path, BasicFileAttributes::class.java)
+            return ImageSourceStamp(path, attrs.lastModifiedTime(), attrs.size(), attrs.fileKey()?.toString())
+        }
+    }
+}
+
+private val thumbnails = object : LinkedHashMap<ImageSourceStamp, BufferedImage>(96, 0.75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<ImageSourceStamp, BufferedImage>?): Boolean = size > 96
 }
 
 internal fun loadThumbnail(photo: Photo): BufferedImage {
     val path = photo.raster ?: photo.path
-    val attrs = Files.readAttributes(path, BasicFileAttributes::class.java)
-    val key = ThumbnailKey(path, attrs.lastModifiedTime(), attrs.size())
+    val key = ImageSourceStamp.read(path)
     synchronized(thumbnails) { thumbnails[key]?.let { return it } }
     val image = if (photo.raster != null) {
         readRaster(photo.raster, thumbnailEdge).image

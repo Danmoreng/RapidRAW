@@ -34,6 +34,8 @@ Use **Left Arrow** and **Right Arrow**, **Page Up** and **Page Down**, or the bu
 
 **Edits → Create virtual copy** creates a separate editable version of the selected photo. Both versions use the source image and store their settings in separate sidecars. Copies appear with a VC label. Use **Edits → Remove virtual copy…** to remove a copy's sidecar. Export names based on the original filename include the copy number, for example `_VC01`.
 
+Gallery and filmstrip thumbnails show completed edits, including each virtual copy's own crop and colors. The camera or source thumbnail appears while the edited thumbnail is prepared. Edited thumbnails are cached locally and reused when the folder is opened again.
+
 Use **Edits → Copy edits…** to pick adjustment groups, then **Paste edits…** to apply them to the current photo or the marked photos. **Save preset…** stores the chosen groups for use after restart, and **Apply preset…** lets you narrow the selection further. Presets live in the RapidRAW Compose config directory. Light, color and detail are selected by default. Crop and lens correction are opt-in. Each target has its own undo step and retains its rating. Use **Save all edits** in the same menu to save changes across the open folder.
 
 **Basic** includes Whites, Brightness, and Vibrance. **Detail** includes Clarity, Structure, and Dehaze. The native editor, histogram, and export use the same shader. The presence tools use local image samples and a per-image airlight estimate in the Compose renderer.

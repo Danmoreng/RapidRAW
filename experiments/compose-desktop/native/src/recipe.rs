@@ -133,6 +133,13 @@ impl Edit {
         self.color_noise_reduction != 0.0 || !default_sharpening_threshold(&self.sharpening_threshold)
     }
 
+    pub fn output_size(self, source_width: u32, source_height: u32) -> (u32, u32) {
+        let [left, top, right, bottom] = self.crop;
+        let width = (source_width as f32 * (right - left)).round().max(1.0) as u32;
+        let height = (source_height as f32 * (bottom - top)).round().max(1.0) as u32;
+        if self.quarter_turns % 2 == 1 { (height, width) } else { (width, height) }
+    }
+
     pub fn global_values(self) -> [f32; 6] {
         [self.whites, self.brightness, self.vibrance, self.clarity, self.structure, self.dehaze]
     }

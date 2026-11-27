@@ -133,6 +133,7 @@ import kotlin.io.path.name
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -1292,7 +1293,7 @@ private fun Filmstrip(state: EditorState, height: Dp) {
                 ) {
                     itemsIndexed(state.photos, key = { _, photo -> photo.id }) { index, photo ->
                         Thumbnail(
-                            photo, state.ratingOf(photo), state.flagOf(photo), index == state.selectedIndex,
+                            state, photo, index == state.selectedIndex,
                             Modifier.width(thumbnailWidth).fillMaxHeight(),
                             onSelect = { state.select(index) },
                         )
@@ -1349,15 +1350,14 @@ private fun FilmstripStep(state: EditorState, direction: Int, modifier: Modifier
 
 @Composable
 internal fun Thumbnail(
+    state: EditorState,
     photo: Photo,
-    rating: Int,
-    flag: PhotoFlag,
     selected: Boolean,
     modifier: Modifier,
     onOpen: (() -> Unit)? = null,
     onSelect: () -> Unit,
 ) {
-    val bitmap by produceState<ImageBitmap?>(null, photo.path, photo.raster) {
+    val fallback by produceState<ImageBitmap?>(null, photo.path, photo.raster) {
         value = withContext(thumbnailDispatcher) {
             try {
                 loadThumbnail(photo).toComposeImageBitmap()
@@ -1366,6 +1366,17 @@ internal fun Thumbnail(
             }
         }
     }
+    val edit = state.thumbnailEditOf(photo)
+    var edited by remember(photo.id) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(photo.id, edit) {
+        edited = if (edit == null) null else {
+            delay(130)
+            state.loadEditedThumbnail(photo, edit)
+        }
+    }
+    val bitmap = edited?.takeIf { edit != null } ?: fallback
+    val rating = state.ratingOf(photo)
+    val flag = state.flagOf(photo)
     val colors = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(6.dp)
     val interactions = remember { MutableInteractionSource() }

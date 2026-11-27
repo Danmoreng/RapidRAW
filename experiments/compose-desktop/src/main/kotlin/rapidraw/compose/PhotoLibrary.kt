@@ -76,16 +76,32 @@ internal data class Photo(
     val storedFromSidecar: Boolean = false,
     val storedHealing: HealingRecipe = HealingRecipe.Empty,
     val storedOrganization: PhotoOrganization = PhotoOrganization(),
+    val catalogVersion: CatalogVersion? = null,
+    val available: Boolean = true,
+    val recipeError: String? = null,
 ) {
     val path: Path get() = id.source
     val name: String get() = id.name
 
     val previewLabel: String
-        get() = when (format) {
-            PhotoFormat.Raw -> if (raster == null) "RAW development pending" else "JPEG companion"
-            PhotoFormat.Jpeg -> "JPEG preview"
-            PhotoFormat.Png -> "PNG preview"
+        get() = when {
+            !available -> "Photo unavailable"
+            recipeError != null -> "Unsupported recipe"
+            format == PhotoFormat.Raw -> if (raster == null) "RAW development pending" else "JPEG companion"
+            format == PhotoFormat.Jpeg -> "JPEG preview"
+            else -> "PNG preview"
         }
+
+    val editable: Boolean get() = available && recipeError == null
+
+    fun withSavedRecipe(saved: SavedRecipe?): Photo = copy(
+        storedRating = saved?.recipe?.rating ?: 0,
+        storedFlag = saved?.recipe?.flag ?: PhotoFlag.None,
+        storedEdit = saved?.recipe?.edit,
+        storedFromSidecar = saved?.exists != false,
+        storedHealing = saved?.recipe?.healing ?: HealingRecipe.Empty,
+        storedOrganization = saved?.recipe?.organization ?: PhotoOrganization(),
+    )
 }
 
 internal enum class PhotoColumn(val label: String) {
@@ -194,20 +210,33 @@ internal fun scanPhotos(folder: Path): List<Photo> {
         val id = PhotoId(path.resolveSibling(variant.substring(0, separator)), copy)
         id.takeIf { it.sidecar == path && Files.isRegularFile(path) }
     }.groupBy { it.source }
-    val rawStems = files.filter { photoFormat(it) == PhotoFormat.Raw }
-        .mapTo(mutableSetOf()) { it.nameWithoutExtension }
-    val companions = files.filter { photoFormat(it) == PhotoFormat.Jpeg }
-        .filter { it.nameWithoutExtension in rawStems }
+    return pairPhotoCompanions(files.flatMap { path ->
+        val format = checkNotNull(photoFormat(path))
+        val variants = copies[path].orEmpty()
+        val raster = if (format == PhotoFormat.Raw) null else path
+        (listOf(PhotoId(path)) + variants).map { id -> Photo(id, format, raster) }
+    })
+}
+
+internal fun pairPhotoCompanions(photos: List<Photo>): List<Photo> {
+    val rawStems = photos.asSequence().filter { it.format == PhotoFormat.Raw }
+        .map { it.path.nameWithoutExtension }.toSet()
+    val companions = photos.asSequence().filter { it.format == PhotoFormat.Jpeg && it.available }
+        .map { it.path }.distinct().filter { it.nameWithoutExtension in rawStems }
         .groupBy { it.nameWithoutExtension }
         .mapValues { (_, matches) -> matches.minBy { it.name } }
     val pairedJpegs = companions.values.toHashSet()
-
-    return files.flatMap { path ->
-        val format = checkNotNull(photoFormat(path))
-        val variants = copies[path].orEmpty()
-        if (path in pairedJpegs && variants.isEmpty()) return@flatMap emptyList()
-        val raster = if (format == PhotoFormat.Raw) companions[path.nameWithoutExtension] else path
-        (listOf(PhotoId(path)) + variants).map { id -> Photo(id, format, raster) }
+    return photos.groupBy { it.path }.flatMap { (path, variants) ->
+        val first = variants.first()
+        if (first.format == PhotoFormat.Raw) {
+            variants.map { it.copy(raster = companions[path.nameWithoutExtension]) }
+        } else if (path in pairedJpegs && variants.size == 1 && !first.storedFromSidecar &&
+            first.storedRating == 0 && first.storedFlag == PhotoFlag.None && first.storedOrganization == PhotoOrganization()
+        ) {
+            emptyList()
+        } else {
+            variants
+        }
     }
 }
 

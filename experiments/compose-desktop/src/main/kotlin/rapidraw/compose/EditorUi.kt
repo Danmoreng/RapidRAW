@@ -151,6 +151,9 @@ internal fun EditorScreen(
     chooseFolder: () -> Unit,
     chooseLut: () -> Unit,
     chooseExportFolder: (ExportOptions) -> Unit,
+    relinkCatalog: (CatalogRoot) -> Unit,
+    backupCatalog: () -> Unit,
+    restoreCatalog: () -> Unit,
     fullscreen: Boolean,
     toggleFullscreen: () -> Unit,
 ) {
@@ -209,7 +212,8 @@ internal fun EditorScreen(
             if (culling != null) {
                 CullPanel(state, viewport, culling, Modifier.weight(1f).fillMaxWidth()) { showExport = true }
             } else if (state.libraryVisible) {
-                PhotoGrid(state, workspace, viewport.component, Modifier.weight(1f).fillMaxWidth(), chooseFolder) { showExport = true }
+                PhotoGrid(state, workspace, viewport.component, Modifier.weight(1f).fillMaxWidth(), chooseFolder,
+                    relinkCatalog, backupCatalog, restoreCatalog) { showExport = true }
             } else {
                 EditorPanels(state, viewport, workspace, Modifier.weight(1f).fillMaxWidth(),
                     chooseFolder, chooseLut, { showExport = true }, fullscreen, toggleFullscreen)
@@ -389,6 +393,7 @@ private fun LibraryPanel(
 ) {
     Island(modifier, padding = 7.dp, spacing = 4.dp) {
         Action("Open folder…", chooseFolder)
+        if (!state.pattern) Action("Catalogue", { state.showCatalog(true) })
         FolderSources(workspace, state.folder, { state.openFolder(it) }, Modifier.fillMaxWidth(), compact = true)
         val folder = state.folder
         if (folder == null) {
@@ -1503,8 +1508,9 @@ internal fun Thumbnail(
     onOpen: (() -> Unit)? = null,
     onSelect: () -> Unit,
 ) {
-    val fallback by produceState<ImageBitmap?>(null, photo.path, photo.raster) {
+    val fallback by produceState<ImageBitmap?>(null, photo.path, photo.raster, photo.available) {
         value = withContext(thumbnailDispatcher) {
+            if (!photo.available) return@withContext null
             try {
                 loadThumbnail(photo).toComposeImageBitmap()
             } catch (_: Exception) {
@@ -1512,7 +1518,7 @@ internal fun Thumbnail(
             }
         }
     }
-    val edit = state.thumbnailEditOf(photo)
+    val edit = if (photo.editable) state.thumbnailEditOf(photo) else null
     var edited by remember(photo.id) { mutableStateOf<ImageBitmap?>(null) }
     LaunchedEffect(photo.id, edit) {
         edited = if (edit == null) null else {
@@ -1520,7 +1526,7 @@ internal fun Thumbnail(
             state.loadEditedThumbnail(photo, edit)
         }
     }
-    val bitmap = edited?.takeIf { edit != null } ?: fallback
+    val bitmap = (edited?.takeIf { edit != null } ?: fallback).takeIf { photo.available }
     val rating = state.ratingOf(photo)
     val flag = state.flagOf(photo)
     val colors = MaterialTheme.colorScheme
@@ -1547,7 +1553,7 @@ internal fun Thumbnail(
         ) {
             val image = bitmap
             if (image != null) Image(image, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
-            else Detail(photo.format.label)
+            else Detail(if (photo.available) photo.format.label else photo.previewLabel)
         }
         Row(Modifier.fillMaxWidth().padding(horizontal = 3.dp), horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically) {

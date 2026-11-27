@@ -223,11 +223,14 @@ internal value class HealingRecipe(val json: String) {
 
 internal data class EditStep(val recipe: Recipe, val label: String)
 
-internal class EditSession(initial: Recipe, private val onCommit: () -> Unit) {
-    var current by mutableStateOf(initial)
+internal class EditSession(initial: SavedRecipe, private val onCommit: () -> Unit) {
+    var current by mutableStateOf(initial.recipe)
         private set
-    var saved by mutableStateOf(initial)
-    var history by mutableStateOf(listOf(EditStep(initial, "Opened photo")))
+    var saved by mutableStateOf(initial.recipe)
+        private set
+    var catalogVersion = initial.version
+        private set
+    var history by mutableStateOf(listOf(EditStep(initial.recipe, "Opened photo")))
         private set
     var historyIndex by mutableIntStateOf(0)
         private set
@@ -236,6 +239,11 @@ internal class EditSession(initial: Recipe, private val onCommit: () -> Unit) {
     val committed: Recipe get() = history[historyIndex].recipe
     val canUndo: Boolean get() = historyIndex > 0
     val canRedo: Boolean get() = historyIndex < history.lastIndex
+
+    fun markSaved(recipe: Recipe, version: CatalogVersion?) {
+        saved = recipe
+        catalogVersion = version
+    }
 
     fun preview(edit: Edit) {
         if (gesture == null) gesture = current

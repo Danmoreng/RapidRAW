@@ -45,7 +45,7 @@ internal data class LutEntry(val id: LutId, val name: String)
 
 internal object Luts {
     private const val SUFFIX = ".rrlut"
-    private val directory get() = composeConfigDirectory.resolve("luts")
+    val directory get() = catalogDirectory.resolve("luts")
     val handle: Pointer by lazy {
         nativeImages.lut_store_create(directory.toString())
             ?: error(nativeImages.image_error() ?: "Could not open the LUT library.")

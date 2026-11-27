@@ -21,6 +21,27 @@ internal val composeCacheDirectory: Path
     get() = if (Platform.isWindows()) windowsData.resolve("Cache") else
         (environmentPath("XDG_CACHE_HOME") ?: userHome.resolve(".cache")).resolve("rapidraw-compose")
 
+internal val catalogDirectory: Path by lazy {
+    val selection = composeConfigDirectory.resolve("catalog-location.properties")
+    if (!Files.exists(selection)) composeConfigDirectory else {
+        val values = Properties()
+        Files.newInputStream(selection).use(values::load)
+        Path.of(values.getProperty("directory")).also {
+            require(Files.isRegularFile(it.resolve("catalog.sqlite3"))) { "The selected catalogue is unavailable: $it" }
+        }
+    }
+}
+
+internal fun selectCatalogDirectory(directory: Path?) {
+    val selection = composeConfigDirectory.resolve("catalog-location.properties")
+    if (directory == null) {
+        Files.deleteIfExists(selection)
+    } else {
+        writeProperties(selection, Properties().apply { setProperty("directory", directory.toAbsolutePath().toString()) },
+            "Active RapidRAW catalogue")
+    }
+}
+
 internal fun writeProperties(destination: Path, values: Properties, title: String) {
     Files.createDirectories(destination.parent)
     val temporary = Files.createTempFile(destination.parent, destination.fileName.toString(), ".tmp")

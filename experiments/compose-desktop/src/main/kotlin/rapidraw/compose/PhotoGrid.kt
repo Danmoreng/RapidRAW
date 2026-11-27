@@ -70,7 +70,8 @@ import kotlin.io.path.name
 @Composable
 internal fun PhotoGrid(
     state: EditorState, workspace: WorkspaceUi, viewport: Container, modifier: Modifier,
-    chooseFolder: () -> Unit, showExport: () -> Unit,
+    chooseFolder: () -> Unit, relinkCatalog: (CatalogRoot) -> Unit, backupCatalog: () -> Unit,
+    restoreCatalog: () -> Unit, showExport: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val focus = remember { FocusRequester() }
@@ -89,7 +90,8 @@ internal fun PhotoGrid(
                 Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Action("Open folder…", chooseFolder)
+                Action("Open folder…", chooseFolder, enabled = !state.catalogImporting)
+                Action("Catalogue", { state.showCatalog(!state.catalogExpanded) }, selected = state.catalogExpanded)
                 Text(state.folder?.name ?: "Library", color = colors.onSurface, style = MaterialTheme.typography.titleMedium,
                     modifier = Modifier.widthIn(max = 220.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 val total = state.photos.size
@@ -99,10 +101,13 @@ internal fun PhotoGrid(
                 Spacer(Modifier.weight(1f))
                 Action("Grid", { workspace.update { copy(photoTable = false) } }, selected = !table)
                 Action("List", { workspace.update { copy(photoTable = true) } }, selected = table)
-                Action("Editor", { state.showLibrary(false) }, enabled = state.selected != null)
+                Action("Editor", { state.showLibrary(false) }, enabled = state.selected != null && !state.catalogImporting)
                 EditMenu(state, viewport)
                 Action("Save all", state::saveAll, enabled = state.canSaveAll)
                 Action("Export…", showExport, enabled = state.canExport)
+            }
+            if (state.catalogExpanded) {
+                CatalogPanel(state, relinkCatalog, backupCatalog, restoreCatalog)
             }
             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)) {

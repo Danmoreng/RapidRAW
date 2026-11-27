@@ -22,6 +22,10 @@ import java.awt.event.WindowEvent
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.swing.AbstractAction
 import javax.swing.JComponent
 import javax.swing.JFrame
@@ -126,10 +130,30 @@ private fun openEditor(initialFolder: Path?, layout: WorkspaceLayout, pattern: B
             dialogs.chooseFolder("Choose export folder", state.folder, "_Choose") { state.export(it, options) }
         }
     }
+    val relinkCatalog: (CatalogRoot) -> Unit = { root ->
+        dialogs.chooseFolder("Relink ${root.label}", root.path?.parent ?: state.folder?.parent, "_Relink") { path ->
+            state.relinkCatalog(root, path, workspace::addSource)
+        }
+    }
+    val backupCatalog = {
+        dialogs.chooseFolder("Choose where to save the catalogue backup", state.folder?.parent, "_Choose") { parent ->
+            state.backupCatalog(parent)
+        }
+    }
+    val restoreCatalog = {
+        dialogs.chooseFolder("Choose the catalogue backup", state.folder?.parent, "_Open") { source ->
+            EventQueue.invokeLater {
+                dialogs.chooseFolder("Choose where to restore the catalogue", source.parent, "_Choose") { parent ->
+                    state.restoreCatalog(source, parent)
+                }
+            }
+        }
+    }
     val compose = ComposePanel().apply {
         background = windowBackground
         setContent {
-            EditorScreen(state, viewport, workspace, chooseFolder, chooseLut, exportFolder, fullscreen, toggleFullscreen)
+            EditorScreen(state, viewport, workspace, chooseFolder, chooseLut, exportFolder, relinkCatalog,
+                backupCatalog, restoreCatalog, fullscreen, toggleFullscreen)
         }
     }
     window.contentPane = object : JLayeredPane() {
@@ -152,7 +176,7 @@ private fun openEditor(initialFolder: Path?, layout: WorkspaceLayout, pattern: B
             override fun actionPerformed(event: ActionEvent) = action()
         })
     }
-    bind("ctrl O", action = chooseFolder)
+    bind("ctrl O", { !state.catalogImporting }, chooseFolder)
     bind("ctrl S") { if (state.libraryVisible || state.cullPhotos != null) state.saveAll() else state.save() }
     bind("ctrl G", { !state.cropping }) {
         if (state.cullPhotos != null) state.endCulling() else state.showLibrary(!state.libraryVisible)
@@ -248,6 +272,7 @@ internal class EditorState(
     private val io = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(2))
     private val sidecarIo = Dispatchers.IO.limitedParallelism(1)
     private val raw = RawRequest()
+    private val catalog = Catalog()
     private val editedThumbnails = EditedThumbnails()
     private val uneditedThumbnail = Edit()
     private val sessions = mutableStateMapOf<PhotoId, EditSession>()
@@ -264,6 +289,27 @@ internal class EditorState(
 
     var folder by mutableStateOf<Path?>(null)
         private set
+    var catalogRoot by mutableStateOf<String?>(null)
+        private set
+    var catalogExpanded by mutableStateOf(false)
+        private set
+    var catalogRoots by mutableStateOf(emptyList<CatalogRoot>())
+        private set
+    var catalogPlan by mutableStateOf<CatalogPlan?>(null)
+        private set
+    var catalogImport by mutableStateOf<CatalogImport?>(null)
+        private set
+    var catalogTask by mutableStateOf<String?>(null)
+        private set
+    var catalogMessage by mutableStateOf<String?>(null)
+        private set
+    var catalogRestored by mutableStateOf<Path?>(null)
+        private set
+    val usingRestoredCatalog: Boolean get() = catalogDirectory != composeConfigDirectory
+    var catalogImporting by mutableStateOf(false)
+        private set
+    private var catalogPlanPath: Path? = null
+    private val pauseCatalogImport = AtomicBoolean()
     var photoFocusRequest by mutableIntStateOf(0)
         private set
     private var folderPhotos by mutableStateOf(emptyList<Photo>())
@@ -294,7 +340,8 @@ internal class EditorState(
         private set
     private data class LoadedPhoto(val image: PreviewImage, val warning: String? = null)
     private var cullLoads by mutableStateOf<Map<Path, Result<LoadedPhoto>>>(emptyMap())
-    val canCullSelection: Boolean get() = !changingCopies && marked.size in 2..maxComparisonPhotos
+    val canCullSelection: Boolean get() = !catalogImporting && !changingCopies && marked.size in 2..maxComparisonPhotos &&
+        markedPhotos.all { it.editable }
     val canZoomCull: Boolean get() = cullLoads.values.any { it.isSuccess } && gpuError == null
     var photos by mutableStateOf(emptyList<Photo>())
         private set
@@ -383,11 +430,12 @@ internal class EditorState(
     val edit: Edit get() = session?.current?.edit ?: Edit(exposure = patternExposure)
     val canSave: Boolean get() = selected != null && session?.let { it.current != it.saved } == true && !saving && !cropping
     val canCopyEdits: Boolean get() = session != null && canAdjust && !cropping
-    val canApplyEdits: Boolean get() = (selected != null || marked.isNotEmpty()) &&
+    val canApplyEdits: Boolean get() = !catalogImporting && (selected != null || marked.isNotEmpty()) &&
         !applyingEdits && !changingCopies && !cropping && cullPhotos == null
     val canPreviewPreset: Boolean get() = canApplyEdits && canCopyEdits && !libraryVisible &&
         !healingBrush && !pickingWhiteBalance
-    val canCreateCopy: Boolean get() = selected != null && !changingCopies && !applyingEdits && !cropping && cullPhotos == null
+    val canCreateCopy: Boolean get() = !catalogImporting && selected?.editable == true && !changingCopies && !saving &&
+        !applyingEdits && !cropping && cullPhotos == null
     val canRemoveCopy: Boolean get() = canCreateCopy && (selected?.id?.copy ?: 0) > 0 &&
         !saving && !applyingEdits && exportProgress == null
     val canSaveAll: Boolean get() = !saving && !cropping && folderPhotos.any { photo ->
@@ -396,7 +444,8 @@ internal class EditorState(
     val exportCount: Int get() = if (marked.isNotEmpty()) marked.size else if (selected != null) 1 else 0
     val exportExampleSource: PhotoId? get() = if (marked.isEmpty()) selected?.id
         else folderPhotos.firstOrNull { it.id in marked }?.id
-    val canExport: Boolean get() = exportProgress == null && !changingCopies && !cropping && exportCount > 0
+    val canExport: Boolean get() = !catalogImporting && exportProgress == null && !changingCopies && !cropping &&
+        if (marked.isEmpty()) selected?.editable == true else markedPhotos.all { it.editable }
     val hasUnsavedEdits: Boolean get() = sessions.values.any { it.current != it.saved }
     val previewLabel: String? get() = when {
         camera -> "Camera JPEG reference"
@@ -406,10 +455,13 @@ internal class EditorState(
     }
 
     init {
-        io.coroutineContext[Job]?.invokeOnCompletion { raw.close() }
+        io.coroutineContext[Job]?.invokeOnCompletion {
+            raw.close()
+            catalog.close()
+        }
     }
 
-    private fun sessionFor(path: PhotoId, initial: Recipe): EditSession = sessions.getOrPut(path) {
+    private fun sessionFor(path: PhotoId, initial: SavedRecipe): EditSession = sessions.getOrPut(path) {
         EditSession(initial) {
             pendingSaves.add(path)
             if (!saving && afterFlush == null) autoSaveTimer.restart()
@@ -445,12 +497,19 @@ internal class EditorState(
     }
 
     fun openFolder(path: Path, preferredPhoto: String? = null) {
+        if (catalogImporting) return
         if (cullPhotos != null) endCulling()
         val directory = path.toAbsolutePath().normalize()
         val generation = ++folderGeneration
         folderJob?.cancel()
         invalidateImage()
         folder = directory
+        catalogRoot = null
+        if (catalogPlanPath != directory) {
+            catalogPlanPath = null
+            catalogPlan = null
+            catalogImport = null
+        }
         folderPhotos = emptyList()
         photoMetadata = emptyMap()
         photoSearch = ""
@@ -464,28 +523,30 @@ internal class EditorState(
 
         folderJob = io.launch {
             val result = runCatching {
-                scanPhotos(directory).map { photo ->
+                catalog.folder(directory)?.let { Triple(it.photos, it.root, it.notice) } ?: Triple(scanPhotos(directory).map { photo ->
                     ensureActive()
                     val saved = runCatching { loadSavedRecipe(photo.id) }.getOrNull()
-                    val recipe = saved?.recipe
-                    photo.copy(
-                        storedRating = recipe?.rating ?: 0, storedFlag = recipe?.flag ?: PhotoFlag.None,
-                        storedEdit = recipe?.edit, storedFromSidecar = saved?.exists != false,
-                        storedHealing = recipe?.healing ?: HealingRecipe.Empty,
-                        storedOrganization = recipe?.organization ?: PhotoOrganization(),
-                    )
-                }
+                    photo.withSavedRecipe(saved)
+                }, null, null)
             }
             ensureActive()
             EventQueue.invokeLater {
                 if (closed || generation != folderGeneration) return@invokeLater
-                result.onSuccess { entries ->
+                result.onSuccess { (entries, root, warning) ->
+                    catalogRoot = root
+                    for (photo in entries) {
+                        val active = sessions[photo.id] ?: continue
+                        if (photo.catalogVersion != active.catalogVersion && active.committed == active.saved) {
+                            sessions.remove(photo.id)
+                        }
+                    }
                     folderPhotos = entries
+                    if (warning != null) notice = warning
                     if (entries.isEmpty()) message = "No CR3, JPEG or PNG files in this folder."
                     else updateFilteredPhotos(preferredPhoto)
-                }.onFailure { message = "Could not read the selected folder." }
+                }.onFailure { message = it.message ?: "Could not read the selected folder." }
             }
-            result.getOrNull().orEmpty().distinctBy { it.path }.chunked(12).forEach { photos ->
+            result.getOrNull()?.first.orEmpty().filter { it.available }.distinctBy { it.path }.chunked(12).forEach { photos ->
                 val metadata = photos.mapNotNull { photo ->
                     ensureActive()
                     runCatching { readPhotoMetadata(photo) }.getOrNull()?.let { photo.path to it }
@@ -506,19 +567,167 @@ internal class EditorState(
         cameraDefaults = defaults
     }
 
-    private fun loadPhotoRecipe(id: PhotoId): Recipe {
-        val saved = loadSavedRecipe(id)
-        if (saved.exists) return saved.recipe
-        val format = photoFormat(id.source) ?: return saved.recipe
+    private fun loadPhotoRecipe(id: PhotoId): SavedRecipe {
+        val saved = catalog.load(id) ?: loadSavedRecipe(id)
+        if (saved.exists) return saved
+        val format = photoFormat(id.source) ?: return saved
         val defaults = cameraDefaults
-        if (!defaults.appliesTo(format)) return saved.recipe
+        if (!defaults.appliesTo(format)) return saved
         val camera = if (defaults.usesCameraMetadata) {
             photoMetadata[id.source]?.camera ?: runCatching {
                 readPhotoMetadata(Photo(id, format, null)).camera
             }.getOrNull()
         } else null
-        val edit = defaults.initialEdit(format, camera) ?: return saved.recipe
-        return saved.recipe.copy(edit = edit)
+        val edit = defaults.initialEdit(format, camera) ?: return saved
+        return saved.copy(recipe = saved.recipe.copy(edit = edit))
+    }
+
+    fun showCatalog(show: Boolean) {
+        catalogExpanded = show
+        if (show) {
+            showLibrary(true)
+            refreshCatalogRoots()
+        }
+    }
+
+    private fun refreshCatalogRoots() {
+        if (catalogTask != null) return
+        runCatalogTask("Reading catalogue…", catalog::roots) { catalogRoots = it }
+    }
+
+    fun planCatalogImport() {
+        val path = folder ?: return
+        if (catalogTask != null || catalogRoot != null) return
+        runCatalogTask("Checking for photos and sidecars…", { catalog.plan(path) }) { plan ->
+            if (folder == path) {
+                catalogPlanPath = path
+                catalogPlan = plan
+                catalogImport = null
+            }
+        }
+    }
+
+    fun startCatalogImport() {
+        val path = catalogPlanPath?.takeIf { it == folder } ?: return
+        if (catalogTask != null || catalogRoot != null || cullPhotos != null || exportProgress != null) return
+        val retryBlocked = catalogImport?.blocked?.let { it > 0 } == true
+        pauseCatalogImport.set(false)
+        catalogImporting = true
+        catalogTask = "Saving current edits…"
+        catalogMessage = null
+        flushEdits {
+            if (hasUnsavedEdits) {
+                catalogImporting = false
+                catalogTask = null
+                catalogMessage = "Save the remaining edits before importing this folder."
+                return@flushEdits
+            }
+            catalogTask = "Importing photos and sidecars…"
+            io.launch(sidecarIo) {
+                val result = runCatching {
+                    val roots = catalog.roots()
+                    if (roots.isNotEmpty() && roots.none { it.path == path }) {
+                        val automatic = Files.createDirectories(catalogDirectory.resolve("migration-backups"))
+                        catalog.backup(catalogDestination(automatic, "Before import"))
+                    }
+                    var progress = catalog.begin(path)
+                    if (retryBlocked && !progress.ready && progress.blocked > 0) progress = catalog.retry(progress.root)
+                    val initial = progress
+                    EventQueue.invokeLater { if (!closed) catalogImport = initial }
+                    while (!progress.ready && !pauseCatalogImport.get() && progress.completed + progress.blocked < progress.photos) {
+                        ensureActive()
+                        progress = catalog.importBatch(progress.root)
+                        val update = progress
+                        EventQueue.invokeLater { if (!closed) catalogImport = update }
+                    }
+                    if (!progress.ready && !pauseCatalogImport.get() && progress.blocked == 0) {
+                        ensureActive()
+                        progress = catalog.activate(progress.root)
+                    }
+                    progress
+                }
+                EventQueue.invokeLater {
+                    if (closed) return@invokeLater
+                    catalogImporting = false
+                    catalogTask = null
+                    result.onSuccess { imported ->
+                        catalogImport = imported
+                        catalogMessage = when {
+                            imported.ready -> "Imported ${imported.photos} photos and archived ${imported.archived} sidecars."
+                            imported.blocked > 0 -> "Resolve ${imported.blocked} unreadable photo(s) before resuming."
+                            else -> "Import paused. You can continue from this checkpoint."
+                        }
+                        if (imported.ready) openFolder(path, selected?.name)
+                    }.onFailure { catalogMessage = it.message ?: "Catalogue import failed." }
+                    refreshCatalogRoots()
+                }
+            }
+        }
+    }
+
+    fun pauseCatalog() {
+        if (catalogImporting) pauseCatalogImport.set(true)
+    }
+
+    fun relinkCatalog(root: CatalogRoot, path: Path, addSource: (Path) -> Unit) {
+        if (catalogTask != null || hasUnsavedEdits) {
+            catalogMessage = "Save pending edits before changing a catalogue location."
+            return
+        }
+        runCatalogTask("Verifying photos in the new folder…", { catalog.relink(root.id, path) }) { count ->
+            addSource(path)
+            openFolder(path)
+            catalogMessage = "Relinked $count photos."
+            refreshCatalogRoots()
+        }
+    }
+
+    fun backupCatalog(parent: Path) {
+        val destination = catalogDestination(parent, "RapidRAW backup")
+        runCatalogTask("Backing up the catalogue…", { catalog.backup(destination) }) { count ->
+            catalogMessage = "Backed up the catalogue and $count LUT(s) to $destination."
+        }
+    }
+
+    fun restoreCatalog(source: Path, parent: Path) {
+        val destination = catalogDestination(parent, "RapidRAW restored")
+        runCatalogTask("Verifying and restoring the backup…", { Catalog.restore(source, destination) }) { count ->
+            catalogRestored = destination
+            catalogMessage = "Restored the catalogue and $count LUT(s) to $destination."
+        }
+    }
+
+    fun useRestoredCatalog() {
+        val destination = catalogRestored ?: return
+        runCatalogTask("Selecting the restored catalogue…", { selectCatalogDirectory(destination) }) {
+            catalogMessage = "Restart RapidRAW to open the restored catalogue."
+            catalogRestored = null
+        }
+    }
+
+    fun useDefaultCatalog() {
+        runCatalogTask("Selecting the original catalogue…", { selectCatalogDirectory(null) }) {
+            catalogMessage = "Restart RapidRAW to open the original catalogue."
+        }
+    }
+
+    private fun <T> runCatalogTask(label: String, task: () -> T, onComplete: (T) -> Unit) {
+        if (catalogTask != null) return
+        catalogTask = label
+        io.launch(sidecarIo) {
+            val result = runCatching(task)
+            EventQueue.invokeLater {
+                if (closed) return@invokeLater
+                catalogTask = null
+                result.onSuccess(onComplete).onFailure { catalogMessage = it.message ?: "The catalogue operation failed." }
+            }
+        }
+    }
+
+    private fun catalogDestination(parent: Path, label: String): Path {
+        val stamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("uuuu-MM-dd HHmmss"))
+        val suffix = UUID.randomUUID().toString().take(8)
+        return parent.resolve("$label $stamp $suffix")
     }
 
     fun searchPhotos(query: String) {
@@ -571,7 +780,7 @@ internal class EditorState(
     }
 
     fun showLibrary(show: Boolean) {
-        if (show == libraryVisible || cropping || cullPhotos != null) return
+        if (show == libraryVisible || cropping || cullPhotos != null || (!show && catalogImporting)) return
         if (show) {
             exitHealing()
             session?.finish()
@@ -641,7 +850,7 @@ internal class EditorState(
     }
 
     private fun updatePhotoMetadata(paths: List<PhotoId>, apply: (Recipe) -> Recipe) {
-        if (applyingEdits || changingCopies || cropping || paths.isEmpty()) return
+        if (applyingEdits || changingCopies || cropping || catalogImporting || paths.isEmpty()) return
         val missing = paths.filterNot(sessions::containsKey)
         applyingEdits = true
         io.launch {
@@ -821,7 +1030,7 @@ internal class EditorState(
             clearImage()
             session = sessions[photo.id]
             message = null
-        } else if (photo.path == previousPhoto?.path && pixels != null && photo.id in sessions) {
+        } else if (photo.editable && photo.path == previousPhoto?.path && pixels != null && photo.id in sessions) {
             session?.finish()
             invalidateImage()
             comparison = Comparison.Off
@@ -850,6 +1059,10 @@ internal class EditorState(
         val generation = invalidateImage()
         message = if (photo.format == PhotoFormat.Raw) "Developing RAW…" else "Loading preview…"
         clearImage()
+        if (!photo.editable) {
+            message = photo.recipeError ?: "This catalogue photo is unavailable."
+            return
+        }
         session = sessions[photo.id]
         val readRecipe = session == null
         previewJob = io.launch {
@@ -857,6 +1070,10 @@ internal class EditorState(
             var developed: PreviewImage? = null
             try {
                 ensureActive()
+                if (photo.catalogVersion != null) {
+                    if (recipe == null) checkNotNull(catalog.load(photo.id)) { "The catalogue location changed." }
+                    else checkNotNull(recipe.getOrThrow().version) { "The catalogue location changed." }
+                }
                 val loaded = loadPhotoPreview(photo, generation)
                 developed = loaded.image
                 ensureActive()
@@ -865,7 +1082,7 @@ internal class EditorState(
                         loaded.image.dispose()
                         return@invokeLater
                     }
-                    session = sessionFor(photo.id, recipe?.getOrNull() ?: Recipe())
+                    session = sessionFor(photo.id, recipe?.getOrNull() ?: SavedRecipe(Recipe(), false))
                     if (recipe?.isFailure == true) notice = recipe.exceptionOrNull()?.message
                     pixels = loaded.image
                     message = loaded.warning
@@ -1091,32 +1308,33 @@ internal class EditorState(
         val photo = selected ?: return
         val draft = sessions[photo.id]
         draft?.finish()
-        val snapshot = draft?.committed
+        val snapshot = draft?.let { SavedRecipe(it.committed, true, it.catalogVersion) }
         val generation = folderGeneration
         val lastCopy = folderPhotos.filter { it.path == photo.path }.maxOf { it.id.copy }
         changingCopies = true
         io.launch(sidecarIo) {
             val result = runCatching {
                 check(Files.isRegularFile(photo.path)) { "Photo file is missing." }
-                val recipe = snapshot ?: loadPhotoRecipe(photo.id)
-                var id = PhotoId(photo.path, Math.incrementExact(lastCopy))
-                while (Files.exists(id.sidecar, LinkOption.NOFOLLOW_LINKS)) {
-                    id = id.copy(copy = Math.incrementExact(id.copy))
+                val saved = snapshot ?: loadPhotoRecipe(photo.id)
+                val created = catalog.copy(photo.id, saved.recipe, saved.version)
+                if (created != null) {
+                    created.first to saved.copy(exists = true, version = created.second)
+                } else {
+                    var id = PhotoId(photo.path, Math.incrementExact(lastCopy))
+                    while (Files.exists(id.sidecar, LinkOption.NOFOLLOW_LINKS)) {
+                        id = id.copy(copy = Math.incrementExact(id.copy))
+                    }
+                    saveRecipe(id, saved.recipe, create = true)
+                    id to saved.copy(exists = true)
                 }
-                saveRecipe(id, recipe, create = true)
-                id to recipe
             }
             EventQueue.invokeLater {
                 if (closed) return@invokeLater
                 changingCopies = false
                 if (generation == folderGeneration) {
-                    result.onSuccess { (id, recipe) ->
-                        sessionFor(id, recipe)
-                        folderPhotos = folderPhotos + photo.copy(
-                            id = id, storedRating = recipe.rating, storedFlag = recipe.flag,
-                            storedEdit = recipe.edit, storedFromSidecar = true, storedHealing = recipe.healing,
-                            storedOrganization = recipe.organization,
-                        )
+                    result.onSuccess { (id, saved) ->
+                        sessionFor(id, saved)
+                        folderPhotos = folderPhotos + photo.copy(id = id, catalogVersion = saved.version).withSavedRecipe(saved)
                         updateFilteredPhotos()
                         if (selected?.id == photo.id) {
                             val index = photos.indexOfFirst { it.id == id }
@@ -1131,6 +1349,7 @@ internal class EditorState(
                     }.onFailure { notice = it.message ?: "Could not create the virtual copy." }
                 }
                 if (afterFlush != null) savePendingEdits()
+                else if (pendingSaves.isNotEmpty()) autoSaveTimer.restart()
             }
         }
     }
@@ -1142,10 +1361,13 @@ internal class EditorState(
             return
         }
         val generation = folderGeneration
+        val expected = sessions[id]?.catalogVersion ?: folderPhotos.first { it.id == id }.catalogVersion
         changingCopies = true
         saving = true
         io.launch(sidecarIo) {
-            val result = runCatching { Files.deleteIfExists(id.sidecar) }
+            val result = runCatching {
+                if (!catalog.remove(id, expected)) Files.deleteIfExists(id.sidecar)
+            }
             EventQueue.invokeLater {
                 if (closed) return@invokeLater
                 changingCopies = false
@@ -1190,36 +1412,42 @@ internal class EditorState(
     }
 
     private fun savePendingEdits() {
-        if (saving || (afterFlush != null && (changingCopies || applyingEdits))) return
+        if (saving || changingCopies || (afterFlush != null && applyingEdits)) return
         if (saveSessions(pendingSaves.toList(), manual = false)) return
         val complete = afterFlush
         afterFlush = null
         complete?.invoke()
     }
 
+    private data class PhotoSave(val id: PhotoId, val session: EditSession, val recipe: Recipe, val version: CatalogVersion?)
+
     private fun saveSessions(paths: List<PhotoId>, manual: Boolean): Boolean {
         val snapshots = paths.mapNotNull { path ->
             val active = sessions[path] ?: return@mapNotNull null
             val recipe = active.committed
-            if (recipe == active.saved) null else Triple(path, active, recipe)
+            if (recipe == active.saved) null else PhotoSave(path, active, recipe, active.catalogVersion)
         }
         pendingSaves.removeAll(paths.toSet())
         if (snapshots.isEmpty()) return false
         saving = true
         io.launch(sidecarIo) {
-            val results = snapshots.map { (path, active, recipe) ->
+            val results = snapshots.map { snapshot ->
                 ensureActive()
-                Triple(active, recipe, runCatching { saveRecipe(path, recipe) }.exceptionOrNull()?.let {
-                    "${path.name} — ${it.message ?: "Could not save edits."}"
-                })
+                snapshot to runCatching {
+                    val version = catalog.save(snapshot.id, snapshot.recipe, snapshot.version)
+                    if (version == null) saveRecipe(snapshot.id, snapshot.recipe)
+                    version
+                }
             }
             EventQueue.invokeLater {
                 if (closed) return@invokeLater
                 saving = false
-                results.forEach { (active, recipe, error) ->
-                    if (error == null) active.saved = recipe
+                results.forEach { (snapshot, outcome) ->
+                    outcome.onSuccess { snapshot.session.markSaved(snapshot.recipe, it) }
                 }
-                val problems = results.mapNotNull { it.third }
+                val problems = results.mapNotNull { (snapshot, outcome) ->
+                    outcome.exceptionOrNull()?.let { "${snapshot.id.name} — ${it.message ?: "Could not save edits."}" }
+                }
                 if (manual || problems.isNotEmpty()) {
                     notice = when {
                         problems.isNotEmpty() -> "Saved ${results.size - problems.size} / ${results.size} photos. ${problems.first()}"
@@ -1324,9 +1552,9 @@ internal class EditorState(
     fun export(destination: Path, options: ExportOptions) {
         if (!canExport) return
         val template = ExportNameTemplate.parse(options.filenameTemplate) ?: return
-        val paths = if (marked.isEmpty()) listOfNotNull(selected?.id)
-            else photoSort.order(folderPhotos.filter { it.id in marked }, photoMetadata).map { it.id }
-        val snapshots = paths.map { it to sessions[it]?.current }
+        val photos = if (marked.isEmpty()) listOfNotNull(selected)
+            else photoSort.order(markedPhotos, photoMetadata)
+        val snapshots = photos.map { it to sessions[it.id]?.current }
         val request = ExportRequest()
         exportRequest = request
         exportOptions = options
@@ -1339,13 +1567,18 @@ internal class EditorState(
             failure = runCatching {
                 require(Files.isDirectory(destination)) { "Choose an existing export folder." }
                 for ((index, entry) in snapshots.withIndex()) {
-                    val (id, cached) = entry
+                    val (photo, cached) = entry
+                    val id = photo.id
                     val source = id.source
                     ensureActive()
                     if (request.cancelled) break
                     val progress = ExportProgress(completed, snapshots.size, id.name)
                     EventQueue.invokeLater { if (!closed && exportRequest === request) exportProgress = progress }
-                    val effective = cached ?: loadPhotoRecipe(id)
+                    val effective = if (cached == null || photo.catalogVersion != null) {
+                        val saved = loadPhotoRecipe(id)
+                        check(photo.catalogVersion == null || saved.version != null) { "The catalogue location changed." }
+                        cached ?: saved.recipe
+                    } else cached
                     val time = if (template.needsCaptureTime) exportCaptureTime(source) else null
                     val stem = template.stem(id.exportStem, index + 1, snapshots.size, time)
                     val format = options.format

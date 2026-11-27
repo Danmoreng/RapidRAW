@@ -31,6 +31,11 @@ interface PreviewLibrary : Library {
     fun windows_free_folder(path: Pointer)
     fun windows_confirm_discard(owner: Pointer): Int
     fun image_error(): String?
+    fun catalog_open(path: String, installation: String): Pointer?
+    fun catalog_close(catalog: Pointer)
+    fun catalog_request(catalog: Pointer, request: String, output: PointerByReference): Int
+    fun catalog_restore_backup(source: String, destination: String, output: PointerByReference): Int
+    fun catalog_free_result(output: Pointer)
     fun raw_request_create(): Pointer
     fun raw_request_update(request: Pointer, generation: Long)
     fun raw_request_destroy(request: Pointer)
@@ -199,7 +204,7 @@ internal fun guidedPerspectiveCrop(guides: List<PerspectiveGuide>, width: Int, h
     return Crop(crop[0], crop[1], crop[2], crop[3])
 }
 
-internal data class SavedRecipe(val recipe: Recipe, val exists: Boolean)
+internal data class SavedRecipe(val recipe: Recipe, val exists: Boolean, val version: CatalogVersion? = null)
 
 internal fun loadSavedRecipe(photo: PhotoId): SavedRecipe {
     val edit = FloatArray(Edit.NATIVE_LENGTH)

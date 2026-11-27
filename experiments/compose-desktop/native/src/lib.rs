@@ -70,6 +70,20 @@ impl Drop for X11Display {
     }
 }
 
+fn trace_vulkan<T>(enabled: bool, operation: &str, run: impl FnOnce() -> T) -> T {
+    if !enabled {
+        return run();
+    }
+    eprintln!("RapidRAW Vulkan → {operation}");
+    let start = Instant::now();
+    let result = run();
+    eprintln!(
+        "RapidRAW Vulkan ← {operation} ({:.2} ms)",
+        start.elapsed().as_secs_f64() * 1000.0
+    );
+    result
+}
+
 struct Preview {
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
@@ -86,6 +100,7 @@ struct Preview {
     configured: bool,
     device_lost: Arc<AtomicBool>,
     trace: bool,
+    trace_vulkan_calls: bool,
     // Resources and surface are dropped before the X connection.
     _display: X11Display,
     // The Vulkan loader must remain alive while X11 runs its driver close hooks.
@@ -127,7 +142,7 @@ impl Compare {
 }
 
 impl Preview {
-    fn new(window: c_ulong, clip_window: c_ulong) -> Result<Self> {
+    fn new(window: c_ulong, clip_window: c_ulong, trace_vulkan_calls: bool) -> Result<Self> {
         let display = X11Display::open()?;
         // The X11 child made visible by a moving clip must match the cleared swapchain.
         unsafe {
@@ -211,6 +226,7 @@ impl Preview {
             configured: false,
             device_lost,
             trace: std::env::var_os("RAPIDRAW_COMPOSE_TRACE").is_some(),
+            trace_vulkan_calls,
             _display: display,
             _instance: instance,
         })
@@ -235,15 +251,20 @@ impl Preview {
             SourceSlot::Primary => &self.renderer,
             SourceSlot::Camera | SourceSlot::Secondary => &self.reference,
         };
-        let mut picture = renderer.picture(
-            &self.device,
-            width,
-            height,
-            format,
-            color,
-            Some(&self.monitor.view),
-        )?;
-        picture.upload(&self.queue, rgba);
+        let mut picture = trace_vulkan(self.trace_vulkan_calls, "preview.create_source", || {
+            renderer.picture(
+                &self.device,
+                width,
+                height,
+                format,
+                color,
+                Some(&self.monitor.view),
+            )
+        })?;
+        trace_vulkan(self.trace_vulkan_calls, "preview.upload_source", || {
+            picture.upload(&self.queue, rgba);
+        });
+        self.check_device()?;
         match slot {
             SourceSlot::Camera => self.camera = Some(picture),
             SourceSlot::Secondary => self.secondary = Some(picture),
@@ -335,26 +356,44 @@ impl Preview {
         let start = Instant::now();
         let [width, height] = extents;
         let [surface_width, surface_height] = surface_size;
+        if self.trace_vulkan_calls {
+            eprintln!(
+                "RapidRAW Vulkan frame viewport={width}x{height} surface={surface_width}x{surface_height} mode={mode} compare={} pair={}",
+                compare as u32,
+                secondary.is_some()
+            );
+        }
         if !self.configured
             || self.config.width != surface_width
             || self.config.height != surface_height
         {
             self.config.width = surface_width;
             self.config.height = surface_height;
-            self.surface.configure(&self.device, &self.config);
+            trace_vulkan(self.trace_vulkan_calls, "surface.configure", || {
+                self.surface.configure(&self.device, &self.config);
+            });
             self.configured = true;
+            self.check_device()?;
             if self.trace {
                 eprintln!("Vulkan surface configured {surface_width}x{surface_height}");
             }
         }
-        let mut frame = self.surface.get_current_texture();
+        let mut frame = trace_vulkan(self.trace_vulkan_calls, "surface.acquire", || {
+            self.surface.get_current_texture()
+        });
         self.check_device()?;
         if matches!(
             frame,
             CurrentSurfaceTexture::Outdated | CurrentSurfaceTexture::Lost
         ) {
-            self.surface.configure(&self.device, &self.config);
-            frame = self.surface.get_current_texture();
+            trace_vulkan(self.trace_vulkan_calls, "surface.reconfigure", || {
+                self.surface.configure(&self.device, &self.config);
+            });
+            self.check_device()?;
+            frame = trace_vulkan(self.trace_vulkan_calls, "surface.acquire_retry", || {
+                self.surface.get_current_texture()
+            });
+            self.check_device()?;
         }
         let frame = match frame {
             CurrentSurfaceTexture::Success(frame) | CurrentSurfaceTexture::Suboptimal(frame) => {
@@ -442,8 +481,15 @@ impl Preview {
                 );
             }
         }
-        self.queue.submit([commands.finish()]);
-        frame.present();
+        let commands = trace_vulkan(self.trace_vulkan_calls, "preview.finish_commands", || {
+            commands.finish()
+        });
+        trace_vulkan(self.trace_vulkan_calls, "preview.submit", || {
+            self.queue.submit([commands]);
+        });
+        self.check_device()?;
+        trace_vulkan(self.trace_vulkan_calls, "surface.present", || frame.present());
+        self.check_device()?;
         if self.trace {
             let source = if let Some(side) = secondary {
                 eprintln!(
@@ -478,7 +524,11 @@ impl Preview {
 #[unsafe(no_mangle)]
 extern "C" fn preview_create(window: c_ulong, clip_window: c_ulong) -> *mut Preview {
     ffi_result(ptr::null_mut(), || {
-        Ok(Box::into_raw(Box::new(Preview::new(window, clip_window)?)))
+        let trace = std::env::var_os("RAPIDRAW_VULKAN_DIAGNOSTICS").is_some_and(|v| v == "1");
+        let preview = trace_vulkan(trace, "preview.create", || {
+            Preview::new(window, clip_window, trace)
+        })?;
+        Ok(Box::into_raw(Box::new(preview)))
     })
 }
 
@@ -695,9 +745,11 @@ unsafe extern "C" fn preview_start_histogram_v3(
             },
             mode,
         );
-        preview
-            .histogram
-            .start(&preview.device, &preview.queue, &preview.renderer, picture)?;
+        trace_vulkan(preview.trace_vulkan_calls, "histogram.submit", || {
+            preview
+                .histogram
+                .start(&preview.device, &preview.queue, &preview.renderer, picture)
+        })?;
         Ok(0)
     })
 }
@@ -714,11 +766,12 @@ unsafe extern "C" fn preview_poll_histogram(
         );
         let preview = unsafe { &mut *preview };
         preview.check_device()?;
-        Ok(i32::from(
+        let ready = trace_vulkan(preview.trace_vulkan_calls, "histogram.poll", || {
             preview
                 .histogram
-                .poll(&preview.device, unsafe { &mut *destination })?,
-        ))
+                .poll(&preview.device, unsafe { &mut *destination })
+        })?;
+        Ok(i32::from(ready))
     })
 }
 
@@ -726,7 +779,8 @@ unsafe extern "C" fn preview_poll_histogram(
 unsafe extern "C" fn preview_destroy(preview: *mut Preview) {
     // The render worker closes the Vulkan surface before AWT disposes of the Canvas.
     let _ = ffi_result(1, || {
-        drop(unsafe { Box::from_raw(preview) });
+        let preview = unsafe { Box::from_raw(preview) };
+        trace_vulkan(preview.trace_vulkan_calls, "preview.destroy", || drop(preview));
         Ok(0)
     });
 }

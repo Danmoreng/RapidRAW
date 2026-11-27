@@ -152,6 +152,7 @@ internal fun EditorScreen(
                     Spacer(Modifier.weight(1f))
                     Action("↶", state::undo, enabled = !state.cropping && state.session?.canUndo == true, description = "Undo")
                     Action("↷", state::redo, enabled = !state.cropping && state.session?.canRedo == true, description = "Redo")
+                    EditMenu(state, viewport.component)
                     Action("Save", state::save, enabled = state.canSave)
                     Action("Export…", { showExport = true }, enabled = state.canExport)
                     Action("Open folder…", chooseFolder, primary = true)
@@ -673,13 +674,14 @@ internal fun EditorDropdown(
 }
 
 @Composable
-internal fun EditorDropdownItem(label: String, selected: Boolean, onClick: () -> Unit) {
+internal fun EditorDropdownItem(label: String, selected: Boolean, enabled: Boolean = true, onClick: () -> Unit) {
     DropdownMenuItem(
         text = {
             Text(label, style = MaterialTheme.typography.labelMedium,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
         },
         onClick = onClick,
+        enabled = enabled,
         modifier = Modifier.height(32.dp).semantics { this.selected = selected },
         contentPadding = PaddingValues(horizontal = 8.dp),
     )

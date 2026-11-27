@@ -30,6 +30,8 @@ interface PreviewLibrary : Library {
     fun raw_release(frame: Pointer)
     fun sidecar_load_v2(path: String, edit: FloatArray, editLength: Long, rating: IntArray): Int
     fun sidecar_save_v2(path: String, edit: FloatArray, editLength: Long, rating: Int): Int
+    fun preset_load(path: String, edit: FloatArray, editLength: Long, groups: IntArray): Int
+    fun preset_save(path: String, edit: FloatArray, editLength: Long, groups: Int): Int
     fun export_photo_configured(path: String, output: String, edit: FloatArray, editLength: Long,
         settings: IntArray, request: Pointer): Int
 }

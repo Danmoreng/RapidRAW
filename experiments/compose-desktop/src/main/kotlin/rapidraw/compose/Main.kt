@@ -2,6 +2,7 @@ package rapidraw.compose
 
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.awt.ComposePanel
@@ -139,7 +140,7 @@ internal class EditorState(
 ) {
     private val io = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(2))
     private val raw = RawRequest()
-    private val sessions = mutableMapOf<Path, EditSession>()
+    private val sessions = mutableStateMapOf<Path, EditSession>()
     private var folderJob: Job? = null
     private var previewJob: Job? = null
     private var cameraJob: Job? = null
@@ -196,6 +197,10 @@ internal class EditorState(
         private set
     var saving by mutableStateOf(false)
         private set
+    var applyingEdits by mutableStateOf(false)
+        private set
+    var copiedEdits by mutableStateOf<EditSelection?>(null)
+        private set
     private var patternExposure by mutableFloatStateOf(0f)
 
     val canAdjust: Boolean get() = gpuError == null && (pixels != null || pattern) && !camera
@@ -203,6 +208,11 @@ internal class EditorState(
     val canPickWhiteBalance: Boolean get() = canAdjust && pixels is DevelopedRaw && !cropping
     val edit: Edit get() = session?.current?.edit ?: Edit(exposure = patternExposure)
     val canSave: Boolean get() = selected != null && session?.let { it.current != it.saved } == true && !saving && !cropping
+    val canCopyEdits: Boolean get() = session != null && canAdjust && !cropping
+    val canApplyEdits: Boolean get() = (selected != null || marked.isNotEmpty()) && !applyingEdits && !cropping
+    val canSaveAll: Boolean get() = !saving && !cropping && folderPhotos.any { photo ->
+        sessions[photo.path]?.let { it.current != it.saved } == true
+    }
     val exportCount: Int get() = if (marked.isNotEmpty()) marked.size else if (selected != null) 1 else 0
     val canExport: Boolean get() = exportProgress == null && !cropping && exportCount > 0
     val hasUnsavedEdits: Boolean get() = sessions.values.any { it.current != it.saved }
@@ -440,18 +450,98 @@ internal class EditorState(
         val photo = selected ?: return
         val active = session ?: return
         if (!canSave) return
-        active.finish()
-        val snapshot = active.current
+        saveSessions(listOf(photo.path to active))
+    }
+
+    fun saveAll() {
+        if (!canSaveAll) return
+        val changed = folderPhotos.mapNotNull { photo ->
+            sessions[photo.path]?.takeIf { it.current != it.saved }?.let { photo.path to it }
+        }
+        saveSessions(changed)
+    }
+
+    private fun saveSessions(targets: List<Pair<Path, EditSession>>) {
+        val snapshots = targets.map { (path, active) ->
+            active.finish()
+            Triple(path, active, active.current)
+        }
         saving = true
         io.launch {
-            val result = runCatching { saveRecipe(photo.path, snapshot) }
+            val results = snapshots.map { (path, active, recipe) ->
+                ensureActive()
+                Triple(active, recipe, runCatching { saveRecipe(path, recipe) }.exceptionOrNull()?.let {
+                    "${path.fileName} — ${it.message ?: "Could not save edits."}"
+                })
+            }
             EventQueue.invokeLater {
                 if (closed) return@invokeLater
                 saving = false
-                result.onSuccess {
-                    active.saved = snapshot
-                    notice = "Edits saved."
-                }.onFailure { notice = it.message ?: "Could not save edits." }
+                results.forEach { (active, recipe, error) ->
+                    if (error == null) active.saved = recipe
+                }
+                val problems = results.mapNotNull { it.third }
+                notice = when {
+                    problems.isNotEmpty() -> "Saved ${results.size - problems.size} / ${results.size} photos. ${problems.first()}"
+                    results.size == 1 -> "Edits saved."
+                    else -> "Edits saved for ${results.size} photos."
+                }
+            }
+        }
+    }
+
+    fun copyEdits(selection: EditSelection) {
+        copiedEdits = selection
+        notice = "Edits copied."
+    }
+
+    fun applyEdits(selection: EditSelection, toMarked: Boolean) {
+        if (!canApplyEdits || selection.groups.isEmpty()) return
+        val targets = if (toMarked) folderPhotos.filter { it.path in marked } else listOfNotNull(selected)
+        if (targets.isEmpty()) return
+        val generation = folderGeneration
+        applyingEdits = true
+        notice = null
+        io.launch {
+            val recipes = runCatching {
+                targets.associateWith { photo ->
+                    ensureActive()
+                    try {
+                        check(Files.isRegularFile(photo.path)) { "Photo file is missing." }
+                        loadRecipe(photo.path)
+                    } catch (failure: Exception) {
+                        throw IllegalStateException("${photo.name} — ${failure.message ?: "Could not read edits."}", failure)
+                    }
+                }
+            }
+            ensureActive()
+            EventQueue.invokeLater {
+                if (closed) return@invokeLater
+                applyingEdits = false
+                if (generation != folderGeneration) return@invokeLater
+                recipes.onSuccess { loaded ->
+                    var changed = 0
+                    for ((photo, diskRecipe) in loaded) {
+                        // Selection and edits can change while the recipes are read.
+                        val active = sessions.getOrPut(photo.path) { EditSession(diskRecipe) }
+                        val current = active.current
+                        val next = selection.applyTo(current.edit, raw = photo.format == PhotoFormat.Raw)
+                        if (next == current.edit) continue
+                        active.replace(current.copy(edit = next))
+                        changed++
+                        if (photo.path == selected?.path) {
+                            session = active
+                            if (AdjustmentGroup.Geometry in selection.groups) viewTransform = PreviewTransform()
+                            before = false
+                        }
+                    }
+                    if (changed > 0) refreshViewport()
+                    notice = when (changed) {
+                        0 -> "The target photos already have these settings."
+                        1 -> "Applied edits to 1 photo."
+                        else -> "Applied edits to $changed photos."
+                    }
+                }.onFailure { notice = it.message ?: "Could not apply edits." }
             }
         }
     }
@@ -569,7 +659,7 @@ internal class EditorState(
     }
 
     fun beginCrop() {
-        if (!canAdjust || session == null || cropping) return
+        if (!canAdjust || session == null || cropping || applyingEdits) return
         pickingWhiteBalance = false
         val edit = edit
         cropDraft = CropDraft(edit.crop, edit.angle, edit.quarterTurns)

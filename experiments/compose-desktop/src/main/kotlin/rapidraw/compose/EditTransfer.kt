@@ -1,0 +1,89 @@
+package rapidraw.compose
+
+import java.nio.file.Files
+import java.nio.file.NoSuchFileException
+import java.nio.file.Path
+import kotlin.io.path.name
+
+internal enum class AdjustmentGroup(val bit: Int, val label: String) {
+    Light(1, "Light and RAW profile"),
+    Color(2, "White balance, color and curves"),
+    Detail(4, "Sharpening and noise reduction"),
+    Geometry(8, "Crop, straighten and rotation"),
+    Lens(16, "Lens corrections");
+
+    companion object {
+        val standard = setOf(Light, Color, Detail)
+    }
+}
+
+internal data class EditSelection(val edit: Edit, val groups: Set<AdjustmentGroup>) {
+    fun applyTo(target: Edit, raw: Boolean): Edit {
+        var result = target
+        if (AdjustmentGroup.Light in groups) result = result.copy(
+            exposure = edit.exposure,
+            contrast = edit.contrast,
+            highlights = edit.highlights,
+            shadows = edit.shadows,
+            blacks = edit.blacks,
+            rawProfile = if (raw) edit.rawProfile else target.rawProfile,
+        )
+        if (AdjustmentGroup.Color in groups) result = result.copy(
+            temperature = edit.temperature,
+            tint = edit.tint,
+            saturation = edit.saturation,
+            curves = edit.curves,
+            mixer = edit.mixer,
+        )
+        if (AdjustmentGroup.Detail in groups) result = result.copy(
+            sharpening = edit.sharpening,
+            lumaNoiseReduction = edit.lumaNoiseReduction,
+        )
+        if (AdjustmentGroup.Geometry in groups) result = result.copy(
+            crop = edit.crop,
+            angle = edit.angle,
+            quarterTurns = edit.quarterTurns,
+        )
+        if (raw && AdjustmentGroup.Lens in groups) result = result.copy(lensCorrections = edit.lensCorrections)
+        return result
+    }
+}
+
+internal object Presets {
+    private const val SUFFIX = ".rrpreset.json"
+    private val directory: Path
+        get() = (System.getenv("XDG_CONFIG_HOME")?.takeIf { it.isNotBlank() }?.let(Path::of)
+            ?: Path.of(System.getProperty("user.home"), ".config")).resolve("rapidraw-compose/presets")
+
+    fun names(): List<String> = try {
+        Files.list(directory).use { files ->
+            files.filter { Files.isRegularFile(it) && it.name.endsWith(SUFFIX) }
+                .map { it.name.removeSuffix(SUFFIX) }.filter(::validName).sorted().toList()
+        }
+    } catch (_: NoSuchFileException) {
+        emptyList()
+    }
+
+    fun validName(input: String): Boolean {
+        val name = input.trim()
+        return name.isNotEmpty() && name.toByteArray().size <= 120 && !name.startsWith('.') &&
+            name.none { it == '/' || it == '\\' || Character.isISOControl(it) }
+    }
+
+    fun load(name: String): EditSelection {
+        require(validName(name))
+        val values = FloatArray(Edit.NATIVE_LENGTH)
+        val groups = IntArray(1)
+        val path = directory.resolve(name.trim() + SUFFIX)
+        checkNative(nativeImages.preset_load(path.toString(), values, Edit.NATIVE_LENGTH.toLong(), groups), "Could not load preset.")
+        return EditSelection(Edit.fromNative(values), AdjustmentGroup.entries.filter { (it.bit and groups[0]) != 0 }.toSet())
+    }
+
+    fun save(name: String, selection: EditSelection) {
+        require(validName(name))
+        val path = Files.createDirectories(directory).resolve(name.trim() + SUFFIX)
+        val values = selection.applyTo(Edit(), raw = true).native()
+        val groups = selection.groups.sumOf { it.bit }
+        checkNative(nativeImages.preset_save(path.toString(), values, Edit.NATIVE_LENGTH.toLong(), groups), "Could not save preset.")
+    }
+}

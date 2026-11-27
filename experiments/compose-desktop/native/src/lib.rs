@@ -19,6 +19,7 @@ mod lens_profile;
 #[path = "../../../../src-tauri/src/render/lens_warp.rs"]
 mod lens_warp;
 mod monitor;
+mod preset;
 mod raw;
 mod recipe;
 #[allow(dead_code)]

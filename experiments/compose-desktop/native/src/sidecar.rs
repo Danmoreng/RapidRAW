@@ -90,10 +90,6 @@ fn save(source: &Path, edit: Edit, rating: u8) -> Result<()> {
     if let Some(bytes) = read_optional(&destination)? {
         from_compose(&bytes)?;
     }
-    let parent = destination
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
     let sidecar = Sidecar {
         version: if !curves_default(&edit.curves) || !mixer_default(&edit.color_mixer) {
             COLOR_VERSION
@@ -107,13 +103,27 @@ fn save(source: &Path, edit: Edit, rating: u8) -> Result<()> {
         edit,
         rating,
     };
-    let mut file = tempfile::NamedTempFile::new_in(parent)
-        .context("Could not create sidecar in the photo folder.")?;
-    serde_json::to_writer_pretty(file.as_file_mut(), &sidecar)?;
+    write_json(&destination, &sidecar, true).context("Could not save the Compose sidecar.")
+}
+
+pub(crate) fn write_json(
+    destination: &Path,
+    value: &impl Serialize,
+    overwrite: bool,
+) -> Result<()> {
+    let parent = destination
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut file = tempfile::NamedTempFile::new_in(parent)?;
+    serde_json::to_writer_pretty(file.as_file_mut(), value)?;
     file.write_all(b"\n")?;
     file.as_file().sync_all()?;
-    file.persist(&destination)
-        .context("Could not replace the Compose sidecar.")?;
+    if overwrite {
+        file.persist(destination)?;
+    } else {
+        file.persist_noclobber(destination)?;
+    }
     File::open(parent)?.sync_all()?;
     Ok(())
 }

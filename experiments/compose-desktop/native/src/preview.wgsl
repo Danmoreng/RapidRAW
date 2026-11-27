@@ -177,6 +177,32 @@ fn display_color(color: vec3f) -> vec3f {
     return srgb_to_linear(monitor_encoded);
 }
 
+fn thirds(uv: vec2f, extent: vec2f) -> f32 {
+    let distance = min(abs(uv - vec2f(1.0 / 3.0)), abs(uv - vec2f(2.0 / 3.0))) * extent;
+    return 1.0 - smoothstep(0.2, 1.4, min(distance.x, distance.y));
+}
+
+fn crop_overlay(uv: vec2f, extent: vec2f, input: vec3f) -> vec3f {
+    let start = settings.draft_crop.xy;
+    let end = settings.draft_crop.zw;
+    let inside = all(uv >= start) && all(uv <= end);
+    var color = input * select(0.36, 1.0, inside);
+    let size = end - start;
+    if inside {
+        color = mix(color, vec3f(0.9), 0.73 * thirds((uv - start) / size, size * extent));
+    }
+    let near = min(abs(uv - start), abs(uv - end)) * extent;
+    let middle = abs(uv - (start + end) * 0.5) * extent;
+    let horizontal = near.y <= 1.0 && uv.x >= start.x && uv.x <= end.x;
+    let vertical = near.x <= 1.0 && uv.y >= start.y && uv.y <= end.y;
+    let handle = (near.x <= 4.0 && (near.y <= 4.0 || middle.y <= 4.0)) ||
+                 (near.y <= 4.0 && middle.x <= 4.0);
+    if horizontal || vertical || handle {
+        color = vec3f(0.95);
+    }
+    return color;
+}
+
 @fragment
 fn fragment_main(input: VertexOutput) -> @location(0) vec4f {
     // Match the X11 window's RapidRAW dark-theme backdrop on the sRGB swapchain.
@@ -191,7 +217,7 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4f {
         let cropped = settings.image * (settings.crop.zw - settings.crop.xy);
         let size = select(cropped, cropped.yx, u32(settings.detail.z) % 2u == 1u);
         let fit = min(available.x / size.x, available.y / size.y);
-        extent = size * select(fit, 1.0, settings.view.x > 0.0);
+        extent = size * select(fit, settings.view.x, settings.view.x > 0.0);
     }
     let origin = (settings.viewport - extent) * 0.5 + settings.view.yz * extent;
     let uv = (input.position.xy - origin) / extent;
@@ -209,21 +235,10 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4f {
             color = vec3f(1.0, 0.035, 0.025);
         }
     }
-    if settings.flags.y > 0.0 {
-        let grid_distance = min(abs(uv - vec2f(1.0 / 3.0)), abs(uv - vec2f(2.0 / 3.0))) * extent;
-        let line_distance = min(grid_distance.x, grid_distance.y);
-        color = mix(color, vec3f(0.9), 1.0 - smoothstep(0.2, 1.5, line_distance));
-    }
     if settings.draft_crop.z > settings.draft_crop.x && settings.draft_crop.w > settings.draft_crop.y {
-        let inside = all(uv >= settings.draft_crop.xy) && all(uv <= settings.draft_crop.zw);
-        if !inside {
-            color *= 0.42;
-        } else {
-            let edge = min(uv - settings.draft_crop.xy, settings.draft_crop.zw - uv) * extent;
-            if min(edge.x, edge.y) < 1.5 {
-                color = vec3f(0.9);
-            }
-        }
+        color = crop_overlay(uv, extent, color);
+    } else if settings.flags.y > 0.0 {
+        color = mix(color, vec3f(0.9), thirds(uv, extent));
     }
     return vec4f(display_color(color), 1.0);
 }

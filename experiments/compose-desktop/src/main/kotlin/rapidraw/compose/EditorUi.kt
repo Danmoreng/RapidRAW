@@ -61,6 +61,7 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
@@ -98,7 +99,16 @@ internal fun EditorScreen(
     IslandsTheme {
         val colors = MaterialTheme.colorScheme
         Column(
-            modifier = Modifier.fillMaxSize().background(colors.background).padding(6.dp),
+            modifier = Modifier.fillMaxSize().background(colors.background).padding(6.dp)
+                .onPreviewKeyEvent {
+                    if (!state.cropping || it.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                    when (it.key) {
+                        Key.Escape -> state.cancelCrop()
+                        Key.Enter -> state.applyCrop()
+                        else -> return@onPreviewKeyEvent false
+                    }
+                    true
+                },
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Island(Modifier.fillMaxWidth(), padding = 4.dp) {
@@ -109,17 +119,16 @@ internal fun EditorScreen(
                 ) {
                     PanelTitle("RapidRAW")
                     if (state.pixels != null) {
-                        Action(if (state.pixelZoom) "Fit" else "100%", state::toggleZoom,
-                            enabled = state.canZoom, selected = state.pixelZoom)
                         Action(if (state.before) "After" else "Before", state::toggleBefore,
-                            enabled = !state.camera, selected = state.before)
+                            enabled = !state.camera && !state.cropping, selected = state.before)
                         if (state.selected?.format == PhotoFormat.Raw && state.selected?.raster != null && state.pixels is DevelopedRaw) {
-                            Action(if (state.camera) "Developed RAW" else "Camera JPEG", state::toggleCamera, selected = state.camera)
+                            Action(if (state.camera) "Developed RAW" else "Camera JPEG", state::toggleCamera,
+                                enabled = !state.cropping, selected = state.camera)
                         }
                     }
                     Spacer(Modifier.weight(1f))
-                    Action("↶", state::undo, enabled = state.session?.canUndo == true, description = "Undo")
-                    Action("↷", state::redo, enabled = state.session?.canRedo == true, description = "Redo")
+                    Action("↶", state::undo, enabled = !state.cropping && state.session?.canUndo == true, description = "Undo")
+                    Action("↷", state::redo, enabled = !state.cropping && state.session?.canRedo == true, description = "Redo")
                     Action("Save", state::save, enabled = state.canSave)
                     Action("Open folder…", chooseFolder, primary = true)
                 }
@@ -276,7 +285,10 @@ private fun LibraryPanel(state: EditorState, modifier: Modifier) {
 private fun PreviewPanel(state: EditorState, viewport: NativeViewport, modifier: Modifier) {
     Island(modifier, padding = 5.dp, spacing = 3.dp) {
         val photo = state.selected
-        val message = state.gpuError ?: state.message ?: if (state.cropping) "Drag over the photo to crop." else null
+        val message = state.gpuError ?: state.message
+        val crop = state.cropDraft
+        val zoom = state.viewTransform.zoom
+        var zoomPresetsOpen by remember(photo?.path, state.canZoom) { mutableStateOf(false) }
         Row(
             modifier = Modifier.fillMaxWidth().height(25.dp).padding(horizontal = 3.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -284,8 +296,46 @@ private fun PreviewPanel(state: EditorState, viewport: NativeViewport, modifier:
         ) {
             val title = photo?.name ?: if (state.pattern) "GPU test pattern" else "Preview"
             PanelTitle(title, Modifier.weight(1f), overflow = TextOverflow.MiddleEllipsis)
-            if (state.canAdjust) {
-                Action(if (state.guides) "Hide grid" else "Show grid", state::toggleGuides, selected = state.guides)
+            if (crop != null) {
+                Action("Cancel", state::cancelCrop, description = "Cancel crop")
+                Action("Apply", state::applyCrop, primary = true, description = "Apply crop")
+            } else {
+                if (state.canZoom) {
+                    val label = if (zoom == 0f) "Fit" else "${(zoom * 100).roundToInt()}%"
+                    Action("$label ▾", { zoomPresetsOpen = !zoomPresetsOpen },
+                        selected = zoomPresetsOpen, description = "Zoom presets, current $label")
+                }
+                if (state.canAdjust) {
+                    Action(if (state.guides) "Hide grid" else "Show grid", state::toggleGuides, selected = state.guides)
+                    if (state.session != null) Action("Crop", state::beginCrop)
+                }
+            }
+        }
+        if (zoomPresetsOpen) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 3.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.End),
+            ) {
+                for ((label, scale) in listOf("Fit" to 0f, "25%" to 0.25f, "50%" to 0.5f, "100%" to 1f)) {
+                    Action(label, {
+                        state.setZoom(scale)
+                        zoomPresetsOpen = false
+                    }, selected = zoom == scale)
+                }
+            }
+        } else if (crop != null) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Action("↶ 90°", { state.rotate(-1) }, description = "Rotate 90° counterclockwise")
+                Action("↷ 90°", { state.rotate(1) }, description = "Rotate 90° clockwise")
+                Spacer(Modifier.weight(1f))
+                Box(Modifier.width(136.dp)) {
+                    EditSlider("Straighten", crop.angle, -20f..20f,
+                        String.format(Locale.ROOT, "%+.1f°", crop.angle), {}, state::straighten)
+                }
             }
         }
         message?.let { Detail(it, error = state.gpuError != null) }
@@ -366,17 +416,7 @@ private fun AdjustmentPanel(
                         EditSlider("Luma noise reduction", edit.lumaNoiseReduction, 0f..100f, edit.lumaNoiseReduction.roundToInt().toString(),
                             state::finishEdit) { state.changeEdit(edit.copy(lumaNoiseReduction = it)) }
                     }
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    EditSlider("Straighten", edit.angle, -20f..20f, String.format(Locale.ROOT, "%+.1f°", edit.angle),
-                        state::finishEdit) { state.changeEdit(edit.copy(angle = it)) }
-                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                        Action(if (state.cropping) "Cancel crop" else "Crop", state::toggleCrop, selected = state.cropping)
-                        Action("Reset", state::reset, enabled = edit != Edit())
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                        Action("↶ 90°", { state.rotate(-1) }, description = "Rotate 90° counterclockwise")
-                        Action("↷ 90°", { state.rotate(1) }, description = "Rotate 90° clockwise")
-                    }
+                    Action("Reset edits", state::reset, enabled = !state.cropping && edit != Edit())
                 } else {
                     Action("Reset", state::reset, enabled = edit.exposure != 0f)
                 }

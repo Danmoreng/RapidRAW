@@ -16,7 +16,9 @@ Drag either divider beside the preview to resize the library or the adjustment p
 
 The RGB histogram samples the current edit in sRGB. **Clipping** marks clipped shadows in blue and clipped highlights in red. Open **Detail** for sharpening and luminance noise reduction, then use **100%** to inspect a full-resolution RAW.
 
-The two **90°** buttons rotate the current crop. The editor applies the rotation to its preview and exports and saves it in the edit recipe.
+Scroll over the photo to zoom at the pointer. Drag a zoomed photo to pan. The zoom control beside **Show grid** offers **Fit**, **25%**, **50%** and **100%**.
+
+Open **Crop** to see the full photo with a thirds grid over the crop frame. Drag a corner or edge to resize it, or drag inside the frame to move it. Reopen **Crop** to extend an existing crop. Both **90°** buttons and **Straighten** edit the same draft. **Apply** or **Enter** adds the geometry to the edit history. **Cancel** or **Esc** discards the draft.
 
 Use **Save** or **Ctrl+S** to save a photo's edits and rating to its sibling `.rrcompose.json` file. The editor can read a subset of legacy RapidRAW sidecar fields. Use the checkboxes in the library to mark a batch, then choose **JPEG…** or **TIFF…** and select an output folder. Export uses the current edits, including unsaved edits, and chooses a new name when the destination already exists.
 

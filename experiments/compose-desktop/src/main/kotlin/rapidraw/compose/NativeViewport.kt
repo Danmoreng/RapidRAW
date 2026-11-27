@@ -16,8 +16,11 @@ import java.awt.event.ComponentAdapter
 import java.awt.event.ComponentEvent
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
+import java.awt.event.MouseWheelEvent
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
+import kotlin.math.abs
+import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -27,37 +30,57 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 
+// Zoom is physical display pixels per source pixel. Zero means fit to the viewport.
+internal data class PreviewTransform(val zoom: Float = 0f, val panX: Float = 0f, val panY: Float = 0f)
+
 internal data class ViewportState(
     val image: PreviewImage? = null,
     val pattern: Boolean = false,
     val edit: Edit = Edit(),
     val guides: Boolean = false,
     val clipping: Boolean = false,
-    val pixelZoom: Boolean = false,
-    val panX: Float = 0f,
-    val panY: Float = 0f,
+    val transform: PreviewTransform = PreviewTransform(),
     val cropping: Boolean = false,
-)
+) {
+    val displayedEdit: Edit get() = if (cropping) edit.copy(crop = Crop()) else edit
+}
 
 internal class NativeViewport(
     private val onFailure: (String) -> Unit,
     private val onClosed: () -> Unit,
-    private val onPan: (Float, Float) -> Unit,
+    private val onViewChange: (PreviewTransform) -> Unit,
     private val onCrop: (Crop) -> Unit,
 ) {
     private data class Frame(
         val width: Int, val height: Int, val surfaceWidth: Int, val surfaceHeight: Int,
-        val state: ViewportState, val draft: Crop?, val queuedAt: Long,
+        val state: ViewportState, val queuedAt: Long,
     )
     private data class Point(val x: Float, val y: Float)
+    private data class ImagePlacement(val extent: Point, val textureScale: Float, val sourceScale: Float) {
+        fun bounded(view: PreviewTransform, available: Point): PreviewTransform {
+            val limitX = ((1f - available.x / extent.x) / 2f).coerceAtLeast(0f)
+            val limitY = ((1f - available.y / extent.y) / 2f).coerceAtLeast(0f)
+            return view.copy(panX = view.panX.coerceIn(-limitX, limitX), panY = view.panY.coerceIn(-limitY, limitY))
+        }
+    }
+    private data class CropHandle(val x: Int, val y: Int) {
+        val cursor: Int
+            get() = when (x to y) {
+                -1 to -1 -> Cursor.NW_RESIZE_CURSOR
+                1 to -1 -> Cursor.NE_RESIZE_CURSOR
+                -1 to 1 -> Cursor.SW_RESIZE_CURSOR
+                1 to 1 -> Cursor.SE_RESIZE_CURSOR
+                else -> if (x != 0) Cursor.E_RESIZE_CURSOR else if (y != 0) Cursor.N_RESIZE_CURSOR else Cursor.MOVE_CURSOR
+            }
+    }
+    private data class CropDrag(val start: Point, val crop: Crop, val handle: CropHandle)
     private data class HistogramRequest(val image: PreviewImage, val edit: Edit)
 
     private val pending = AtomicReference<Frame?>(null)
     private val wake = Channel<Unit>(Channel.CONFLATED)
     private var state = ViewportState()
-    private var anchor: Point? = null
+    private var cropDrag: CropDrag? = null
     private var lastPan: Point? = null
-    private var draft: Crop? = null
     private var started = false
     private var workerActive = false
     private var closing = false
@@ -84,49 +107,89 @@ internal class NativeViewport(
         val pointer = object : MouseAdapter() {
             override fun mousePressed(event: MouseEvent) {
                 if (event.button != MouseEvent.BUTTON1 || state.image == null) return
-                if (state.cropping) anchor = imagePoint(event)
-                else if (state.pixelZoom) lastPan = Point(event.x.toFloat(), event.y.toFloat())
+                if (state.cropping) {
+                    val point = imagePoint(event) ?: return
+                    val crop = state.edit.crop.oriented(state.edit.quarterTurns)
+                    val handle = cropHandle(event, point, crop) ?: return
+                    cropDrag = CropDrag(point, crop, handle)
+                    syncCursor(handle)
+                } else if (state.transform.zoom > 0f) lastPan = physicalPoint(event)
             }
 
             override fun mouseDragged(event: MouseEvent) {
-                anchor?.let { start ->
-                    val end = imagePoint(event) ?: return
-                    draft = Crop(min(start.x, end.x), min(start.y, end.y), max(start.x, end.x), max(start.y, end.y))
-                    publish()
+                cropDrag?.let { drag ->
+                    val point = imagePoint(event) ?: return
+                    val crop = drag.crop
+                    val (x, y) = drag.handle
+                    val dx = point.x - drag.start.x
+                    val dy = point.y - drag.start.y
+                    val updated = if (x == 0 && y == 0) {
+                        val mx = dx.coerceIn(-crop.left, 1f - crop.right)
+                        val my = dy.coerceIn(-crop.top, 1f - crop.bottom)
+                        Crop(crop.left + mx, crop.top + my, crop.right + mx, crop.bottom + my)
+                    } else {
+                        val width = min(0.02f, crop.width)
+                        val height = min(0.02f, crop.height)
+                        Crop(
+                            if (x < 0) (crop.left + dx).coerceIn(0f, crop.right - width) else crop.left,
+                            if (y < 0) (crop.top + dy).coerceIn(0f, crop.bottom - height) else crop.top,
+                            if (x > 0) (crop.right + dx).coerceIn(crop.left + width, 1f) else crop.right,
+                            if (y > 0) (crop.bottom + dy).coerceIn(crop.top + height, 1f) else crop.bottom,
+                        )
+                    }
+                    onCrop(updated.unrotated(state.edit.quarterTurns))
                     return
                 }
                 val previous = lastPan ?: return
-                val image = state.image ?: return
-                val scale = graphicsConfiguration.defaultTransform
-                val extent = imageExtent(image, state.edit)
-                lastPan = Point(event.x.toFloat(), event.y.toFloat())
-                onPan(
-                    (event.x - previous.x) * scale.scaleX.toFloat() / extent.x,
-                    (event.y - previous.y) * scale.scaleY.toFloat() / extent.y,
+                val available = viewportSize()
+                val placement = placement(state, available) ?: return
+                val point = physicalPoint(event)
+                lastPan = point
+                val transform = placement.bounded(state.transform, available)
+                onViewChange(
+                    placement.bounded(transform.copy(
+                        panX = transform.panX + (point.x - previous.x) / placement.extent.x,
+                        panY = transform.panY + (point.y - previous.y) / placement.extent.y,
+                    ), available),
                 )
             }
 
             override fun mouseReleased(event: MouseEvent) {
-                val selected = draft
-                anchor = null
+                cropDrag = null
                 lastPan = null
-                draft = null
-                if (selected != null && selected.width >= 0.02f && selected.height >= 0.02f) {
-                    val original = state.edit.crop
-                    val unrotated = selected.unrotated(state.edit.quarterTurns)
-                    onCrop(Crop(
-                        original.left + unrotated.left * original.width,
-                        original.top + unrotated.top * original.height,
-                        original.left + unrotated.right * original.width,
-                        original.top + unrotated.bottom * original.height,
-                    ))
-                } else {
-                    publish()
-                }
+                mouseMoved(event)
+            }
+
+            override fun mouseMoved(event: MouseEvent) {
+                if (!state.cropping) return
+                val point = imagePoint(event) ?: return
+                syncCursor(cropHandle(event, point, state.edit.crop.oriented(state.edit.quarterTurns)))
+            }
+
+            override fun mouseWheelMoved(event: MouseWheelEvent) {
+                if (state.cropping) return
+                val available = viewportSize()
+                val current = placement(state, available) ?: return
+                val fit = placement(state.copy(transform = PreviewTransform()), available) ?: return
+                val zoom = (current.sourceScale * exp(-event.preciseWheelRotation * 0.14).toFloat())
+                    .coerceIn(min(0.05f, fit.sourceScale), max(2f, fit.sourceScale))
+                if (zoom == current.sourceScale) return
+                val next = placement(state.copy(transform = PreviewTransform(zoom)), available) ?: return
+                val old = current.bounded(state.transform, available)
+                val point = physicalPoint(event)
+                val x = point.x - available.x / 2f
+                val y = point.y - available.y / 2f
+                onViewChange(next.bounded(PreviewTransform(
+                    zoom,
+                    old.panX + x / next.extent.x - x / current.extent.x,
+                    old.panY + y / next.extent.y - y / current.extent.y,
+                ), available))
+                event.consume()
             }
         }
         addMouseListener(pointer)
         addMouseMotionListener(pointer)
+        addMouseWheelListener(pointer)
     }
 
     // X11 clips the fixed-size Canvas to its native parent while the dividers move.
@@ -155,6 +218,28 @@ internal class NativeViewport(
         return if (edit.turnsSideways) Point(height, width) else Point(width, height)
     }
 
+    private fun placement(view: ViewportState, available: Point): ImagePlacement? {
+        val image = view.image ?: return null
+        if (available.x <= 0f || available.y <= 0f) return null
+        val edit = view.displayedEdit
+        val size = imageExtent(image, edit)
+        val sourceToTexture = if (edit.turnsSideways) image.sourceHeight.toFloat() / image.height
+            else image.sourceWidth.toFloat() / image.width
+        val zoom = view.transform.zoom
+        val scale = if (zoom > 0f) zoom * sourceToTexture else 0.95f * min(available.x / size.x, available.y / size.y)
+        return ImagePlacement(Point(size.x * scale, size.y * scale), scale, scale / sourceToTexture)
+    }
+
+    private fun viewportSize(): Point {
+        val transform = canvas.graphicsConfiguration.defaultTransform
+        return Point((component.width * transform.scaleX).roundToInt().toFloat(), (component.height * transform.scaleY).roundToInt().toFloat())
+    }
+
+    private fun physicalPoint(event: MouseEvent): Point {
+        val scale = event.component.graphicsConfiguration.defaultTransform
+        return Point((event.x * scale.scaleX).toFloat(), (event.y * scale.scaleY).toFloat())
+    }
+
     fun place(bounds: Rect) {
         val transform = component.graphicsConfiguration?.defaultTransform ?: return
         val left = (bounds.left / transform.scaleX).roundToInt()
@@ -169,34 +254,48 @@ internal class NativeViewport(
         }
     }
 
+    private fun cropFit(event: MouseEvent): Point? {
+        val density = event.component.graphicsConfiguration.defaultTransform
+        val extent = placement(state, viewportSize())?.extent ?: return null
+        return Point((extent.x / density.scaleX).toFloat(), (extent.y / density.scaleY).toFloat())
+    }
+
     private fun imagePoint(event: MouseEvent): Point? {
-        val image = state.image ?: return null
-        val density = canvas.graphicsConfiguration.defaultTransform
-        val width = component.width * density.scaleX
-        val height = component.height * density.scaleY
-        val (imageWidth, imageHeight) = imageExtent(image, state.edit)
-        val fit = min(width / imageWidth, height / imageHeight) * 0.95
-        val fittedWidth = imageWidth * fit
-        val fittedHeight = imageHeight * fit
+        val (width, height) = cropFit(event) ?: return null
         return Point(
-            ((event.x * density.scaleX - (width - fittedWidth) / 2) / fittedWidth).toFloat().coerceIn(0f, 1f),
-            ((event.y * density.scaleY - (height - fittedHeight) / 2) / fittedHeight).toFloat().coerceIn(0f, 1f),
+            (event.x - (component.width - width) / 2) / width,
+            (event.y - (component.height - height) / 2) / height,
         )
+    }
+
+    private fun cropHandle(event: MouseEvent, point: Point, crop: Crop): CropHandle? {
+        val (width, height) = cropFit(event) ?: return null
+        val toleranceX = min(10f / width, crop.width / 3f)
+        val toleranceY = min(10f / height, crop.height / 3f)
+        if (point.x !in (crop.left - toleranceX)..(crop.right + toleranceX) ||
+            point.y !in (crop.top - toleranceY)..(crop.bottom + toleranceY)) return null
+        fun side(position: Float, start: Float, end: Float, tolerance: Float): Int = when {
+            abs(position - start) <= tolerance -> -1
+            abs(position - end) <= tolerance -> 1
+            else -> 0
+        }
+        return CropHandle(side(point.x, crop.left, crop.right, toleranceX), side(point.y, crop.top, crop.bottom, toleranceY))
+    }
+
+    private fun syncCursor(handle: CropHandle? = cropDrag?.handle) {
+        canvas.cursor = Cursor.getPredefinedCursor(when {
+            state.cropping -> handle?.cursor ?: Cursor.DEFAULT_CURSOR
+            state.transform.zoom > 0f -> Cursor.MOVE_CURSOR
+            else -> Cursor.DEFAULT_CURSOR
+        })
     }
 
     fun update(viewport: ViewportState) {
         if (viewport.image !== state.image) histogram = null
-        if (viewport.image !== state.image || !viewport.cropping) {
-            anchor = null
-            draft = null
-        }
-        if (!viewport.pixelZoom || viewport.image !== state.image) lastPan = null
+        if (viewport.image !== state.image || !viewport.cropping || viewport.edit.quarterTurns != state.edit.quarterTurns) cropDrag = null
+        if (viewport.transform.zoom == 0f || viewport.image !== state.image) lastPan = null
         state = viewport
-        canvas.cursor = Cursor.getPredefinedCursor(when {
-            viewport.cropping -> Cursor.CROSSHAIR_CURSOR
-            viewport.pixelZoom -> Cursor.MOVE_CURSOR
-            else -> Cursor.DEFAULT_CURSOR
-        })
+        syncCursor()
         publish()
     }
 
@@ -244,7 +343,7 @@ internal class NativeViewport(
         pending.set(Frame(
             (component.width * transform.scaleX).roundToInt(), (component.height * transform.scaleY).roundToInt(),
             (canvas.width * transform.scaleX).roundToInt(), (canvas.height * transform.scaleY).roundToInt(),
-            state, draft, System.nanoTime(),
+            state, System.nanoTime(),
         ))
         wake.trySend(Unit)
     }
@@ -309,13 +408,16 @@ internal class NativeViewport(
                     if (frame === drawn) continue
                     drawn = frame
                     val view = frame.state
-                    val area = frame.draft
+                    val area = view.edit.crop.oriented(view.edit.quarterTurns).takeIf { view.cropping }
+                    val available = Point(frame.width.toFloat(), frame.height.toFloat())
+                    val geometry = placement(view, available)
+                    val transform = geometry?.bounded(view.transform, available) ?: view.transform
                     val position = floatArrayOf(
-                        if (view.pixelZoom) 1f else 0f, view.panX, view.panY,
+                        geometry?.textureScale ?: 0f, transform.panX, transform.panY,
                         area?.left ?: 0f, area?.top ?: 0f, area?.right ?: 0f, area?.bottom ?: 0f,
                     )
                     checkNative(nativeImages.preview_draw(
-                        preview, frame.width, frame.height, frame.surfaceWidth, frame.surfaceHeight, view.edit.native(), position,
+                        preview, frame.width, frame.height, frame.surfaceWidth, frame.surfaceHeight, view.displayedEdit.native(), position,
                         image?.mode ?: if (view.pattern) 1 else 0,
                         (if (view.guides) 1 else 0) + (if (view.clipping) 2 else 0),
                     ), "Could not draw the Vulkan viewport.")

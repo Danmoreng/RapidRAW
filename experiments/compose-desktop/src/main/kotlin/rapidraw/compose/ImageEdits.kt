@@ -14,6 +14,12 @@ internal data class Crop(val left: Float = 0f, val top: Float = 0f, val right: F
         3 -> Crop(1f - bottom, left, 1f - top, right)
         else -> this
     }
+
+    fun oriented(turns: Int): Crop = unrotated((-turns).mod(4))
+}
+
+internal data class CropDraft(val crop: Crop, val angle: Float, val turns: Int) {
+    fun applyTo(edit: Edit): Edit = edit.copy(crop = crop, angle = angle, quarterTurns = turns)
 }
 
 internal data class Edit(

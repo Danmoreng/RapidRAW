@@ -55,8 +55,8 @@ private fun openEditor(initialFolder: Path?, pattern: Boolean) {
     val viewport = NativeViewport(
         onFailure = { state.gpuError = it },
         onClosed = { window.dispose() },
-        onCrop = { state.applyCrop(it) },
-        onPan = { x, y -> state.pan(x, y) },
+        onCrop = { state.updateCrop(it) },
+        onViewChange = { state.changeView(it) },
     )
     state = EditorState(viewport, pattern)
 
@@ -92,16 +92,19 @@ private fun openEditor(initialFolder: Path?, pattern: Boolean) {
         add(viewport.component)
     }
     val inputMap = window.rootPane.getInputMap(JComponent.WHEN_IN_FOCUSED_WINDOW)
-    fun bind(key: String, action: () -> Unit) {
+    fun bind(key: String, enabled: () -> Boolean = { true }, action: () -> Unit) {
         inputMap.put(KeyStroke.getKeyStroke(key), key)
         window.rootPane.actionMap.put(key, object : AbstractAction() {
+            override fun isEnabled() = enabled()
             override fun actionPerformed(event: ActionEvent) = action()
         })
     }
-    bind("ctrl O", chooseFolder)
-    bind("ctrl S", state::save)
-    bind("ctrl Z", state::undo)
-    bind("ctrl Y", state::redo)
+    bind("ctrl O", action = chooseFolder)
+    bind("ctrl S", action = state::save)
+    bind("ctrl Z", action = state::undo)
+    bind("ctrl Y", action = state::redo)
+    bind("ESCAPE", { state.cropping }, state::cancelCrop)
+    bind("ENTER", { state.cropping }, state::applyCrop)
 
     window.defaultCloseOperation = WindowConstants.DO_NOTHING_ON_CLOSE
     window.minimumSize = Dimension(950, 610)
@@ -158,16 +161,15 @@ internal class EditorState(
         private set
     var clipping by mutableStateOf(false)
         private set
-    var pixelZoom by mutableStateOf(false)
+    var viewTransform by mutableStateOf(PreviewTransform())
         private set
     var before by mutableStateOf(false)
         private set
     var camera by mutableStateOf(false)
         private set
-    var cropping by mutableStateOf(false)
+    var cropDraft by mutableStateOf<CropDraft?>(null)
         private set
-    private var panX = 0f
-    private var panY = 0f
+    val cropping: Boolean get() = cropDraft != null
     var session by mutableStateOf<EditSession?>(null)
         private set
     var marked by mutableStateOf(emptySet<Path>())
@@ -179,11 +181,10 @@ internal class EditorState(
     private var patternExposure by mutableFloatStateOf(0f)
 
     val canAdjust: Boolean get() = gpuError == null && (pixels != null || pattern) && !camera
-    val canZoom: Boolean
-        get() = !camera && pixels?.let { it.width == it.sourceWidth && it.height == it.sourceHeight } == true
+    val canZoom: Boolean get() = gpuError == null && pixels != null && !cropping
     val edit: Edit get() = session?.current?.edit ?: Edit(exposure = patternExposure)
-    val canSave: Boolean get() = selected != null && session?.let { it.current != it.saved } == true && !saving
-    val canExport: Boolean get() = !exporting && (marked.isNotEmpty() || selected != null)
+    val canSave: Boolean get() = selected != null && session?.let { it.current != it.saved } == true && !saving && !cropping
+    val canExport: Boolean get() = !exporting && !cropping && (marked.isNotEmpty() || selected != null)
     val hasUnsavedEdits: Boolean get() = sessions.values.any { it.current != it.saved }
     val previewLabel: String? get() = when {
         camera -> "Camera JPEG reference"
@@ -210,10 +211,8 @@ internal class EditorState(
         cameraPixels = null
         camera = false
         before = false
-        cropping = false
-        pixelZoom = false
-        panX = 0f
-        panY = 0f
+        cropDraft = null
+        viewTransform = PreviewTransform()
         session?.finish()
         session = null
         refreshViewport()
@@ -312,6 +311,7 @@ internal class EditorState(
     fun finishEdit() = session?.finish() ?: Unit
 
     fun reset() {
+        if (cropping) return
         before = false
         if (pattern) patternExposure = 0f
         session?.let { it.replace(it.current.copy(edit = Edit())) }
@@ -319,11 +319,13 @@ internal class EditorState(
     }
 
     fun undo() {
+        if (cropping) return
         session?.undo()
         refreshViewport()
     }
 
     fun redo() {
+        if (cropping) return
         session?.redo()
         refreshViewport()
     }
@@ -397,21 +399,24 @@ internal class EditorState(
         refreshViewport()
     }
 
-    fun toggleZoom() {
-        if (!canZoom) return
-        cropping = false
-        pixelZoom = !pixelZoom
-        panX = 0f
-        panY = 0f
+    fun setZoom(zoom: Float) {
+        changeView(PreviewTransform(zoom))
+    }
+
+    fun changeView(transform: PreviewTransform) {
+        if (!canZoom || viewTransform == transform) return
+        viewTransform = transform
         refreshViewport()
     }
 
     fun toggleBefore() {
+        if (cropping) return
         before = !before
         refreshViewport()
     }
 
     fun toggleCamera() {
+        if (cropping) return
         if (camera) {
             camera = false
             refreshViewport()
@@ -432,7 +437,7 @@ internal class EditorState(
                 if (closed || generation != imageGeneration) return@invokeLater
                 result.onSuccess {
                     cameraPixels = it
-                    showCamera()
+                    if (!cropping) showCamera()
                 }.onFailure { notice = "Could not open camera JPEG." }
             }
         }
@@ -440,52 +445,60 @@ internal class EditorState(
 
     private fun showCamera() {
         camera = true
-        cropping = false
-        pixelZoom = false
-        panX = 0f
-        panY = 0f
+        viewTransform = PreviewTransform()
         refreshViewport()
     }
 
-    fun toggleCrop() {
-        cropping = !cropping
-        if (cropping) {
-            pixelZoom = false
-            panX = 0f
-            panY = 0f
-        }
+    fun beginCrop() {
+        if (!canAdjust || session == null || cropping) return
+        val edit = edit
+        cropDraft = CropDraft(edit.crop, edit.angle, edit.quarterTurns)
         refreshViewport()
     }
 
     fun rotate(turns: Int) {
-        val active = session ?: return
-        val rotated = (edit.quarterTurns + turns).mod(4)
-        active.replace(active.current.copy(edit = edit.copy(quarterTurns = rotated)))
-        before = false
-        cropping = false
-        panX = 0f
-        panY = 0f
+        val crop = cropDraft ?: return
+        cropDraft = crop.copy(turns = (crop.turns + turns).mod(4))
         refreshViewport()
     }
 
-    fun applyCrop(crop: Crop) {
+    fun straighten(angle: Float) {
+        val crop = cropDraft ?: return
+        cropDraft = crop.copy(angle = angle)
+        refreshViewport()
+    }
+
+    fun updateCrop(crop: Crop) {
+        val draft = cropDraft ?: return
+        if (crop == draft.crop || crop.width < 0.01f || crop.height < 0.01f) return
+        cropDraft = draft.copy(crop = crop)
+        refreshViewport()
+    }
+
+    fun cancelCrop() {
+        if (!cropping) return
+        cropDraft = null
+        refreshViewport()
+    }
+
+    fun applyCrop() {
         val active = session ?: return
-        if (crop.width >= 0.01f && crop.height >= 0.01f) {
-            active.replace(active.current.copy(edit = edit.copy(crop = crop)))
+        val draft = cropDraft ?: return
+        val updated = draft.applyTo(edit)
+        if (updated != edit) {
+            active.replace(active.current.copy(edit = updated))
+            before = false
+            viewTransform = PreviewTransform()
         }
-        cropping = false
-        refreshViewport()
-    }
-
-    fun pan(x: Float, y: Float) {
-        panX = (panX + x).coerceIn(-0.5f, 0.5f)
-        panY = (panY + y).coerceIn(-0.5f, 0.5f)
+        cropDraft = null
         refreshViewport()
     }
 
     fun refreshViewport() {
         val recipe = edit
+        val draft = cropDraft
         val active = when {
+            draft != null -> draft.applyTo(recipe)
             camera -> Edit(quarterTurns = recipe.quarterTurns)
             before -> Edit(crop = recipe.crop, angle = recipe.angle, quarterTurns = recipe.quarterTurns)
             else -> recipe
@@ -496,10 +509,8 @@ internal class EditorState(
             edit = active,
             guides = guides,
             clipping = clipping,
-            pixelZoom = pixelZoom,
-            panX = panX,
-            panY = panY,
-            cropping = cropping,
+            transform = if (draft == null) viewTransform else PreviewTransform(),
+            cropping = draft != null,
         ))
     }
 

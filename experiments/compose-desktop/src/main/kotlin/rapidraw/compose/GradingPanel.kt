@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -78,22 +79,25 @@ internal fun GradingPanel(state: EditorState, photoViewport: Container) {
             updateWheel { it.copy(hue = hue ?: it.hue, saturation = saturation) }
         }
     }
-    HueSlider("Hue", wheel.hue, state::finishEdit) { value ->
-        updateWheel { it.copy(hue = value) }
-    }
-    EditSlider("Saturation", wheel.saturation, 0f..100f, wheel.saturation.roundToInt().toString(),
-        state::finishEdit, trackStart = 0f) { value ->
-        updateWheel { it.copy(saturation = value) }
-    }
-    EditSlider("Luminance", wheel.luminance, -100f..100f, offset(wheel.luminance), state::finishEdit) { value ->
-        updateWheel { it.copy(luminance = value) }
-    }
-    if (range != GradeRange.Global) {
-        EditSlider("Blending", grading.blending, 0f..100f, grading.blending.roundToInt().toString(), state::finishEdit) { value ->
-            updateGrading { it.copy(blending = value) }
+    key(range) {
+        HueSlider("Hue", wheel.hue, state::finishEdit) { value ->
+            updateWheel { it.copy(hue = value) }
         }
-        EditSlider("Balance", grading.balance, -100f..100f, offset(grading.balance), state::finishEdit) { value ->
-            updateGrading { it.copy(balance = value) }
+        EditSlider("Saturation", wheel.saturation, 0f..100f, SliderFormat.Number,
+            state::finishEdit, palette = SliderPalette.saturation(wheel.hue)) { value ->
+            updateWheel { it.copy(saturation = value) }
+        }
+        EditSlider("Luminance", wheel.luminance, -100f..100f, SliderFormat.Signed, state::finishEdit, palette = SliderPalette.tone) { value ->
+            updateWheel { it.copy(luminance = value) }
+        }
+        if (range != GradeRange.Global) {
+            EditSlider("Blending", grading.blending, 0f..100f, SliderFormat.Number, state::finishEdit,
+                defaultValue = defaultGradingBlending) { value ->
+                updateGrading { it.copy(blending = value) }
+            }
+            EditSlider("Balance", grading.balance, -100f..100f, SliderFormat.Signed, state::finishEdit) { value ->
+                updateGrading { it.copy(balance = value) }
+            }
         }
     }
 }
@@ -162,7 +166,7 @@ private fun GradingWheel(
 
 @Composable
 internal fun HueSlider(label: String, hue: Float, onFinish: () -> Unit, onChange: (Float) -> Unit) {
-    EditSlider(label, hue, 0f..359f, "${hue.roundToInt().mod(360)}°", onFinish, trackStart = 0f) { value ->
+    EditSlider(label, hue, 0f..359f, SliderFormat.Hue, onFinish, palette = SliderPalette.hue) { value ->
         onChange(value.roundToInt().toFloat())
     }
 }

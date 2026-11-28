@@ -44,8 +44,9 @@ internal enum class CurveChannel(val label: String) {
     }
 }
 
-internal enum class MixerColor {
-    Red, Orange, Yellow, Green, Aqua, Blue, Purple, Magenta;
+internal enum class MixerColor(val previewHue: Float) {
+    // The preview colors use the center angles from hue_ranges.wgsl.
+    Red(358f), Orange(25f), Yellow(60f), Green(115f), Aqua(180f), Blue(225f), Purple(280f), Magenta(330f);
 }
 
 internal data class MixerAdjustment(val hue: Float = 0f, val saturation: Float = 0f, val luminance: Float = 0f)
@@ -56,9 +57,12 @@ internal enum class GradeRange {
 
 internal data class GradeWheel(val hue: Float = 0f, val saturation: Float = 0f, val luminance: Float = 0f)
 
+internal const val defaultGradingBlending = 50f
+internal const val defaultSharpeningThreshold = 15f
+
 internal data class ColorGrading(
     val wheels: List<GradeWheel> = List(GradeRange.entries.size) { GradeWheel() },
-    val blending: Float = 50f,
+    val blending: Float = defaultGradingBlending,
     val balance: Float = 0f,
 ) {
     operator fun get(range: GradeRange): GradeWheel = wheels[range.ordinal]
@@ -94,7 +98,7 @@ internal data class Edit(
     val structure: Float = 0f,
     val dehaze: Float = 0f,
     val colorNoiseReduction: Float = 0f,
-    val sharpeningThreshold: Float = 15f,
+    val sharpeningThreshold: Float = defaultSharpeningThreshold,
     val grading: ColorGrading = ColorGrading(),
     val monochrome: Monochrome = Monochrome(),
     val lut: ColorLut = ColorLut(),

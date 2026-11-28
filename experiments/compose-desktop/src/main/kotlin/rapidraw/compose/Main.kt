@@ -312,6 +312,10 @@ private fun openEditor(initialFolder: Path?, layout: WorkspaceLayout, pattern: B
     initialFolder?.let { folder -> state.openFolder(folder, layout.photo.takeIf { folder == layout.folder }) }
 }
 
+internal const val defaultHealingBrushRadius = 0.014f
+internal const val defaultMaskBrushRadius = 0.035f
+internal const val defaultMaskBrushFeather = 0.55f
+
 internal class EditorState(
     private val viewport: NativeViewport,
     testPattern: Boolean,
@@ -455,7 +459,7 @@ internal class EditorState(
         private set
     var healingBrush by mutableStateOf(false)
         private set
-    var brushRadius by mutableFloatStateOf(0.014f)
+    var brushRadius by mutableFloatStateOf(defaultHealingBrushRadius)
         private set
     var selectedMask by mutableStateOf<Int?>(null)
         private set
@@ -481,9 +485,9 @@ internal class EditorState(
     val maskModelMegabytes get() = automaticMasks.modelMegabytes
     var showMaskOverlay by mutableStateOf(false)
         private set
-    var maskRadius by mutableFloatStateOf(0.035f)
+    var maskRadius by mutableFloatStateOf(defaultMaskBrushRadius)
         private set
-    var maskFeather by mutableFloatStateOf(0.55f)
+    var maskFeather by mutableFloatStateOf(defaultMaskBrushFeather)
         private set
     var eraseMask by mutableStateOf(false)
         private set

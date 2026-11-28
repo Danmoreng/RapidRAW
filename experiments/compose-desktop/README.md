@@ -43,6 +43,8 @@ Use **RAW profile** above the adjustment sliders to select the RAW rendering. EO
 
 The RGB histogram samples the current edit in sRGB and stays visible above the scrollable tools. **Clipping** marks clipped shadows in blue and clipped highlights in red. Click a tool panel's header to expand or collapse it. Open **Detail** for sharpening and separate luminance and color noise reduction. Raise **Sharpening threshold** to avoid sharpening weak details such as noise. Use **100%** to inspect a full-resolution RAW.
 
+Double-click a slider's track or thumb to reset it to its default. Click the displayed value to type a number. **Enter** or moving focus applies it, and **Esc** cancels the input. Decimal values accept a point or comma. Tone and color tracks show the direction of the adjustment.
+
 Use **White balance picker** on a developed RAW and click an area that should look neutral. This updates Temperature and Tint together. In **Curves**, RGB adjusts all three channels, and R, G and B adjust individual channels. Click the graph to add a point, drag to move it, or select an interior point and use **Remove point**. The **Color mixer** adjusts hue, saturation and luminance for each of eight overlapping color ranges. These adjustments are shared by the preview, histogram and export.
 
 In **Color grading**, select Shadows, Midtones, Highlights or Global. Drag the wheel to set hue and saturation, then adjust Luminance for the selected range. Blending controls the overlap of the tonal ranges and Balance shifts their weighting. Color grading is included when transferring the Color adjustment group or saving it in a preset.

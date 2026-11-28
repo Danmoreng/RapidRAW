@@ -7,7 +7,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.unit.dp
 import java.util.Locale
-import kotlin.math.roundToInt
+import androidx.compose.ui.graphics.Color
 
 @Composable
 internal fun LocalMasksPanel(state: EditorState) {
@@ -75,8 +75,11 @@ internal fun LocalMasksPanel(state: EditorState) {
     if (tool == MaskKind.Brush) {
         if (mask != null && state.maskCombine == null) Action("Eraser", state::toggleMaskEraser, selected = state.eraseMask)
         EditSlider("Brush diameter", state.maskRadius * 200f, 0.6f..40f,
-            "${(state.maskRadius * 200f).roundToInt()}%", {}) { state.resizeMaskBrush(it / 200f) }
-        EditSlider("Brush feather", state.maskFeather * 100f, 0f..100f, "${(state.maskFeather * 100f).roundToInt()}%", {}) {
+            SliderFormat.FinePercent, {}, defaultValue = defaultMaskBrushRadius * 200f) {
+            state.resizeMaskBrush(it / 200f)
+        }
+        EditSlider("Brush feather", state.maskFeather * 100f, 0f..100f, SliderFormat.Percent, {},
+            defaultValue = defaultMaskBrushFeather * 100f) {
             state.changeMaskBrushFeather(it / 100f)
         }
     }
@@ -109,7 +112,8 @@ internal fun LocalMasksPanel(state: EditorState) {
         }
         for ((rangeKind, name) in listOf(MaskKind.Color to "Color", MaskKind.Luminance to "Luminance")) {
             val sample = mask.ranges[rangeKind] ?: continue
-            MaskPercent("$name tolerance", sample.tolerance, 0f..100f, state::finishEdit) {
+            MaskPercent("$name tolerance", sample.tolerance, 0f..100f, state::finishEdit,
+                defaultValue = defaultMaskRangeTolerance) {
                 state.updateMaskTolerance(rangeKind, it)
             }
             if (mask.shape != MaskShape.Whole || mask.ranges.color != null && mask.ranges.luminance != null) {
@@ -118,24 +122,25 @@ internal fun LocalMasksPanel(state: EditorState) {
         }
         val gradient = mask.shape as? MaskShape.Gradient
         if (gradient?.kind == MaskKind.Radial) {
-            MaskPercent("Radial feather", gradient.feather, 0f..100f, state::finishEdit) { value ->
+            MaskPercent("Radial feather", gradient.feather, 0f..100f, state::finishEdit,
+                defaultValue = defaultRadialFeather) { value ->
                 state.updateMask(preview = true) { it.copy(shape = gradient.copy(feather = value)) }
             }
         }
-        MaskPercent("Opacity", mask.opacity, 0f..100f, state::finishEdit) { value ->
+        MaskPercent("Opacity", mask.opacity, 0f..100f, state::finishEdit, defaultValue = defaultMaskOpacity) { value ->
             state.updateMask(preview = true) { it.copy(opacity = value) }
         }
         EditSlider("Local exposure", mask.exposure, -5f..5f,
-            String.format(Locale.ROOT, "%+.2f EV", mask.exposure), state::finishEdit) { value ->
+            SliderFormat.Exposure, state::finishEdit, palette = SliderPalette.tone) { value ->
             state.updateMask(preview = true) { it.copy(exposure = value) }
         }
         MaskPercent("Local contrast", mask.contrast, -100f..100f, state::finishEdit) { value ->
             state.updateMask(preview = true) { it.copy(contrast = value) }
         }
-        MaskPercent("Local highlights", mask.highlights, -100f..100f, state::finishEdit) { value ->
+        MaskPercent("Local highlights", mask.highlights, -100f..100f, state::finishEdit, palette = SliderPalette.tone) { value ->
             state.updateMask(preview = true) { it.copy(highlights = value) }
         }
-        MaskPercent("Local shadows", mask.shadows, -100f..100f, state::finishEdit) { value ->
+        MaskPercent("Local shadows", mask.shadows, -100f..100f, state::finishEdit, palette = SliderPalette.tone) { value ->
             state.updateMask(preview = true) { it.copy(shadows = value) }
         }
         MaskPercent("Local saturation", mask.saturation, -100f..100f, state::finishEdit) { value ->
@@ -151,8 +156,10 @@ private fun MaskMessage(text: String) {
 }
 
 @Composable
-private fun MaskPercent(label: String, value: Float, range: ClosedFloatingPointRange<Float>, finish: () -> Unit,
-    change: (Float) -> Unit) {
-    val percent = value * 100f
-    EditSlider(label, percent, range, "${percent.roundToInt()}%", finish) { change(it / 100f) }
+private fun MaskPercent(
+    label: String, value: Float, range: ClosedFloatingPointRange<Float>, finish: () -> Unit,
+    defaultValue: Float = 0f, palette: List<Color> = emptyList(), change: (Float) -> Unit,
+) {
+    EditSlider(label, value * 100f, range, SliderFormat.Percent, finish,
+        defaultValue = defaultValue * 100f, palette = palette) { change(it / 100f) }
 }

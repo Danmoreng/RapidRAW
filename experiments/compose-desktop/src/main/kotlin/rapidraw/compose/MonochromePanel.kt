@@ -11,7 +11,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import java.awt.Container
-import kotlin.math.roundToInt
 
 private enum class PhotoFilter(val hue: Float, val strength: Float) {
     None(0f, 0f),
@@ -69,8 +68,8 @@ internal fun MonochromePanel(state: EditorState, photoViewport: Container) {
     HueSlider("Filter hue", mono.filterHue, state::finishEdit) { value ->
         state.changeMonochrome { it.copy(filterHue = value) }
     }
-    EditSlider("Filter strength", mono.filterStrength, 0f..100f, mono.filterStrength.roundToInt().toString(),
-        state::finishEdit, trackStart = 0f) { value ->
+    EditSlider("Filter strength", mono.filterStrength, 0f..100f, SliderFormat.Number,
+        state::finishEdit, palette = SliderPalette.saturation(mono.filterHue)) { value ->
         state.changeMonochrome { it.copy(filterStrength = value) }
     }
 }
@@ -82,7 +81,7 @@ internal fun MonochromeMixer(state: EditorState, workspace: WorkspaceUi, photoVi
     MonochromeChoice("Color range", MixerColor.entries, color, MixerColor::name, photoViewport) {
         workspace.update { copy(mixerColor = it) }
     }
-    EditSlider("Luminance", value, -100f..100f, offset(value), state::finishEdit) { changed ->
+    EditSlider("Luminance", value, -100f..100f, SliderFormat.Signed, state::finishEdit, palette = SliderPalette.tone) { changed ->
         state.changeMonochrome { mono ->
             mono.copy(mix = mono.mix.mapIndexed { index, current -> if (index == color.ordinal) changed else current })
         }
@@ -113,18 +112,18 @@ internal fun MonochromeToningPanel(state: EditorState, photoViewport: Container)
     HueSlider("Shadow hue", tone.shadowHue, state::finishEdit) { value ->
         updateTone { it.copy(shadowHue = value) }
     }
-    EditSlider("Shadow saturation", tone.shadowSaturation, 0f..100f, tone.shadowSaturation.roundToInt().toString(),
-        state::finishEdit, trackStart = 0f) { value ->
+    EditSlider("Shadow saturation", tone.shadowSaturation, 0f..100f, SliderFormat.Number,
+        state::finishEdit, palette = SliderPalette.saturation(tone.shadowHue)) { value ->
         updateTone { it.copy(shadowSaturation = value) }
     }
     HueSlider("Highlight hue", tone.highlightHue, state::finishEdit) { value ->
         updateTone { it.copy(highlightHue = value) }
     }
-    EditSlider("Highlight saturation", tone.highlightSaturation, 0f..100f, tone.highlightSaturation.roundToInt().toString(),
-        state::finishEdit, trackStart = 0f) { value ->
+    EditSlider("Highlight saturation", tone.highlightSaturation, 0f..100f, SliderFormat.Number,
+        state::finishEdit, palette = SliderPalette.saturation(tone.highlightHue)) { value ->
         updateTone { it.copy(highlightSaturation = value) }
     }
-    EditSlider("Toning balance", tone.balance, -100f..100f, offset(tone.balance), state::finishEdit) { value ->
+    EditSlider("Toning balance", tone.balance, -100f..100f, SliderFormat.Signed, state::finishEdit) { value ->
         updateTone { it.copy(balance = value) }
     }
 }

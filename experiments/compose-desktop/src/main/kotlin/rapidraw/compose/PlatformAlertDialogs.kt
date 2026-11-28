@@ -10,10 +10,12 @@ import androidx.compose.material3.LocalBasicAlertDialogOverride
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -56,6 +58,7 @@ private object WindowsAlertDialog : BasicAlertDialogOverride {
         // Fit the owned window before showing it. Resizing a transparent scene layer while it
         // records can cause Skiko's Direct3D renderer to re-enter the same recording.
         val state = rememberDialogState(initialBoundsProvider = contentBounds)
+        val sliderValueFocus = remember { mutableStateOf<FocusRequester?>(null) }
         val refit = remember(state) {
             { if (state.isInitialized) state.requestBounds(contentBounds) }
         }
@@ -66,7 +69,8 @@ private object WindowsAlertDialog : BasicAlertDialogOverride {
             decoration = WindowDecoration.Undecorated(),
             resizable = false,
             onPreviewKeyEvent = { event ->
-                if (properties.dismissOnBackPress && event.key == Key.Escape && event.type == KeyEventType.KeyDown) {
+                if (sliderValueFocus.value == null && properties.dismissOnBackPress &&
+                    event.key == Key.Escape && event.type == KeyEventType.KeyDown) {
                     onDismissRequest()
                     true
                 } else {
@@ -78,7 +82,9 @@ private object WindowsAlertDialog : BasicAlertDialogOverride {
                 modifier.widthIn(min = 280.dp, max = 560.dp).background(MaterialTheme.colorScheme.surface),
                 propagateMinConstraints = true,
             ) {
-                CompositionLocalProvider(LocalAlertDialogRefit provides refit, content = content)
+                CompositionLocalProvider(
+                    LocalAlertDialogRefit provides refit, LocalSliderValueFocus provides sliderValueFocus, content = content,
+                )
             }
         }
     }

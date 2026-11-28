@@ -14,10 +14,12 @@ internal enum class ExportDenoise(val label: String, val code: Int) {
     Bm3dVulkan("BM3D Vulkan", 2),
 }
 
+internal const val defaultJpegQuality = 94
+
 internal data class ExportOptions(
     val format: ExportFormat = ExportFormat.Jpeg,
     val longestEdge: Int = 0,
-    val jpegQuality: Int = 94,
+    val jpegQuality: Int = defaultJpegQuality,
     val filenameTemplate: String = ExportNameTemplate.DEFAULT,
     val metadata: ExportMetadata = ExportMetadata.None,
     val denoise: ExportDenoise = ExportDenoise.Off,

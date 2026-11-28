@@ -12,7 +12,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import java.awt.Container
-import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -74,8 +73,8 @@ internal fun LutPanel(state: EditorState, photoViewport: Container, importLut: (
                 state.finishEdit()
             }, enabled = !state.cropping, selected = selected.sceneReferred)
         }
-        EditSlider("Intensity", selected.intensity, 0f..100f, "${selected.intensity.roundToInt()}%",
-            state::finishEdit, trackStart = 0f) { value ->
+        EditSlider("Intensity", selected.intensity, 0f..100f, SliderFormat.Percent,
+            state::finishEdit, defaultValue = defaultLutIntensity) { value ->
             change { it.copy(intensity = value) }
         }
     }

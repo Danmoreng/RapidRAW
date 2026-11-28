@@ -93,7 +93,7 @@ internal sealed interface MaskShape {
     }
 
     data class Gradient(
-        override val kind: MaskKind, val start: MaskPoint, val end: MaskPoint, val feather: Float = 0.5f,
+        override val kind: MaskKind, val start: MaskPoint, val end: MaskPoint, val feather: Float = defaultRadialFeather,
     ) : MaskShape {
         override fun wire() = buildJsonObject {
             put("kind", kind.wire)
@@ -128,7 +128,11 @@ internal sealed interface MaskShape {
     }
 }
 
-internal data class RangeSample(val point: MaskPoint, val tolerance: Float = 0.20f) {
+internal const val defaultMaskRangeTolerance = 0.20f
+internal const val defaultRadialFeather = 0.5f
+internal const val defaultMaskOpacity = 1f
+
+internal data class RangeSample(val point: MaskPoint, val tolerance: Float = defaultMaskRangeTolerance) {
     fun wire() = buildJsonObject {
         put("point", point.wire())
         put("tolerance", tolerance)
@@ -183,7 +187,7 @@ internal data class LocalMask(
     val shape: MaskShape,
     val enabled: Boolean = true,
     val inverted: Boolean = false,
-    val opacity: Float = 1f,
+    val opacity: Float = defaultMaskOpacity,
     val exposure: Float = 0f,
     val contrast: Float = 0f,
     val highlights: Float = 0f,

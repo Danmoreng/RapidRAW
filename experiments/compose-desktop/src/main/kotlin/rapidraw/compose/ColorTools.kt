@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -197,11 +198,18 @@ private fun MixerPanel(state: EditorState, workspace: WorkspaceUi, photoViewport
         }
     }
     fun change(value: MixerAdjustment) = state.changeEdit(state.edit.withMixer(color, value))
-    EditSlider("Hue", value.hue, -100f..100f, offset(value.hue), state::finishEdit) { change(value.copy(hue = it)) }
-    EditSlider("Saturation", value.saturation, -100f..100f, offset(value.saturation), state::finishEdit) {
-        change(value.copy(saturation = it))
-    }
-    EditSlider("Luminance", value.luminance, -100f..100f, offset(value.luminance), state::finishEdit) {
-        change(value.copy(luminance = it))
+    key(color) {
+        EditSlider("Hue", value.hue, -100f..100f, SliderFormat.Signed, state::finishEdit,
+            palette = SliderPalette.hueShift(color.previewHue)) {
+            change(value.copy(hue = it))
+        }
+        EditSlider("Saturation", value.saturation, -100f..100f, SliderFormat.Signed, state::finishEdit,
+            palette = SliderPalette.saturation(color.previewHue)) {
+            change(value.copy(saturation = it))
+        }
+        EditSlider("Luminance", value.luminance, -100f..100f, SliderFormat.Signed, state::finishEdit,
+            palette = SliderPalette.tone) {
+            change(value.copy(luminance = it))
+        }
     }
 }

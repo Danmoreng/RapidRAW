@@ -16,9 +16,11 @@ internal value class LutId(val value: String) {
     }
 }
 
+internal const val defaultLutIntensity = 100f
+
 internal data class ColorLut(
     val asset: LutId? = null,
-    val intensity: Float = 100f,
+    val intensity: Float = defaultLutIntensity,
     val sceneReferred: Boolean = false,
 ) {
     fun writeNative(words: FloatArray, start: Int) {

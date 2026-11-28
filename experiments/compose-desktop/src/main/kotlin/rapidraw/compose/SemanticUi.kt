@@ -20,6 +20,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -68,6 +72,8 @@ internal fun SemanticQueryField(search: SemanticBrowser, focus: FocusRequester, 
 internal fun SemanticControls(state: EditorState, chooseModel: () -> Unit) {
     val search = state.semantic
     val status = search.status
+    var showSettings by remember { mutableStateOf(false) }
+    val showSetup = search.modelDirectory == null || search.downloadProgress != null
     val folder = state.folder?.takeIf { search.currentFolderOnly && state.catalogRoot != null }
     val scope = SemanticFilters(folder, state.minimumRating, state.flagFilter, state.colorFilter, state.captureFilter)
     val finishedCount = if (search.indexing) null else status?.indexed
@@ -79,39 +85,40 @@ internal fun SemanticControls(state: EditorState, chooseModel: () -> Unit) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Action("Current folder", { search.limitToFolder(!search.currentFolderOnly) },
                 enabled = state.catalogRoot != null, selected = folder != null)
-            search.selected?.let { photo -> Action("Find similar", { search.findSimilar(photo.id) }) }
             if (search.indexing) Action(if (search.pausingIndex) "Pausing…" else "Pause indexing", search::pause,
                 enabled = !search.pausingIndex)
-            else Action("Index photos", { search.index() },
-                enabled = search.modelDirectory != null && search.runtimeReady && !search.preparing && (status?.pending ?: 0) > 0)
+            else if ((status?.pending ?: 0) > 0) {
+                Action("Index photos", { search.index() },
+                    enabled = search.modelDirectory != null && search.runtimeReady && !search.preparing)
+            }
             if ((status?.failed ?: 0) > 0 && !search.indexing) {
                 Action("Retry failed", { search.index(retry = true) }, enabled = search.modelDirectory != null && search.runtimeReady)
             }
-            Action("Choose model folder…", chooseModel, enabled = !search.indexing && !search.preparing && !search.searching)
-            if (search.downloadProgress != null) {
-                Action(if (search.downloadPaused) "Pausing…" else "Pause download", search::pauseDownload,
-                    enabled = !search.downloadPaused)
-            } else if (search.modelDirectory == null) {
-                Action(if (search.downloadPaused) "Resume download" else "Download model · 1.8 GB",
-                    search::download, enabled = !search.preparing)
-            } else {
-                Action("Forget model folder", search::forget, enabled = !search.indexing && !search.preparing && !search.searching)
-            }
+            if (!showSetup) Action("Model settings", { showSettings = !showSettings }, selected = showSettings)
         }
-        if (search.runtimeReady) {
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                for (provider in search.providers) {
-                    Action(provider.label, { search.chooseProvider(provider) }, selected = search.requestedProvider == provider,
-                        enabled = !search.searching && !search.indexing && !search.preparing,
-                        description = "${provider.label} inference")
+        if (showSetup || showSettings) {
+            FlowRow(
+                Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background, RoundedCornerShape(6.dp)).padding(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                val canChangeModel = !search.indexing && !search.preparing && !search.searching
+                Action("Choose model folder…", chooseModel, enabled = canChangeModel)
+                if (search.downloadProgress != null) {
+                    Action(if (search.downloadPaused) "Pausing…" else "Pause download", search::pauseDownload,
+                        enabled = !search.downloadPaused)
+                } else if (search.modelDirectory == null) {
+                    Action(if (search.downloadPaused) "Resume download" else "Download model · 1.8 GB",
+                        search::download, enabled = !search.preparing)
+                } else {
+                    Action("Forget model folder", search::forget, enabled = canChangeModel)
                 }
-                search.actualProvider?.let { actual ->
-                    Box(Modifier.height(25.dp), contentAlignment = Alignment.CenterStart) {
-                        Detail(listOfNotNull("Inference ${actual.active.label}", actual.device).joinToString(" · "))
+                if (search.runtimeReady) {
+                    for (provider in search.providers) {
+                        Action(provider.label, { search.chooseProvider(provider) }, selected = search.requestedProvider == provider,
+                            enabled = canChangeModel, description = "${provider.label} inference")
                     }
                 }
             }
-            search.actualProvider?.fallback?.let { Detail("CPU fallback · $it") }
         }
         search.similar?.let { Detail("Similar to ${it.name}") }
         if (search.searching && search.photoResults.isNotEmpty()) Detail("Searching…")
@@ -132,9 +139,18 @@ internal fun SemanticControls(state: EditorState, chooseModel: () -> Unit) {
         }
         status?.let {
             if (it.total == 0) Detail("Import a photo folder into the catalogue to start indexing.")
-            else Detail("${it.indexed} indexed · ${it.pending} pending · ${it.failed} failed · ${it.unavailable} unavailable")
+            else {
+                val provider = search.actualProvider?.let { actual ->
+                    listOfNotNull("Inference ${actual.active.label}", actual.device).joinToString(" · ")
+                }
+                Detail(listOfNotNull(
+                    "${it.indexed} indexed · ${it.pending} pending · ${it.failed} failed · ${it.unavailable} unavailable",
+                    provider,
+                ).joinToString(" · "))
+            }
             it.failure?.let { failure -> Detail(failure, error = true) }
         }
+        search.actualProvider?.fallback?.let { Detail("CPU fallback · $it") }
     }
 }
 

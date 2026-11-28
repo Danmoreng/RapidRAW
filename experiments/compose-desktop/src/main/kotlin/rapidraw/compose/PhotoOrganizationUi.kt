@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -57,6 +58,7 @@ internal fun OrganizePhotosMenu(state: EditorState, targets: List<Photo>, viewpo
                 val existing = targets.singleOrNull()?.let(state::organizationOf)?.tags.orEmpty()
                 editor = TagEditor(targets.map { it.id }, existing)
             }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             for (label in PhotoColorLabel.entries) {
                 EditorDropdownItem(label.label, selected = label == commonLabel,
                     leading = { ColorLabelDot(label, accessible = false) }) {

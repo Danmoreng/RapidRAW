@@ -218,8 +218,9 @@ internal fun EditorScreen(
                 PhotoGrid(state, workspace, viewport.component, Modifier.weight(1f).fillMaxWidth(), chooseFolder,
                     relinkCatalog, backupCatalog, restoreCatalog, chooseModel) { showExport = true }
             } else {
+                EditorCommandBar(state) { showExport = true }
                 EditorPanels(state, viewport, workspace, Modifier.weight(1f).fillMaxWidth(),
-                    chooseFolder, chooseLut, { showExport = true }, fullscreen, toggleFullscreen)
+                    chooseFolder, chooseLut, fullscreen, toggleFullscreen)
             }
             state.exportProgress?.let { progress -> ExportStatus(progress, state.exportCancelling, state::cancelExport) }
             state.notice?.let { Detail(it) }
@@ -237,9 +238,39 @@ internal fun EditorScreen(
 }
 
 @Composable
+private fun EditorCommandBar(state: EditorState, showExport: () -> Unit) {
+    Island(Modifier.fillMaxWidth(), padding = 7.dp) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Action("← Gallery", { state.showLibrary(true) }, enabled = state.folder != null && !state.cropping,
+                description = "Back to gallery")
+            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                PanelTitle(state.selected?.name ?: if (state.pattern) "GPU test pattern" else "Preview",
+                    overflow = TextOverflow.MiddleEllipsis)
+                state.pixels?.let { pixels ->
+                    val status = when {
+                        state.cameraLoading -> "Loading camera JPEG…"
+                        state.comparison != Comparison.Off -> state.comparison.label
+                        else -> null
+                    }
+                    val size = "${pixels.sourceWidth} × ${pixels.sourceHeight}"
+                    Detail(listOfNotNull(size, status).joinToString(" · "), numeric = true)
+                }
+            }
+            if (!state.pattern) {
+                Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Action("Save", state::save, enabled = state.canSave)
+                    Action("Export…", showExport, enabled = state.canExport, primary = true)
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun EditorPanels(
     state: EditorState, viewport: NativeViewport, workspace: WorkspaceUi, modifier: Modifier,
-    chooseFolder: () -> Unit, chooseLut: () -> Unit, showExport: () -> Unit, fullscreen: Boolean, toggleFullscreen: () -> Unit,
+    chooseFolder: () -> Unit, chooseLut: () -> Unit, fullscreen: Boolean, toggleFullscreen: () -> Unit,
 ) {
     val libraryOpen = DockPanel.Library !in workspace.layout.hiddenDocks
     val adjustmentsOpen = DockPanel.Adjustments !in workspace.layout.hiddenDocks
@@ -291,7 +322,7 @@ private fun EditorPanels(
                 workspace.update { copy(adjustmentWidth = width.value) }
             }
             if (adjustmentsOpen) {
-                AdjustmentPanel(state, viewport, workspace, Modifier.width(adjustmentWidth).fillMaxHeight(), chooseLut, showExport)
+                AdjustmentPanel(state, viewport, workspace, Modifier.width(adjustmentWidth).fillMaxHeight(), chooseLut)
             }
         }
     }
@@ -485,61 +516,43 @@ private fun PreviewPanel(
         val photo = state.selected
         val message = state.gpuError ?: state.message
         val crop = state.cropDraft
-        Row(
-            modifier = Modifier.fillMaxWidth().height(38.dp).padding(horizontal = 3.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        FlowRow(
+            Modifier.fillMaxWidth().padding(horizontal = 3.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            val filename = photo?.name ?: if (state.pattern) "GPU test pattern" else "Preview"
-            Row(Modifier.width(85.dp), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                Action("←", { state.showLibrary(true) }, enabled = state.folder != null && crop == null,
-                    description = "Back to gallery")
-                state.session?.let { EditHistory(state, it, viewport.component) }
-            }
-            val comparisonStatus = when {
-                state.cameraLoading -> "Loading camera JPEG…"
-                state.comparison != Comparison.Off -> state.comparison.label
-                else -> null
-            }
-            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                PanelTitle(filename, overflow = TextOverflow.MiddleEllipsis)
-                state.pixels?.let {
-                    val size = "${it.sourceWidth} × ${it.sourceHeight}"
-                    Detail(if (comparisonStatus == null) size else "$size · $comparisonStatus", numeric = true)
-                }
-            }
-            Row(Modifier.width(85.dp), horizontalArrangement = Arrangement.spacedBy(3.dp, Alignment.End)) {
-                Action("↶", state::undo, enabled = crop == null && state.session?.canUndo == true, description = "Undo",
-                    horizontalPadding = 6.dp)
-                Action("↷", state::redo, enabled = crop == null && state.session?.canRedo == true, description = "Redo",
-                    horizontalPadding = 6.dp)
-                Action(if (fullscreen) "⤡" else "⛶", toggleFullscreen,
-                    description = if (fullscreen) "Exit fullscreen" else "Fullscreen", horizontalPadding = 6.dp)
-            }
-        }
-        if (crop != null || state.canZoom || state.canAdjust) {
-            FlowRow(
-                Modifier.fillMaxWidth().padding(horizontal = 3.dp),
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                verticalArrangement = Arrangement.spacedBy(3.dp),
-            ) {
-                if (state.drawingPerspective) {
+            when {
+                state.drawingPerspective -> Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     Action("Back to crop", state::cancelPerspectiveGuides)
                     Action(if (state.solvingPerspective) "Calculating…" else "Preview correction", state::previewPerspective,
                         primary = true, enabled = !state.solvingPerspective && state.perspectiveGuides.size != 1)
-                } else if (crop != null) {
+                }
+                crop != null -> Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     Action("Cancel", state::cancelCrop, description = "Cancel crop")
                     Action("Apply", state::applyCrop, primary = true, description = "Apply crop")
-                } else {
+                }
+                state.canZoom || state.canAdjust -> Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     if (state.canCompare) ComparisonMenu(state, viewport.component)
                     if (state.canZoom) ZoomMenu(state.viewTransform.zoom, viewport.component, state::setZoom)
-                    Action(if (state.guides) "Hide grid" else "Show grid", state::toggleGuides, selected = state.guides)
+                    Action("Grid", state::toggleGuides, selected = state.guides,
+                        description = if (state.guides) "Hide grid" else "Show grid")
+                }
+            }
+            if (crop == null && (state.canZoom || state.canAdjust) && (state.session != null || state.canHeal || state.healingBrush)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     if (state.session != null) Action("Crop", state::beginCrop, enabled = state.canAdjust)
                     if (state.canHeal || state.healingBrush) {
                         Action("Heal", if (state.healingBrush) state::finishHealing else state::beginHealing,
                             selected = state.healingBrush, enabled = !state.findingHealingSource, description = "Healing brush")
                     }
                 }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Action("↶", state::undo, enabled = crop == null && state.session?.canUndo == true, description = "Undo")
+                Action("↷", state::redo, enabled = crop == null && state.session?.canRedo == true, description = "Redo")
+                state.session?.let { EditHistory(state, it, viewport.component) }
+                Action(if (fullscreen) "⤡" else "⛶", toggleFullscreen,
+                    description = if (fullscreen) "Exit fullscreen" else "Fullscreen")
             }
         }
         if (state.drawingPerspective) {
@@ -840,10 +853,11 @@ private fun CullPanel(
 @Composable
 private fun AdjustmentPanel(
     state: EditorState, viewport: NativeViewport, workspace: WorkspaceUi, modifier: Modifier,
-    chooseLut: () -> Unit, showExport: () -> Unit,
+    chooseLut: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     Island(modifier, padding = 8.dp, spacing = 6.dp) {
+        PanelTitle("Adjustments")
         if (state.folder != null || state.pattern) {
             val histogram = viewport.histogram
             HistogramPlot(histogram)
@@ -923,11 +937,6 @@ private fun AdjustmentPanel(
                     thickness = 5.dp,
                 ),
             )
-        }
-        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Action("Save", state::save, enabled = state.canSave)
-            Action("Export…", showExport, enabled = state.canExport)
         }
     }
 }
@@ -1320,20 +1329,29 @@ internal fun EditorDropdownItem(
         val update by rememberUpdatedState(onHighlight)
         LaunchedEffect(hovered, focused, enabled) { update(enabled && (hovered || focused)) }
     }
+    val background = when {
+        enabled && (hovered || focused) -> colors.primary.copy(alpha = 0.18f)
+        selected -> colors.primary.copy(alpha = 0.08f)
+        else -> Color.Transparent
+    }
     Box(
         Modifier.fillMaxWidth().height(30.dp).clip(RoundedCornerShape(4.dp))
-            .background(if (enabled && (hovered || focused)) colors.primary.copy(alpha = 0.12f) else Color.Transparent)
+            .background(background)
             .hoverable(interactions, enabled = enabled)
             .clickable(interactionSource = interactions, indication = null, enabled = enabled, onClick = onClick)
             .semantics { this.selected = selected }
             .padding(horizontal = 7.dp),
         contentAlignment = Alignment.CenterStart,
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             leading?.invoke()
-            Text(label, color = if (enabled) colors.onSurface else colors.onSurfaceVariant.copy(alpha = 0.7f),
+            Text(label, Modifier.weight(1f), color = if (enabled) colors.onSurface else colors.onSurfaceVariant.copy(alpha = 0.7f),
                 style = MaterialTheme.typography.labelMedium, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (selected) {
+                Text("✓", color = colors.primary, style = MaterialTheme.typography.labelMedium)
+            }
         }
     }
 }
@@ -1628,16 +1646,22 @@ internal fun Action(
 ) {
     val colors = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(6.dp)
+    val emphasized = primary && enabled
+    val background = when {
+        emphasized -> colors.primary
+        selected && enabled -> colors.primary.copy(alpha = 0.14f)
+        else -> colors.surfaceVariant
+    }
     Box(
         Modifier.height(25.dp).clip(shape)
-            .background(if (primary) colors.primary else colors.surfaceVariant)
+            .background(background)
             .border(1.dp, if (selected) colors.primary else colors.outlineVariant, shape)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .semantics { description?.let { contentDescription = it } }
             .padding(horizontal = horizontalPadding),
         contentAlignment = Alignment.Center,
     ) {
-        val tint = if (primary) colors.onPrimary else colors.onSurface
+        val tint = if (emphasized) colors.onPrimary else colors.onSurface
         Text(label, color = tint.copy(alpha = if (enabled) 1f else 0.4f), style = MaterialTheme.typography.labelMedium)
     }
 }

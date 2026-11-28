@@ -1009,6 +1009,14 @@ internal class EditorState(
         if (folderPhotos.isNotEmpty()) updateFilteredPhotos()
     }
 
+    fun clearGalleryFilters() {
+        minimumRating = 0
+        flagFilter = FlagFilter.All
+        colorFilter = null
+        captureFilter = CaptureMetadata()
+        if (folderPhotos.isNotEmpty()) updateFilteredPhotos()
+    }
+
     private fun matchesSearch(photo: Photo, query: String): Boolean = photo.name.contains(query, ignoreCase = true) ||
         photo.capture.matchesText(query) || organizationOf(photo).tags.any { it.contains(query, ignoreCase = true) }
 

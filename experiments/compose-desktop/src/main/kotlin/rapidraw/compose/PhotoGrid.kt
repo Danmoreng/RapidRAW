@@ -14,14 +14,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
@@ -32,6 +30,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollbarAdapter
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -77,90 +76,54 @@ internal fun PhotoGrid(
     val focus = remember { FocusRequester() }
     val searchFocus = remember { FocusRequester() }
     val table = workspace.layout.photoTable
-    val count = state.marked.size.takeIf { it > 0 } ?: if (state.selected != null) 1 else 0
-    val hidden = state.marked.size - state.photos.count { it.id in state.marked }
     val contentSearch = state.semantic.visible
+    var showFilters by remember { mutableStateOf(false) }
     Island(modifier.onPreviewKeyEvent {
         if (it.type == KeyEventType.KeyDown && it.key == Key.F && it.isCtrlPressed) {
             searchFocus.requestFocus()
             true
         } else false
-    }, padding = 8.dp) {
-        Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(
-                Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
+    }, padding = 10.dp) {
+        Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                Modifier.width(190.dp).fillMaxHeight().clip(RoundedCornerShape(7.dp))
+                    .background(colors.background).padding(7.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Action("Open folder…", chooseFolder, enabled = !state.catalogImporting)
-                Action("Catalogue", { state.showCatalog(!state.catalogExpanded) }, selected = state.catalogExpanded)
-                Text(state.folder?.name ?: "Library", color = colors.onSurface, style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.widthIn(max = 220.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                val total = if (contentSearch) state.semantic.photoResults.size else state.photos.size
-                val totalLabel = if (total == 1) "1 photo" else "$total photos"
-                val selection = "$count selected" + if (hidden > 0) " ($hidden hidden)" else ""
-                Text(if (contentSearch) totalLabel else "$totalLabel · $selection",
-                    color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-                Spacer(Modifier.weight(1f))
-                if (contentSearch) {
-                    Action("Editor", { state.semantic.selected?.let(state::openSemanticPhoto) },
-                        enabled = state.semantic.selected != null && !state.catalogImporting)
-                } else {
-                    Action("Grid", { workspace.update { copy(photoTable = false) } }, selected = !table)
-                    Action("List", { workspace.update { copy(photoTable = true) } }, selected = table)
-                    Action("Editor", { state.showLibrary(false) }, enabled = state.selected != null && !state.catalogImporting)
-                    EditMenu(state, viewport)
-                    Action("Save all", state::saveAll, enabled = state.canSaveAll)
-                    Action("Export…", showExport, enabled = state.canExport)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Action("Open folder…", chooseFolder, enabled = !state.catalogImporting)
+                    Action("Catalogue", { state.showCatalog(!state.catalogExpanded) }, selected = state.catalogExpanded)
                 }
+                FolderSources(workspace, state.folder, { state.openFolder(it) }, Modifier.fillMaxWidth().weight(1f))
             }
-            if (state.catalogExpanded) {
-                CatalogPanel(state, relinkCatalog, backupCatalog, restoreCatalog)
-            }
-            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (contentSearch) SemanticQueryField(state.semantic, searchFocus, state::openSemanticPhoto)
-                else PhotoSearch(state, searchFocus)
-                Action("Content search", { state.semantic.show(!contentSearch) }, selected = contentSearch)
-                if (!contentSearch) {
-                    SortPhotosMenu(state, viewport)
-                    Action("Compare photos", state::beginCulling, enabled = state.canCullSelection,
-                        description = "Compare two to six selected photos")
-                    state.selected?.takeIf { it.catalogVersion != null }?.let { photo ->
-                        Action("Find similar", { state.semantic.findSimilar(photo.id) })
+            Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(Modifier.weight(1f)) {
+                        Text(state.folder?.name ?: "Gallery", color = colors.onSurface,
+                            style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        val total = if (contentSearch) state.semantic.photoResults.size else state.photos.size
+                        val unit = if (contentSearch) "result" else "photo"
+                        Detail(if (total == 1) "1 $unit" else "$total ${unit}s")
                     }
+                    if (!contentSearch) GalleryViewMenu(workspace, viewport)
                 }
-                RatingFilter(state, viewport)
-                GridFlagFilter(state, viewport)
-                ColorLabelsFilter(state, viewport)
-                if (contentSearch || state.catalogRoot != null) {
-                    val choices = if (contentSearch && !state.semantic.currentFolderOnly) {
-                        state.semantic.captureChoices
-                    } else {
-                        state.folderCaptureChoices
-                    }
-                    CaptureFilters(state, viewport, choices)
+                if (state.catalogExpanded) CatalogPanel(state, relinkCatalog, backupCatalog, restoreCatalog)
+                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (contentSearch) SemanticQueryField(state.semantic, searchFocus, state::openSemanticPhoto)
+                    else PhotoSearch(state, searchFocus)
+                    Action("Content search", { state.semantic.show(!contentSearch) }, selected = contentSearch)
+                    if (!contentSearch) SortPhotosMenu(state, viewport)
+                    val active = activeGalleryFilters(state, contentSearch)
+                    Action(if (active == 0) "Filters" else "Filters ($active)",
+                        { showFilters = !showFilters }, selected = showFilters,
+                        description = if (showFilters) "Hide gallery filters" else "Show gallery filters")
                 }
-                if (!contentSearch) {
-                    Action("Pick", { state.flagSelected(PhotoFlag.Pick) }, enabled = state.canApplyEdits)
-                    Action("Reject", { state.flagSelected(PhotoFlag.Reject) }, enabled = state.canApplyEdits)
-                    Action("Clear flag", { state.flagSelected(PhotoFlag.None) }, enabled = state.canApplyEdits)
-                    OrganizePhotosMenu(state, state.markedPhotos.ifEmpty { listOfNotNull(state.selected) }, viewport)
-                }
-            }
-            if (contentSearch) SemanticControls(state, chooseModel)
-            val metadata = state.selected?.let(state::metadataOf)
-            val capture = metadata?.let {
-                listOfNotNull(it.settings.takeIf(String::isNotEmpty), it.captureLabel)
-                    .joinToString(" · ")
-            }.orEmpty()
-            if (!contentSearch && !table && capture.isNotEmpty()) Text(capture, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-            Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                if (workspace.layout.sources.isNotEmpty()) {
-                    FolderSources(workspace, state.folder, { state.openFolder(it) },
-                        Modifier.width(196.dp).fillMaxHeight().clip(RoundedCornerShape(6.dp))
-                            .background(colors.background).padding(4.dp))
-                }
-                val content = Modifier.weight(1f).fillMaxHeight()
+                if (showFilters) GalleryFilters(state, viewport)
+                if (contentSearch) SemanticControls(state, chooseModel)
+                val content = Modifier.weight(1f).fillMaxWidth()
                 when {
                     contentSearch -> SemanticResults(state, content)
                     state.photos.isEmpty() -> Text(state.message ?: "Open a photo folder.", content,
@@ -168,12 +131,124 @@ internal fun PhotoGrid(
                     table -> PhotoTable(state, focus, content)
                     else -> GalleryTiles(state, focus, content)
                 }
+                if (!contentSearch && !table) {
+                    state.selected?.let(state::metadataOf)?.let { metadata ->
+                        val capture = listOfNotNull(metadata.settings.takeIf(String::isNotEmpty), metadata.captureLabel)
+                            .joinToString(" · ")
+                        if (capture.isNotEmpty()) {
+                            Text(capture, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+                GallerySelectionBar(state, viewport, showExport)
             }
         }
     }
     LaunchedEffect(table, contentSearch) {
         if (contentSearch) searchFocus.requestFocus()
         else if (state.photos.isNotEmpty()) focus.requestFocus()
+    }
+}
+
+@Composable
+private fun GalleryViewMenu(workspace: WorkspaceUi, viewport: Container) {
+    val table = workspace.layout.photoTable
+    var open by remember { mutableStateOf(false) }
+    Box {
+        Action(if (table) "List view ▾" else "Grid view ▾", { open = true }, selected = open)
+        EditorDropdown(open, { open = false }, viewport, Modifier.width(140.dp)) {
+            EditorDropdownItem("Grid view", selected = !table) {
+                open = false
+                workspace.update { copy(photoTable = false) }
+            }
+            EditorDropdownItem("List view", selected = table) {
+                open = false
+                workspace.update { copy(photoTable = true) }
+            }
+        }
+    }
+}
+
+private fun activeGalleryFilters(state: EditorState, contentSearch: Boolean): Int {
+    val capture = if (contentSearch || state.catalogRoot != null) state.captureFilter else CaptureMetadata()
+    return listOf(state.minimumRating > 0, state.flagFilter != FlagFilter.All, state.colorFilter != null,
+        capture.date != null, capture.camera != null, capture.lens != null).count { it }
+}
+
+@Composable
+private fun GalleryFilters(state: EditorState, viewport: Container) {
+    val search = state.semantic
+    FlowRow(
+        Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background, RoundedCornerShape(6.dp))
+            .padding(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        RatingFilter(state, viewport)
+        GridFlagFilter(state, viewport)
+        ColorLabelsFilter(state, viewport)
+        if (search.visible || state.catalogRoot != null) {
+            val choices = if (search.visible && !search.currentFolderOnly) search.captureChoices
+                else state.folderCaptureChoices
+            CaptureFilters(state, viewport, choices)
+        }
+        if (activeGalleryFilters(state, search.visible) > 0) {
+            Action("Clear filters", state::clearGalleryFilters)
+        }
+    }
+}
+
+@Composable
+private fun GallerySelectionBar(state: EditorState, viewport: Container, showExport: () -> Unit) {
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        val search = state.semantic
+        val selectedPhoto = if (search.visible) search.selected else state.selected
+        val count = if (search.visible) {
+            if (selectedPhoto == null) 0 else 1
+        } else state.marked.size.takeIf { it > 0 } ?: if (selectedPhoto == null) 0 else 1
+        val hidden = if (search.visible) 0 else state.marked.size - state.photos.count { it.id in state.marked }
+        FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Detail(if (hidden == 0) "$count selected" else "$count selected ($hidden hidden)")
+            if (search.visible) {
+                selectedPhoto?.let { Action("Find similar", { search.findSimilar(it.id) }) }
+            } else {
+                Action("Compare photos", state::beginCulling, enabled = state.canCullSelection,
+                    description = "Compare two to six selected photos")
+                selectedPhoto?.takeIf { it.catalogVersion != null }?.let {
+                    Action("Find similar", { search.findSimilar(it.id) })
+                }
+                GalleryFlagMenu(state, viewport)
+                OrganizePhotosMenu(state, state.markedPhotos.ifEmpty { listOfNotNull(selectedPhoto) }, viewport)
+                EditMenu(state, viewport)
+            }
+        }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Action("Open editor", {
+                if (search.visible) selectedPhoto?.let(state::openSemanticPhoto) else state.showLibrary(false)
+            }, enabled = selectedPhoto != null && !state.catalogImporting)
+            if (!search.visible) Action("Export…", showExport, enabled = state.canExport, primary = true)
+        }
+    }
+}
+
+@Composable
+private fun GalleryFlagMenu(state: EditorState, viewport: Container) {
+    var open by remember { mutableStateOf(false) }
+    val current = if (state.markedPhotos.isEmpty()) state.selected?.let(state::flagOf)
+        else state.markedPhotos.map(state::flagOf).distinct().singleOrNull()
+    Box {
+        Action("Flag ▾", { open = true }, enabled = state.canApplyEdits, selected = open)
+        EditorDropdown(open, { open = false }, viewport, Modifier.width(144.dp)) {
+            for ((flag, label) in listOf(PhotoFlag.Pick to "Pick", PhotoFlag.Reject to "Reject", PhotoFlag.None to "Clear flag")) {
+                EditorDropdownItem(label, selected = flag == current) {
+                    open = false
+                    state.flagSelected(flag)
+                }
+            }
+        }
     }
 }
 
@@ -345,7 +420,7 @@ private fun PhotoSearch(state: EditorState, focus: FocusRequester) {
     val catalogue = state.catalogRoot != null
     BasicTextField(
         state.photoSearch, state::searchPhotos,
-        modifier = Modifier.width(151.dp).height(25.dp).clip(shape)
+        modifier = Modifier.width(210.dp).height(25.dp).clip(shape)
             .background(colors.surfaceVariant).border(1.dp, colors.outlineVariant, shape)
             .focusRequester(focus).semantics {
                 contentDescription = if (catalogue) "Search photos by filename, tag or EXIF"

@@ -75,7 +75,6 @@ internal enum class EditorIcon(outline: String) {
     Edits("M4 6 H20 M4 12 H20 M4 18 H20 M8 4 V8 M16 10 V14 M11 16 V20"),
     Settings("M10 2 H14 L14.7 5.1 L17 6.4 L20 5.5 L22 9 L19.7 11 V13 L22 15 L20 18.5 L17 17.6 L14.7 18.9 L14 22 H10 L9.3 18.9 L7 17.6 L4 18.5 L2 15 L4.3 13 V11 L2 9 L4 5.5 L7 6.4 L9.3 5.1 Z M15 12 A3 3 0 1 1 9 12 A3 3 0 1 1 15 12 Z"),
     Cancel("M6 6 L18 18 M18 6 L6 18"),
-    Confirm("M4 12 L9 17 L20 6"),
     RotateLeft("M4 4 V10 H10 M4 10 A8 8 0 1 1 5 17"),
     RotateRight("M20 4 V10 H14 M20 10 A8 8 0 1 0 19 17"),
     ;

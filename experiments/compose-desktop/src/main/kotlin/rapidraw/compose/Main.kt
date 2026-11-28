@@ -54,12 +54,8 @@ fun main(args: Array<String>) {
     }
     // The renderers own their canvases. AWT must not paint over them during a resize.
     System.setProperty("sun.awt.noerasebackground", "true")
-    // Skiko's Direct3D redraw can crash when Compose opens a separate popup window.
-    if (Platform.isWindows() && Platform.isIntel() && Platform.is64Bit() && System.getProperty("skiko.renderApi") == null) {
-        System.setProperty("skiko.renderApi", "OPENGL")
-    }
-    // Dropdowns need their own window to appear above the native Vulkan canvas.
-    System.setProperty("compose.layers.type", "WINDOW")
+    // Windows hosts the editor's dropdowns and dialogs separately. Keep small text menus on their own Compose canvas.
+    if (!Platform.isWindows()) System.setProperty("compose.layers.type", "WINDOW")
     val pattern = args.singleOrNull() == "--test-pattern"
     val initialFolder = args.singleOrNull()?.takeUnless { pattern }?.let(Path::of)
     require(args.size <= 1) { "Pass one photo folder or --test-pattern." }
@@ -161,8 +157,10 @@ private fun openEditor(initialFolder: Path?, layout: WorkspaceLayout, pattern: B
     val compose = ComposePanel().apply {
         background = windowBackground
         setContent {
-            EditorScreen(state, viewport, workspace, chooseFolder, chooseLut, exportFolder, relinkCatalog,
-                backupCatalog, restoreCatalog, chooseModel, fullscreen, toggleFullscreen)
+            PlatformAlertDialogs {
+                EditorScreen(state, viewport, workspace, chooseFolder, chooseLut, exportFolder, relinkCatalog,
+                    backupCatalog, restoreCatalog, chooseModel, fullscreen, toggleFullscreen)
+            }
         }
     }
     window.contentPane = object : JLayeredPane() {

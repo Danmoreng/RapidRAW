@@ -8,6 +8,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.awt.ComposePanel
 import androidx.compose.ui.graphics.ImageBitmap
+import com.sun.jna.Native
 import com.sun.jna.Platform
 import java.awt.Color
 import java.awt.Dimension
@@ -78,6 +79,24 @@ internal enum class ExportFormat(val extension: String, val code: Int) {
     Tiff("tiff", 1),
 }
 
+private fun enterPhotoFullscreen(window: JFrame): () -> Unit {
+    if (Platform.isWindows()) {
+        // Keep the same HWND and desktop display mode across the transition.
+        val saved = nativeImages.photo_fullscreen_enter(Native.getWindowPointer(window))
+            ?: error(nativeImages.image_error() ?: "Could not open the fullscreen photo.")
+        return { checkNative(nativeImages.photo_fullscreen_exit(saved), "Could not restore the photo window.") }
+    }
+    val device = window.graphicsConfiguration.device
+    val bounds = window.bounds
+    val extendedState = window.extendedState
+    device.fullScreenWindow = window
+    return {
+        device.fullScreenWindow = null
+        if (extendedState == Frame.NORMAL) window.bounds = bounds
+        window.extendedState = extendedState
+    }
+}
+
 private fun openEditor(initialFolder: Path?, layout: WorkspaceLayout, pattern: Boolean, defaults: CameraDefaults) {
     val windowBackground = Color(windowBackgroundRgb)
     val window = JFrame("RapidRAW Compose Desktop").apply {
@@ -85,6 +104,7 @@ private fun openEditor(initialFolder: Path?, layout: WorkspaceLayout, pattern: B
         rootPane.background = windowBackground
     }
     lateinit var state: EditorState
+    lateinit var toggleFullscreen: () -> Unit
     val viewport = NativeViewport(
         onFailure = { state.gpuError = it },
         onClosed = { window.dispose() },
@@ -92,6 +112,7 @@ private fun openEditor(initialFolder: Path?, layout: WorkspaceLayout, pattern: B
         onHorizon = { line, finish -> state.updateHorizon(line, finish) },
         onPerspectiveLine = { line, finish -> state.updatePerspectiveLine(line, finish) },
         onFocusPhoto = { state.focusPhoto() },
+        onExitPhotoFullscreen = { toggleFullscreen() },
         onFocusCull = { state.focusCull(it) },
         onSplitChange = { state.moveComparison(it) },
         onViewChange = { state.changeView(it) },
@@ -102,18 +123,33 @@ private fun openEditor(initialFolder: Path?, layout: WorkspaceLayout, pattern: B
     )
     state = EditorState(viewport, pattern, defaults)
     val workspace = WorkspaceUi(layout)
-    var fullscreen by mutableStateOf(false)
-    var fullscreenDevice: java.awt.GraphicsDevice? = null
-    val toggleFullscreen = {
-        if (fullscreen) {
-            fullscreenDevice?.fullScreenWindow = null
-            fullscreenDevice = null
-            fullscreen = false
-        } else {
-            val device = window.graphicsConfiguration.device
-            fullscreenDevice = device
-            fullscreen = true
-            device.fullScreenWindow = window
+    var restoreFullscreen: (() -> Unit)? = null
+    fun layoutWindow() {
+        if (!window.isDisplayable) return
+        window.invalidate()
+        window.validate()
+        window.rootPane.doLayout()
+        window.contentPane.doLayout()
+        window.repaint()
+    }
+    toggleFullscreen = {
+        val restore = restoreFullscreen
+        if (restore != null) {
+            val result = runCatching(restore)
+            restoreFullscreen = null
+            state.showPhotoFullscreen(false)
+            layoutWindow()
+            EventQueue.invokeLater(::layoutWindow)
+            result.onFailure { state.showNotice(it.message ?: "Could not restore the photo window.") }
+        } else if (state.canShowPhotoFullscreen) {
+            state.showPhotoFullscreen(true)
+            runCatching { enterPhotoFullscreen(window) }
+                .onSuccess { restoreFullscreen = it }
+                .onFailure {
+                    state.showPhotoFullscreen(false)
+                    state.showNotice(it.message ?: "Could not open the fullscreen photo.")
+                }
+            layoutWindow()
         }
     }
 
@@ -162,7 +198,7 @@ private fun openEditor(initialFolder: Path?, layout: WorkspaceLayout, pattern: B
         setContent {
             PlatformAlertDialogs {
                 EditorScreen(state, viewport, workspace, chooseFolder, chooseLut, exportFolder, relinkCatalog,
-                    backupCatalog, restoreCatalog, chooseModel, fullscreen, toggleFullscreen)
+                    backupCatalog, restoreCatalog, chooseModel, toggleFullscreen)
             }
         }
     }
@@ -186,31 +222,33 @@ private fun openEditor(initialFolder: Path?, layout: WorkspaceLayout, pattern: B
             override fun actionPerformed(event: ActionEvent) = action()
         })
     }
-    bind("ctrl O", { !state.catalogImporting }, chooseFolder)
+    val editorOrGallery = { !state.settingsVisible && !state.photoFullscreen }
+    bind("ctrl O", { !state.catalogImporting && editorOrGallery() }, chooseFolder)
     bind("ctrl S") { if (state.libraryVisible || state.cullPhotos != null) state.saveAll() else state.save() }
-    bind("ctrl G", { !state.cropping }) {
+    bind("ctrl G", { !state.cropping && editorOrGallery() }) {
         if (state.cullPhotos != null) state.endCulling() else state.showLibrary(!state.libraryVisible)
     }
     bind("ctrl Z", action = state::undo)
     bind("ctrl Y", action = state::redo)
-    bind("released B", { !dialogs.active && !state.libraryVisible && state.cullPhotos == null && state.canCompare },
+    bind("released B", { !dialogs.active && editorOrGallery() && !state.libraryVisible && state.cullPhotos == null && state.canCompare },
         state::toggleBeforeAfter)
-    bind("F", { !state.libraryVisible && !dialogs.active }, toggleFullscreen)
-    val docksVisible = { !state.libraryVisible && state.cullPhotos == null && !dialogs.active }
+    bind("F", { !dialogs.active && (state.photoFullscreen || state.canShowPhotoFullscreen) }, toggleFullscreen)
+    val docksVisible = { editorOrGallery() && !state.libraryVisible && state.cullPhotos == null && !dialogs.active }
     bind("released F6", docksVisible) { workspace.toggleDock(DockPanel.Filmstrip) }
     bind("released F7", docksVisible) { workspace.toggleDock(DockPanel.Library) }
     bind("released F8", docksVisible) { workspace.toggleDock(DockPanel.Adjustments) }
     bind("ESCAPE", {
         state.cropping || state.healingBrush || state.pickingWhiteBalance || state.comparison != Comparison.Off || state.cullPhotos != null ||
-            fullscreen || (!state.libraryVisible && !state.pattern && state.folder != null)
+            state.photoFullscreen || state.settingsVisible || (!state.libraryVisible && !state.pattern && state.folder != null)
     }) {
         when {
+            state.photoFullscreen -> toggleFullscreen()
+            state.settingsVisible -> state.showSettings(false)
             state.cullPhotos != null -> state.endCulling()
             state.cropping -> state.cancelCrop()
             state.healingBrush -> state.finishHealing()
             state.pickingWhiteBalance -> state.toggleWhiteBalancePicker()
             state.comparison != Comparison.Off -> state.selectComparison(Comparison.Off)
-            fullscreen -> toggleFullscreen()
             else -> state.showLibrary(true)
         }
     }
@@ -230,7 +268,7 @@ private fun openEditor(initialFolder: Path?, layout: WorkspaceLayout, pattern: B
     window.setLocationRelativeTo(null)
     window.addComponentListener(object : ComponentAdapter() {
         override fun componentResized(event: ComponentEvent) {
-            if (!fullscreen && window.extendedState == Frame.NORMAL) normalSize = window.size
+            if (!state.photoFullscreen && window.extendedState == Frame.NORMAL) normalSize = window.size
         }
     })
     if (layout.maximized) window.extendedState = Frame.MAXIMIZED_BOTH
@@ -239,7 +277,7 @@ private fun openEditor(initialFolder: Path?, layout: WorkspaceLayout, pattern: B
     fun closeEditor() {
         if (closing) return
         closing = true
-        if (fullscreen) toggleFullscreen()
+        if (state.photoFullscreen) toggleFullscreen()
         val windowState = window.extendedState
         val size = if (windowState == Frame.NORMAL) window.size else normalSize
         val saved = workspace.layout.copy(
@@ -352,6 +390,13 @@ internal class EditorState(
         private set
     var libraryVisible by mutableStateOf(false)
         private set
+    var settingsVisible by mutableStateOf(false)
+        private set
+    var photoFullscreen by mutableStateOf(false)
+        private set
+    private var fullscreenTransform = PreviewTransform()
+    val canShowPhotoFullscreen: Boolean get() = !libraryVisible && !settingsVisible &&
+        cullPhotos == null && !cropping && (canZoom || pattern && gpuError == null)
     private var selectionAnchor: PhotoId? = null
     var cullPhotos by mutableStateOf<List<Photo>?>(null)
         private set
@@ -535,6 +580,7 @@ internal class EditorState(
         presetPreview = null
         exitHealing()
         stopMasks()
+        fullscreenTransform = PreviewTransform()
         raw.update(generation)
         previewJob?.cancel()
         cameraJob?.cancel()
@@ -876,8 +922,28 @@ internal class EditorState(
             session?.finish()
         }
         libraryVisible = show
-        viewport.component.isVisible = !show
+        updateViewportVisibility()
         if (!show && pixels == null && previewJob?.isActive != true) selected?.let(::loadSelection)
+        refreshViewport()
+        focusPhoto()
+    }
+
+    fun showSettings(show: Boolean) {
+        if (show == settingsVisible || cropping || cullPhotos != null || photoFullscreen) return
+        settingsVisible = show
+        updateViewportVisibility()
+        if (show) semantic.refresh()
+        if (!show) refreshViewport()
+        focusPhoto()
+    }
+
+    private fun updateViewportVisibility() {
+        viewport.component.isVisible = !libraryVisible && !settingsVisible
+    }
+
+    fun showPhotoFullscreen(show: Boolean) {
+        photoFullscreen = show
+        if (show) fullscreenTransform = PreviewTransform()
         refreshViewport()
         focusPhoto()
     }
@@ -992,7 +1058,7 @@ internal class EditorState(
         focusedCull = initialFocus
         libraryVisible = false
         message = null
-        viewport.component.isVisible = true
+        updateViewportVisibility()
         refreshViewport()
         focusPhoto()
         previewJob = io.launch {
@@ -1053,7 +1119,7 @@ internal class EditorState(
         releaseCullImages(keep = developed)
         clearImage()
         libraryVisible = true
-        viewport.component.isVisible = false
+        updateViewportVisibility()
         message = null
         if (fromCatalogue) {
             if (photo == null) focusPhoto()
@@ -2102,6 +2168,11 @@ internal class EditorState(
     }
 
     fun changeView(transform: PreviewTransform) {
+        if (photoFullscreen) {
+            fullscreenTransform = transform
+            refreshViewport()
+            return
+        }
         if ((!canZoom && !canZoomCull) || viewTransform == transform) return
         viewTransform = transform
         refreshViewport()
@@ -2410,6 +2481,14 @@ internal class EditorState(
     }
 
     fun refreshViewport() {
+        if (photoFullscreen) {
+            viewport.update(ViewportState(
+                image = pixels, photo = selected?.id, edit = edit, pattern = pattern,
+                healing = session?.current?.healing ?: HealingRecipe.Empty, masks = localMasks,
+                transform = fullscreenTransform, photoFullscreen = true,
+            ))
+            return
+        }
         cullPhotos?.let { photos ->
             val previews = photos.map { photo ->
                 CullPreview(photo.id, cullLoads[photo.path]?.getOrNull()?.image, sessions[photo.id]?.current ?: Recipe())

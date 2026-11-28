@@ -90,6 +90,7 @@ internal data class ViewportState(
     val camera: PreviewPixels? = null,
     val splitPosition: Float = 0.5f,
     val cull: CullView? = null,
+    val photoFullscreen: Boolean = false,
 ) {
     val displayedEdit: Edit get() = when {
         drawingPerspective -> edit.copy(crop = Crop(), angle = 0f, perspective = perspectiveOverlay)
@@ -106,6 +107,7 @@ internal class NativeViewport(
     private val onHorizon: (HorizonLine?, Boolean) -> Unit,
     private val onPerspectiveLine: (HorizonLine?, Boolean) -> Unit,
     private val onFocusPhoto: () -> Unit,
+    private val onExitPhotoFullscreen: () -> Unit,
     private val onFocusCull: (Int) -> Unit,
     private val onSplitChange: (Float) -> Unit,
     private val onWhiteBalance: (Float, Float, Edit) -> Unit,
@@ -328,7 +330,9 @@ internal class NativeViewport(
                     clickStart?.let { withinClickDistance(event, it, point) } == true
                 clickStart = null
                 if (tap) {
-                    if (state.transform.zoom == 0f) zoomAt(point, 1f)
+                    if (state.photoFullscreen) {
+                        if (event.clickCount == 2) onExitPhotoFullscreen()
+                    } else if (state.transform.zoom == 0f) zoomAt(point, 1f)
                     else onViewChange(PreviewTransform())
                 }
                 mouseMoved(event)

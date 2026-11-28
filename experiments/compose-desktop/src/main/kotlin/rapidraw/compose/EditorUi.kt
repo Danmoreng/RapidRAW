@@ -68,6 +68,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -157,20 +159,24 @@ internal fun EditorScreen(
     backupCatalog: () -> Unit,
     restoreCatalog: () -> Unit,
     chooseModel: () -> Unit,
-    fullscreen: Boolean,
     toggleFullscreen: () -> Unit,
 ) {
     IslandsTheme {
         val colors = MaterialTheme.colorScheme
         var showExport by remember { mutableStateOf(false) }
+        val screenState = rememberSaveableStateHolder()
         val keyboardFocus = remember { FocusRequester() }
         LaunchedEffect(state.photoFocusRequest) { keyboardFocus.requestFocus() }
         Column(
-            modifier = Modifier.fillMaxSize().background(colors.background).padding(6.dp)
+            modifier = Modifier.fillMaxSize().background(if (state.photoFullscreen) matte else colors.background)
+                .padding(if (state.photoFullscreen) 0.dp else 6.dp)
                 .onPreviewKeyEvent {
                     if (it.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                     val key = it.key
                     when {
+                        state.photoFullscreen && key == Key.Escape -> toggleFullscreen()
+                        state.settingsVisible && key == Key.Escape -> state.showSettings(false)
+                        state.settingsVisible -> return@onPreviewKeyEvent false
                         !showExport && state.cullPhotos != null && key == Key.Escape -> state.endCulling()
                         state.cropping && key == Key.Escape -> state.cancelCrop()
                         state.healingBrush && key == Key.Escape -> state.finishHealing()
@@ -178,7 +184,6 @@ internal fun EditorScreen(
                         state.pickingWhiteBalance && key == Key.Escape -> state.toggleWhiteBalancePicker()
                         state.cropping && key == Key.Enter -> state.applyCrop()
                         !showExport && state.comparison != Comparison.Off && key == Key.Escape -> state.selectComparison(Comparison.Off)
-                        !showExport && fullscreen && key == Key.Escape -> toggleFullscreen()
                         !showExport && !state.libraryVisible && !state.pattern && key == Key.Escape && state.folder != null ->
                             state.showLibrary(true)
                         !showExport && key == Key.PageUp && state.canStep(-1) &&
@@ -190,7 +195,7 @@ internal fun EditorScreen(
                     true
                 }
                 .onKeyEvent {
-                    if (showExport || it.type != KeyEventType.KeyDown || it.isAltPressed ||
+                    if (showExport || state.settingsVisible || it.type != KeyEventType.KeyDown || it.isAltPressed ||
                         it.isMetaPressed || it.isShiftPressed) return@onKeyEvent false
                     if (state.libraryVisible && it.key == Key.A && it.isCtrlPressed) {
                         if (state.semantic.visible) return@onKeyEvent false
@@ -220,17 +225,29 @@ internal fun EditorScreen(
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             val culling = state.cullPhotos
-            if (culling != null) {
+            val area = Modifier.weight(1f).fillMaxWidth()
+            val showSettings = { state.showSettings(true) }
+            if (state.photoFullscreen) {
+                Box(area.onGloballyPositioned { viewport.place(it.boundsInRoot()) })
+            } else if (state.settingsVisible) {
+                SettingsScreen(state, viewport.component, area, chooseModel) { state.showSettings(false) }
+            } else if (culling != null) {
                 CullPanel(state, viewport, culling, Modifier.weight(1f).fillMaxWidth()) { showExport = true }
             } else if (state.libraryVisible) {
-                PhotoGrid(state, workspace, viewport.component, Modifier.weight(1f).fillMaxWidth(), chooseFolder,
-                    relinkCatalog, backupCatalog, restoreCatalog, chooseModel) { showExport = true }
+                screenState.SaveableStateProvider("gallery") {
+                    PhotoGrid(state, workspace, viewport.component, area, chooseFolder,
+                        relinkCatalog, backupCatalog, restoreCatalog, showSettings) { showExport = true }
+                }
             } else {
-                EditorPanels(state, viewport, workspace, Modifier.weight(1f).fillMaxWidth(),
-                    chooseFolder, chooseLut, { showExport = true }, fullscreen, toggleFullscreen)
+                screenState.SaveableStateProvider("editor") {
+                    EditorPanels(state, viewport, workspace, area, chooseFolder, chooseLut, { showExport = true },
+                        toggleFullscreen, showSettings)
+                }
             }
-            state.exportProgress?.let { progress -> ExportStatus(progress, state.exportCancelling, state::cancelExport) }
-            state.notice?.let { Detail(it) }
+            if (!state.photoFullscreen) {
+                state.exportProgress?.let { progress -> ExportStatus(progress, state.exportCancelling, state::cancelExport) }
+                state.notice?.let { Detail(it) }
+            }
         }
         if (showExport && state.canExport) {
             ExportDialog(
@@ -245,12 +262,13 @@ internal fun EditorScreen(
 }
 
 @Composable
-private fun EditorCommandBar(state: EditorState, showExport: () -> Unit) {
+private fun EditorCommandBar(state: EditorState, showExport: () -> Unit, showSettings: () -> Unit) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 3.dp, vertical = 3.dp),
         verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.width(66.dp)) {
+        Row(Modifier.width(66.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             EditorIconButton(EditorIcon.Gallery, "Back to gallery", { state.showLibrary(true) },
                 enabled = !state.pattern && !state.cropping)
+            if (!state.pattern) EditorIconButton(EditorIcon.Settings, "Settings", showSettings, enabled = !state.cropping)
         }
         Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
             PanelTitle(state.selected?.name ?: if (state.pattern) "GPU test pattern" else "Preview",
@@ -277,7 +295,8 @@ private fun EditorCommandBar(state: EditorState, showExport: () -> Unit) {
 @Composable
 private fun EditorPanels(
     state: EditorState, viewport: NativeViewport, workspace: WorkspaceUi, modifier: Modifier,
-    chooseFolder: () -> Unit, chooseLut: () -> Unit, showExport: () -> Unit, fullscreen: Boolean, toggleFullscreen: () -> Unit,
+    chooseFolder: () -> Unit, chooseLut: () -> Unit, showExport: () -> Unit, toggleFullscreen: () -> Unit,
+    showSettings: () -> Unit,
 ) {
     val libraryOpen = DockPanel.Library !in workspace.layout.hiddenDocks
     val adjustmentsOpen = DockPanel.Adjustments !in workspace.layout.hiddenDocks
@@ -319,7 +338,8 @@ private fun EditorPanels(
                 val maxFilmstripHeight = (maxHeight * 0.45f)
                     .coerceIn(filmstripHeightRange.start.dp, filmstripHeightRange.endInclusive.dp)
                 Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    PreviewPanel(state, viewport, Modifier.weight(1f).fillMaxWidth(), showExport, fullscreen, toggleFullscreen, workspace::showMasks)
+                    PreviewPanel(state, viewport, Modifier.weight(1f).fillMaxWidth(), showExport, toggleFullscreen,
+                        workspace::showMasks, showSettings)
                     if (state.photos.isNotEmpty()) FilmstripDock(state, workspace, maxFilmstripHeight)
                 }
             }
@@ -454,44 +474,62 @@ private fun LibraryPanel(
         }
         if (state.folderPhotoCount > 0) RatingFilter(state, photoViewport)
         val listState = rememberLazyListState()
-        LaunchedEffect(state.selectedIndex, state.selected?.id) {
+        val selection = state.selected?.let { "${state.selectedIndex}:${it.id}" }
+        var revealedSelection by rememberSaveable { mutableStateOf<String?>(null) }
+        LaunchedEffect(selection) {
+            if (selection == revealedSelection) return@LaunchedEffect
             if (state.selectedIndex >= 0 && listState.layoutInfo.visibleItemsInfo.none { it.index == state.selectedIndex }) {
                 listState.scrollToItem(state.selectedIndex)
             }
+            revealedSelection = selection
         }
-        LazyColumn(state = listState, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            itemsIndexed(state.photos, key = { _, photo -> photo.id }) { index, photo ->
-                val selected = index == state.selectedIndex
-                Row(
-                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(5.dp))
-                        .background(if (selected) colors.primary.copy(alpha = 0.15f) else Color.Transparent)
-                        .selectable(selected, role = Role.Tab, onClick = { state.select(index) })
-                        .padding(horizontal = 6.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    val marked = photo.id in state.marked
-                    Box(
-                        Modifier.size(15.dp).clip(RoundedCornerShape(3.dp))
-                            .border(1.dp, if (marked) colors.primary else colors.outlineVariant, RoundedCornerShape(3.dp))
-                            .clickable(role = Role.Checkbox) { state.mark(photo) }
-                            .semantics { contentDescription = if (marked) "Remove from export selection" else "Mark for export" },
-                        contentAlignment = Alignment.Center,
+        Box(Modifier.fillMaxWidth().weight(1f)) {
+            LazyColumn(state = listState, modifier = Modifier.fillMaxSize().padding(end = 11.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                itemsIndexed(state.photos, key = { _, photo -> photo.id }) { index, photo ->
+                    val selected = index == state.selectedIndex
+                    Row(
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(5.dp))
+                            .background(if (selected) colors.primary.copy(alpha = 0.15f) else Color.Transparent)
+                            .selectable(selected, role = Role.Tab, onClick = { state.select(index) })
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        if (marked) Text("✓", color = colors.primary, style = MaterialTheme.typography.bodySmall)
+                        val marked = photo.id in state.marked
+                        Box(
+                            Modifier.size(15.dp).clip(RoundedCornerShape(3.dp))
+                                .border(1.dp, if (marked) colors.primary else colors.outlineVariant, RoundedCornerShape(3.dp))
+                                .clickable(role = Role.Checkbox) { state.mark(photo) }
+                                .semantics { contentDescription = if (marked) "Remove from export selection" else "Mark for export" },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (marked) Text("✓", color = colors.primary, style = MaterialTheme.typography.bodySmall)
+                        }
+                        Text(
+                            photo.path.name, modifier = Modifier.weight(1f), color = colors.onSurface,
+                            style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                        ColorLabelDot(state.organizationOf(photo).color)
+                        FlagBadge(state.flagOf(photo))
+                        val rating = state.ratingOf(photo)
+                        if (rating > 0) Detail("$rating★", numeric = true)
+                        Text(if (photo.id.copy > 0) "VC ${photo.id.copy}" else photo.format.label,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (selected) colors.primary else colors.onSurfaceVariant)
                     }
-                    Text(
-                        photo.path.name, modifier = Modifier.weight(1f), color = colors.onSurface,
-                        style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    )
-                    ColorLabelDot(state.organizationOf(photo).color)
-                    FlagBadge(state.flagOf(photo))
-                    val rating = state.ratingOf(photo)
-                    if (rating > 0) Detail("$rating★", numeric = true)
-                    Text(if (photo.id.copy > 0) "VC ${photo.id.copy}" else photo.format.label,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (selected) colors.primary else colors.onSurfaceVariant)
                 }
+            }
+            if (listState.canScrollBackward || listState.canScrollForward) {
+                VerticalScrollbar(
+                    adapter = rememberScrollbarAdapter(listState),
+                    modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight()
+                        .semantics { contentDescription = "Photo list scroll bar" },
+                    style = LocalScrollbarStyle.current.copy(
+                        thickness = 8.dp, shape = RoundedCornerShape(4.dp),
+                        unhoverColor = colors.outline.copy(alpha = 0.65f), hoverColor = colors.primary,
+                    ),
+                )
             }
         }
     }
@@ -518,13 +556,13 @@ internal fun RatingFilter(state: EditorState, photoViewport: Container) {
 @Composable
 private fun PreviewPanel(
     state: EditorState, viewport: NativeViewport, modifier: Modifier, showExport: () -> Unit,
-    fullscreen: Boolean, toggleFullscreen: () -> Unit, showMasks: () -> Unit,
+    toggleFullscreen: () -> Unit, showMasks: () -> Unit, showSettings: () -> Unit,
 ) {
     Island(modifier, padding = 5.dp, spacing = 2.dp) {
         val photo = state.selected
         val message = state.gpuError ?: state.message
         val crop = state.cropDraft
-        EditorCommandBar(state, showExport)
+        EditorCommandBar(state, showExport, showSettings)
         FlowRow(
             Modifier.fillMaxWidth().padding(horizontal = 3.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -564,8 +602,8 @@ private fun PreviewPanel(
                 EditorIconButton(EditorIcon.Undo, "Undo", state::undo, enabled = crop == null && state.session?.canUndo == true)
                 EditorIconButton(EditorIcon.Redo, "Redo", state::redo, enabled = crop == null && state.session?.canRedo == true)
                 state.session?.let { EditHistory(state, it, viewport.component) }
-                EditorIconButton(if (fullscreen) EditorIcon.ExitFullscreen else EditorIcon.Fullscreen,
-                    if (fullscreen) "Exit fullscreen" else "Fullscreen", toggleFullscreen)
+                EditorIconButton(EditorIcon.Fullscreen, "View photo fullscreen (F). Press Esc to exit",
+                    toggleFullscreen, enabled = state.canShowPhotoFullscreen)
             }
         }
         if (state.drawingPerspective) {
@@ -1447,6 +1485,8 @@ private fun FilmstripDock(state: EditorState, workspace: WorkspaceUi, maxHeight:
 @Composable
 private fun Filmstrip(state: EditorState, height: Dp) {
     val stripState = rememberLazyListState()
+    val selection = state.selected?.let { "${state.selectedIndex}:${it.id}" }
+    var revealedSelection by rememberSaveable { mutableStateOf<String?>(null) }
     val thumbnailWidth = (height * 1.42f).coerceIn(96.dp, 320.dp)
     val colors = MaterialTheme.colorScheme
     val scrollbar = LocalScrollbarStyle.current.copy(
@@ -1473,7 +1513,8 @@ private fun Filmstrip(state: EditorState, height: Dp) {
         },
         padding = 4.dp, spacing = 3.dp,
     ) {
-        LaunchedEffect(state.selectedIndex, state.selected?.id) {
+        LaunchedEffect(selection) {
+            if (selection == revealedSelection) return@LaunchedEffect
             val index = state.selectedIndex
             if (index >= 0) {
                 val layout = stripState.layoutInfo
@@ -1486,68 +1527,28 @@ private fun Filmstrip(state: EditorState, height: Dp) {
                     stripState.scrollBy((item.offset + item.size - layout.viewportEndOffset).toFloat())
                 }
             }
+            revealedSelection = selection
         }
-        val buttonWidth = 21.dp
-        Box(Modifier.fillMaxSize()) {
-            Column(Modifier.fillMaxSize().padding(horizontal = buttonWidth + 4.dp)) {
-                LazyRow(
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                    state = stripState,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    itemsIndexed(state.photos, key = { _, photo -> photo.id }) { index, photo ->
-                        Thumbnail(
-                            state, photo, index == state.selectedIndex,
-                            Modifier.width(thumbnailWidth).fillMaxHeight(),
-                            onSelect = { state.select(index) },
-                        )
-                    }
-                }
-                Box(Modifier.fillMaxWidth().height(15.dp), contentAlignment = Alignment.Center) {
-                    Box(Modifier.fillMaxWidth().height(scrollbar.thickness).clip(scrollbar.shape).background(colors.background))
-                    HorizontalScrollbar(
-                        adapter = rememberScrollbarAdapter(stripState),
-                        modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Filmstrip scroll bar" },
-                        style = scrollbar,
-                    )
-                }
-            }
-            Row(Modifier.matchParentSize(), horizontalArrangement = Arrangement.SpaceBetween) {
-                FilmstripStep(state, -1, Modifier.width(buttonWidth).fillMaxHeight())
-                FilmstripStep(state, 1, Modifier.width(buttonWidth).fillMaxHeight())
+        LazyRow(
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            state = stripState,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            itemsIndexed(state.photos, key = { _, photo -> photo.id }) { index, photo ->
+                Thumbnail(
+                    state, photo, index == state.selectedIndex,
+                    Modifier.width(thumbnailWidth).fillMaxHeight(),
+                    onSelect = { state.select(index) },
+                )
             }
         }
-    }
-}
-
-@Composable
-private fun FilmstripStep(state: EditorState, direction: Int, modifier: Modifier) {
-    val colors = MaterialTheme.colorScheme
-    val enabled = state.canStep(direction)
-    val interactions = remember { MutableInteractionSource() }
-    val hovered by interactions.collectIsHoveredAsState()
-    val focused by interactions.collectIsFocusedAsState()
-    val label = if (direction < 0) "Previous photo, Left Arrow" else "Next photo, Right Arrow"
-    Box(
-        modifier
-            .hoverable(interactions, enabled = enabled)
-            .clickable(interactionSource = interactions, indication = null, enabled = enabled, role = Role.Button) {
-                state.step(direction)
-            }
-            .semantics { contentDescription = label },
-        contentAlignment = Alignment.Center,
-    ) {
-        Canvas(Modifier.size(7.dp, 11.dp)) {
-            val color = when {
-                !enabled -> colors.onSurfaceVariant.copy(alpha = 0.45f)
-                hovered || focused -> colors.primary
-                else -> colors.onSurfaceVariant
-            }
-            val tipX = if (direction < 0) 0f else size.width
-            val baseX = size.width - tipX
-            val tip = Offset(tipX, center.y)
-            drawLine(color, Offset(baseX, 0f), tip, 1.4.dp.toPx(), cap = StrokeCap.Round)
-            drawLine(color, tip, Offset(baseX, size.height), 1.4.dp.toPx(), cap = StrokeCap.Round)
+        Box(Modifier.fillMaxWidth().height(15.dp), contentAlignment = Alignment.Center) {
+            Box(Modifier.fillMaxWidth().height(scrollbar.thickness).clip(scrollbar.shape).background(colors.background))
+            HorizontalScrollbar(
+                adapter = rememberScrollbarAdapter(stripState),
+                modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Filmstrip scroll bar" },
+                style = scrollbar,
+            )
         }
     }
 }
@@ -1635,7 +1636,7 @@ private fun FlagBadge(flag: PhotoFlag) {
 }
 
 @Composable
-private fun PanelTitle(
+internal fun PanelTitle(
     text: String,
     modifier: Modifier = Modifier,
     overflow: TextOverflow = TextOverflow.Ellipsis,

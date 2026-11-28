@@ -1,0 +1,80 @@
+package rapidraw.compose
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import java.awt.Container
+
+@Composable
+internal fun SettingsScreen(
+    state: EditorState, viewport: Container, modifier: Modifier, chooseModel: () -> Unit, close: () -> Unit,
+) {
+    var cameraDefaults by remember { mutableStateOf(false) }
+    Column(modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            EditorIconButton(EditorIcon.Gallery, "Back from settings", close)
+            PanelTitle("Settings")
+        }
+        Column(Modifier.widthIn(max = 750.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Island(Modifier.fillMaxWidth()) {
+                PanelTitle("Content search")
+                EmbeddingModelSettings(state.semantic, chooseModel)
+            }
+            Island(Modifier.fillMaxWidth()) {
+                PanelTitle("RAW development")
+                Action("Camera defaults…", { cameraDefaults = true })
+            }
+        }
+    }
+    if (cameraDefaults) CameraDefaultsDialog(state, viewport, close = { cameraDefaults = false })
+}
+
+@Composable
+private fun EmbeddingModelSettings(search: SemanticBrowser, chooseModel: () -> Unit) {
+    val progress = search.downloadProgress
+    val canChangeModel = !search.indexing && !search.preparing && !search.searching && progress == null
+    Detail("EmbeddingGemma 2")
+    Detail(search.modelDirectory?.toString() ?: "Choose an existing model folder or download the model.")
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Action("Choose model folder…", chooseModel, enabled = canChangeModel)
+        if (progress != null) {
+            Action(if (search.downloadPaused) "Pausing…" else "Pause download", search::pauseDownload, enabled = !search.downloadPaused)
+        } else if (search.modelDirectory == null) {
+            Action(if (search.downloadPaused) "Resume download" else "Download model · 1.8 GB", search::download, enabled = canChangeModel)
+        } else {
+            Action("Forget model folder", search::forget, enabled = canChangeModel)
+        }
+    }
+    if (search.runtimeReady) {
+        Detail("Inference provider")
+        Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            for (provider in search.providers) {
+                Action(provider.label, { search.chooseProvider(provider) }, selected = search.requestedProvider == provider,
+                    enabled = canChangeModel, description = "${provider.label} inference")
+            }
+        }
+        search.actualProvider?.let { Detail(listOfNotNull(it.active.label, it.device).joinToString(" · ")) }
+        search.actualProvider?.fallback?.let { Detail("CPU fallback · $it") }
+    } else Detail("The ONNX Runtime library is unavailable.")
+    if (progress != null) {
+        Detail(if (progress.total == 0L) "Preparing model download…" else
+            "Downloading and verifying · ${progress.downloaded / 1_000_000} MB / ${progress.total / 1_000_000} MB")
+    } else if (search.preparing) Detail("Verifying EmbeddingGemma 2…")
+    search.setupError?.let { Detail(it, error = true) }
+}

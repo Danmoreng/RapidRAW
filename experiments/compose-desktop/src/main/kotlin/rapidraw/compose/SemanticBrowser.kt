@@ -68,25 +68,53 @@ internal class SemanticBrowser(private val search: SemanticSearch, private val w
     @Volatile private var closed = false
 
     fun show(show: Boolean) {
+        if (!show && similar != null) {
+            reset()
+            return
+        }
         visible = show
         if (show) refresh()
-        else {
-            generation++
-            queryJob?.cancel()
-            searching = false
-        }
+        else cancelQuery()
+    }
+
+    private fun cancelQuery() {
+        generation++
+        queryJob?.cancel()
+        queryJob = null
+        searching = false
+    }
+
+    fun reset() {
+        cancelQuery()
+        similar = null
+        query = ""
+        chosenPhoto = null
+        selected = null
+        photoResults = emptyList()
+        searchError = null
+        visible = false
     }
 
     fun type(text: String) {
+        cancelQuery()
+        if (similar != null) {
+            photoResults = emptyList()
+            selected = null
+        }
         similar = null
         query = text
         chosenPhoto = null
     }
 
     fun findSimilar(photo: PhotoId) {
+        if (visible && similar == photo) return
+        cancelQuery()
         query = ""
         similar = photo
         chosenPhoto = null
+        selected = null
+        photoResults = emptyList()
+        searchError = null
         if (!visible) show(true)
     }
 

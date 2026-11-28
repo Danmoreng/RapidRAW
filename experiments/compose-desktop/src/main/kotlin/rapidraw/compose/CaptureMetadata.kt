@@ -53,26 +53,27 @@ internal data class CaptureChoices(
 @Composable
 internal fun CaptureFilters(state: EditorState, viewport: Container, choices: CaptureChoices) {
     val filter = state.captureFilter
-    CaptureMenu("All dates", filter.date, choices.dates, viewport) {
+    CaptureMenu("All dates", "Date", filter.date, choices.dates, viewport) {
         state.filterByCapture(filter.copy(date = it))
     }
-    CaptureMenu("All cameras", filter.camera, choices.cameras, viewport) {
+    CaptureMenu("All cameras", "Camera", filter.camera, choices.cameras, viewport) {
         state.filterByCapture(filter.copy(camera = it))
     }
-    CaptureMenu("All lenses", filter.lens, choices.lenses, viewport) {
+    CaptureMenu("All lenses", "Lens", filter.lens, choices.lenses, viewport) {
         state.filterByCapture(filter.copy(lens = it))
     }
 }
 
 @Composable
 private fun CaptureMenu(
-    any: String, selected: String?, choices: List<String>, viewport: Container, onSelect: (String?) -> Unit,
+    any: String, category: String, selected: String?, choices: List<String>, viewport: Container,
+    onSelect: (String?) -> Unit,
 ) {
-    if (choices.isEmpty() && selected == null) return
     var expanded by remember { mutableStateOf(false) }
     Box {
-        val label = selected?.let { if (it.length <= 27) it else "${it.take(26)}…" } ?: any
-        Action("$label ▾", { expanded = true }, selected = selected != null, description = selected ?: any)
+        val label = selected?.let { if (it.length <= 16) it else "${it.take(15)}…" } ?: category
+        Action("$label ▾", { expanded = true }, enabled = choices.isNotEmpty() || selected != null,
+            selected = selected != null, description = "$category filter, ${selected ?: any}")
         EditorDropdown(expanded, { expanded = false }, viewport, Modifier.width(260.dp)) {
             EditorDropdownItem(any, selected = selected == null) {
                 onSelect(null)

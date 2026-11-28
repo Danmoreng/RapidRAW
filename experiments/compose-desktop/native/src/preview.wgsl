@@ -11,7 +11,7 @@ struct Parameters {
     detail: vec4f, // sharpening, luma noise reduction, clockwise quarter-turns, curves active
     compare: vec4f, // split position, pane x offset, horizontal divider flag, pane y offset
     horizon: vec4f, // normalized line endpoints, or brush center and radius
-    tone_extra: vec4f, // whites, brightness, vibrance
+    tone_extra: vec4f, // whites, brightness, vibrance, modal scrim opacity
     presence: vec4f, // clarity, structure, dehaze
     airlight: vec4f, // estimated scene airlight in working RGB
     detail_options: vec4f, // color noise reduction, sharpening threshold, focused pane, brush cursor
@@ -605,6 +605,14 @@ fn crop_overlay(uv: vec2f, extent: vec2f, input: vec3f) -> vec3f {
 
 @fragment
 fn fragment_main(input: VertexOutput) -> @location(0) vec4f {
+    let color = viewport_pixel(input);
+    let dim = settings.tone_extra.w;
+    if dim == 0.0 { return color; }
+    // Match the black scrim over the Compose UI in display-encoded RGB.
+    return vec4f(srgb_to_linear(linear_to_srgb(color.rgb) * (1.0 - dim)), color.a);
+}
+
+fn viewport_pixel(input: VertexOutput) -> vec4f {
     // Match the X11 window's RapidRAW dark-theme backdrop on the sRGB swapchain.
     let matte = srgb_to_linear(vec3f(35.0 / 255.0));
     let position = input.position.xy - settings.compare.yw;

@@ -19,6 +19,7 @@ interface PreviewLibrary : Library {
     fun preview_upload_cull_raw(preview: Pointer, index: Int, raw: Pointer): Int
     fun preview_upload_cull_raster(preview: Pointer, index: Int, width: Int, height: Int, rgba: ByteArray, length: Int): Int
     fun preview_clear_cull(preview: Pointer)
+    fun preview_set_modal_dim(preview: Pointer, dim: Float)
     fun preview_apply_healing(preview: Pointer, cullIndex: Int, patch: Pointer?): Int
     fun preview_set_local_masks(preview: Pointer, cullIndex: Int, work: String, overlay: Int): Int
     fun preview_set_local_parameters(preview: Pointer, values: FloatArray, count: Long, overlay: Int): Int

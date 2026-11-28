@@ -16,8 +16,8 @@ use crate::render::color_space::{
     OutputTransform, compression_uniform, wgsl_mat3, with_shader_prelude,
 };
 
-pub(crate) fn photo_matte() -> wgpu::Color {
-    let gray = f64::from(crate::render::color_space::srgb_decode(35.0 / 255.0));
+pub(crate) fn photo_matte(dim: f32) -> wgpu::Color {
+    let gray = f64::from(crate::render::color_space::srgb_decode((35.0 / 255.0) * (1.0 - dim)));
     wgpu::Color {
         r: gray,
         g: gray,
@@ -53,6 +53,7 @@ pub(crate) struct Viewing {
     pub brush: bool,
     pub silence_masks: bool,
     pub mask_guide: u8,
+    pub modal_dim: f32,
 }
 
 pub(crate) fn photo_shader(device: &wgpu::Device) -> wgpu::ShaderModule {
@@ -647,7 +648,7 @@ impl Renderer {
             edit.whites / 100.0,
             edit.brightness / 100.0,
             edit.vibrance / 100.0,
-            0.0,
+            viewing.modal_dim,
             edit.clarity / 100.0,
             edit.structure / 100.0,
             edit.dehaze / 100.0,
@@ -741,19 +742,13 @@ impl Renderer {
         commands: &mut wgpu::CommandEncoder,
         destination: &wgpu::TextureView,
         picture: &Picture,
-        viewport: Option<[u32; 2]>,
     ) {
-        let clear = if viewport.is_some() {
-            photo_matte()
-        } else {
-            wgpu::Color::BLACK
-        };
         self.render_layer(
             commands,
             destination,
             picture.bindings(),
-            Some(clear),
-            viewport.map(|[width, height]| [0, 0, width, height]),
+            Some(wgpu::Color::BLACK),
+            None,
         );
     }
 

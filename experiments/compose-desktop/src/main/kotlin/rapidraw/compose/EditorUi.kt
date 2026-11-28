@@ -67,8 +67,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -112,6 +114,7 @@ import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
@@ -142,6 +145,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private val matte = Color(photoMatteChannel, photoMatteChannel, photoMatteChannel)
+private val exportScrim = Color.Black.copy(alpha = 0.60f)
 private val dockHandleSize = 14.dp
 private val minimumLibraryWidth = 132.dp
 private val minimumAdjustmentWidth = 146.dp
@@ -164,12 +168,18 @@ internal fun EditorScreen(
     IslandsTheme {
         val colors = MaterialTheme.colorScheme
         var showExport by remember { mutableStateOf(false) }
+        val exportOpen = showExport && state.canExport
         val screenState = rememberSaveableStateHolder()
         val keyboardFocus = remember { FocusRequester() }
         val sliderValueFocus = remember { mutableStateOf<FocusRequester?>(null) }
         LaunchedEffect(state.photoFocusRequest) { keyboardFocus.requestFocus() }
         Column(
             modifier = Modifier.fillMaxSize().background(if (state.photoFullscreen) matte else colors.background)
+                .drawWithContent {
+                    drawContent()
+                    // The separately owned Windows dialog does not draw Material's scrim.
+                    if (exportOpen && Platform.isWindows()) drawRect(exportScrim)
+                }
                 .padding(if (state.photoFullscreen) 0.dp else 6.dp)
                 .onPreviewKeyEvent {
                     if (sliderValueFocus.value != null || it.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
@@ -252,7 +262,11 @@ internal fun EditorScreen(
                 state.notice?.let { Detail(it) }
             }
         }
-        if (showExport && state.canExport) {
+        if (exportOpen) {
+            DisposableEffect(viewport) {
+                viewport.setModalDim(exportScrim.alpha)
+                onDispose { viewport.setModalDim(0f) }
+            }
             ExportDialog(
                 state.exportOptions, state.exportCount, state.exportExampleSource, viewport.component,
                 close = { showExport = false },
@@ -1144,6 +1158,7 @@ private fun ColorAdjustments(state: EditorState, canPickOnRaw: Boolean) {
 }
 
 @Composable
+@OptIn(ExperimentalComposeUiApi::class)
 private fun ExportDialog(
     initial: ExportOptions,
     count: Int,
@@ -1180,8 +1195,12 @@ private fun ExportDialog(
         } else null
     }
 
+    val shape = RoundedCornerShape(10.dp)
     AlertDialog(
         onDismissRequest = close,
+        modifier = Modifier.border(1.dp, Color.White.copy(alpha = 0.14f), shape),
+        shape = shape,
+        properties = DialogProperties(scrimColor = exportScrim, animateTransition = false),
         title = { PanelTitle(if (count == 1) "Export photo" else "Export $count photos") },
         text = {
             val refit = LocalAlertDialogRefit.current

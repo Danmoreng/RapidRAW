@@ -120,6 +120,7 @@ internal class NativeViewport(
         val width: Int, val height: Int, val surfaceWidth: Int, val surfaceHeight: Int,
         val state: ViewportState, val queuedAt: Long, val brush: Point?,
         val healing: HealingPatch?, val cullHealing: List<HealingPatch?>, val maskGuide: HorizonLine?,
+        val modalDim: Float,
     )
     private data class Point(val x: Float, val y: Float) {
         fun along(axis: CompareAxis): Float = if (axis == CompareAxis.X) x else y
@@ -167,6 +168,7 @@ internal class NativeViewport(
         }
     }
     private var state = ViewportState()
+    private var modalDim = 0f
     private val healingWorker = CoroutineScope(SupervisorJob() + Dispatchers.Default.limitedParallelism(1))
     private val healing = HealingPreview(healingWorker, ::publish, onHealingFailure)
     private val cullHealing = List(maxComparisonPhotos) { HealingPreview(healingWorker, ::publish, onHealingFailure) }
@@ -203,6 +205,7 @@ internal class NativeViewport(
         addPropertyChangeListener("graphicsConfiguration") { publish() }
         val pointer = object : MouseAdapter() {
             override fun mousePressed(event: MouseEvent) {
+                if (modalDim != 0f) return
                 val brush = state.brushRadius != null
                 val drawing = brush || state.maskDrawing != null
                 val pan = drawing && event.button == MouseEvent.BUTTON2
@@ -355,7 +358,7 @@ internal class NativeViewport(
             override fun mouseExited(event: MouseEvent) = setBrushCursor(null)
 
             override fun mouseWheelMoved(event: MouseWheelEvent) {
-                if (state.cropping || stroke != null) return
+                if (modalDim != 0f || state.cropping || stroke != null) return
                 val available = viewportSize()
                 val point = physicalPoint(event)
                 val pane = paneAt(state, available, point) ?: return
@@ -625,6 +628,12 @@ internal class NativeViewport(
         })
     }
 
+    fun setModalDim(dim: Float) {
+        if (modalDim == dim) return
+        modalDim = dim
+        publish()
+    }
+
     fun update(viewport: ViewportState) {
         val changedGroup = viewport.cull?.generation != state.cull?.generation
         if (viewport.image !== state.image || viewport.comparison != state.comparison) histogram = null
@@ -722,7 +731,7 @@ internal class NativeViewport(
         pending.set(Frame(
             (component.width * transform.scaleX).roundToInt(), (component.height * transform.scaleY).roundToInt(),
             (canvas.width * transform.scaleX).roundToInt(), (canvas.height * transform.scaleY).roundToInt(),
-            state, System.nanoTime(), brushCursor, healing.patch, cullHealing.map { it.patch }, guide,
+            state, System.nanoTime(), brushCursor, healing.patch, cullHealing.map { it.patch }, guide, modalDim,
         ))
         wake.trySend(Unit)
     }
@@ -795,6 +804,7 @@ internal class NativeViewport(
             val cullMasksUploaded = arrayOfNulls<List<LocalMask>>(maxComparisonPhotos)
             var lastHistogram: HistogramRequest? = null
             var drawn: Frame? = null
+            var appliedModalDim = 0f
             runBlocking {
                 val histogramRequests = Channel<HistogramRequest>(Channel.CONFLATED)
                 val analytics = launch {
@@ -900,6 +910,10 @@ internal class NativeViewport(
                     } ?: continue
                     if (frame.state.comparison.camera && frame.state.camera !== cameraUploaded) continue
                     if (frame === drawn) continue
+                    if (frame.modalDim != appliedModalDim) {
+                        nativeImages.preview_set_modal_dim(preview, frame.modalDim)
+                        appliedModalDim = frame.modalDim
+                    }
                     val view = frame.state
                     val available = Point(frame.width.toFloat(), frame.height.toFloat())
                     val viewedCull = view.cull

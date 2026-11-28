@@ -28,6 +28,7 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
+import javax.imageio.ImageIO
 import javax.swing.AbstractAction
 import javax.swing.JComponent
 import javax.swing.JFrame
@@ -102,6 +103,9 @@ private fun openEditor(initialFolder: Path?, layout: WorkspaceLayout, pattern: B
     val window = JFrame("RapidRAW Compose Desktop").apply {
         background = windowBackground
         rootPane.background = windowBackground
+        iconImages = listOf("32x32.png", "64x64.png", "icon.png").map { name ->
+            checkNotNull(EditorState::class.java.getResourceAsStream("/rapidraw/icons/$name")).use(ImageIO::read)
+        }
     }
     lateinit var state: EditorState
     lateinit var toggleFullscreen: () -> Unit

@@ -104,6 +104,7 @@ struct Preview {
     cull: [Option<CullPicture>; MAX_CULL_PHOTOS],
     monitor: MonitorLut,
     histogram: Histogram,
+    modal_dim: f32,
     configured: bool,
     device_lost: Arc<AtomicBool>,
     trace: bool,
@@ -244,6 +245,7 @@ impl Preview {
             camera: None,
             monitor,
             histogram,
+            modal_dim: 0.0,
             configured: false,
             device_lost,
             trace: std::env::var_os("RAPIDRAW_COMPOSE_TRACE").is_some(),
@@ -444,6 +446,8 @@ impl Preview {
             error => return Err(anyhow!("Could not acquire presentation texture: {error:?}")),
         };
         viewing.monitor = self.monitor.active;
+        viewing.modal_dim = self.modal_dim;
+        let matte = photo_matte(self.modal_dim);
         let view = frame.texture.create_view(&Default::default());
         let mut commands = self.device.create_command_encoder(&Default::default());
         let picture = self.denoised.as_ref().unwrap_or(&self.picture);
@@ -451,7 +455,7 @@ impl Preview {
             viewing.geometry = Some([self.picture.extent.width, self.picture.extent.height]);
         }
         if !cull.is_empty() {
-            let mut clear = Some(photo_matte());
+            let mut clear = Some(matte);
             for (index, pane) in cull.iter().enumerate() {
                 if pane.mode == 0 {
                     continue;
@@ -462,6 +466,7 @@ impl Preview {
                 let [x, y, pane_width, pane_height] = pane.rect;
                 let pane_viewing = Viewing {
                     monitor: self.monitor.active,
+                    modal_dim: self.modal_dim,
                     origin_x: x,
                     origin_y: y,
                     ..pane.viewing
@@ -485,14 +490,18 @@ impl Preview {
             if clear.is_some() {
                 self.renderer
                     .update(&self.queue, extents, &self.picture, edit, viewing, 0);
-                self.renderer
-                    .render(&mut commands, &view, &self.picture, Some(extents));
+                self.renderer.render_layer(
+                    &mut commands, &view, self.picture.bindings(), Some(matte),
+                    Some([0, 0, width, height]),
+                );
             }
         } else if compare == Compare::Off {
             self.renderer
                 .update(&self.queue, extents, picture, edit, viewing, mode);
-            self.renderer
-                .render(&mut commands, &view, picture, Some(extents));
+            self.renderer.render_layer(
+                &mut commands, &view, picture.bindings(), Some(matte),
+                Some([0, 0, width, height]),
+            );
         } else {
             let (reference, bindings, reference_edit, reference_mode) =
                 self.reference_picture(edit, compare, mode)?;
@@ -529,7 +538,7 @@ impl Preview {
                 &mut commands,
                 &view,
                 bindings,
-                Some(photo_matte()),
+                Some(matte),
                 Some(reference_rect),
             );
             if let Some(rect) = edit_rect {
@@ -827,6 +836,13 @@ unsafe extern "C" fn preview_set_local_parameters_v2(
         )?;
         Ok(0)
     })
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn preview_set_modal_dim(preview: *mut Preview, dim: f32) {
+    if let Some(preview) = unsafe { preview.as_mut() } {
+        preview.modal_dim = dim.clamp(0.0, 1.0);
+    }
 }
 
 #[unsafe(no_mangle)]

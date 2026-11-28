@@ -24,7 +24,16 @@ val windowsX64 = System.getProperty("os.name").startsWith("Windows", ignoreCase 
 val libraryName = System.mapLibraryName("rapidraw_compose_preview")
 val previewLibrary = nativeProject.file("target/debug/$libraryName")
 val packageResources = layout.buildDirectory.dir("generated/package-resources")
+val appIcons = layout.projectDirectory.dir("../../src-tauri/icons")
 val distributableName = "RapidRAW-Compose"
+
+tasks.processResources {
+    from(appIcons) {
+        include("32x32.png", "64x64.png", "icon.png")
+        into("rapidraw/icons")
+    }
+}
+
 val buildPreview = tasks.register<Exec>("buildPreview") {
     workingDir(nativeProject)
     commandLine("cargo", "build", "--locked", "--target-dir", nativeProject.dir("target").asFile.path)
@@ -108,6 +117,8 @@ compose.desktop {
             packageName = distributableName
             packageVersion = "0.1.0"
             appResourcesRootDir.set(packageResources)
+            linux { iconFile.set(appIcons.file("icon.png")) }
+            windows { iconFile.set(appIcons.file("icon.ico")) }
             modules("java.desktop", "java.logging", "java.net.http", "jdk.crypto.ec", "jdk.unsupported")
         }
     }

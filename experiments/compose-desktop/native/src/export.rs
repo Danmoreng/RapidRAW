@@ -241,7 +241,6 @@ fn export(
         &mut commands,
         &target.create_view(&Default::default()),
         &picture,
-        None,
     );
     commands.copy_texture_to_buffer(
         target.as_image_copy(),

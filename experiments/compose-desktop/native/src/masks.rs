@@ -53,6 +53,7 @@ pub(crate) enum Shape {
         method: AutomaticMethod,
         bitmap: MaskBitmap,
     },
+    Whole,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
@@ -129,11 +130,72 @@ pub(crate) struct MaskRefinement {
     stroke: Stroke,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
+pub(crate) struct RangeSample {
+    point: [f32; 2],
+    tolerance: f32,
+}
+
+impl RangeSample {
+    fn validate(self) -> Result<()> {
+        ensure!(
+            self.point.iter().all(|v| (0.0..=1.0).contains(v))
+                && (0.0..=1.0).contains(&self.tolerance),
+            "Invalid mask sample or tolerance."
+        );
+        Ok(())
+    }
+
+    fn from_wire([x, y, tolerance, enabled]: [f32; 4]) -> Result<Option<Self>> {
+        ensure!(matches!(enabled, 0.0 | 1.0), "Invalid range mask state.");
+        if enabled == 0.0 {
+            return Ok(None);
+        }
+        let sample = Self { point: [x, y], tolerance };
+        sample.validate()?;
+        Ok(Some(sample))
+    }
+
+    fn values(self) -> [f32; 4] {
+        [self.point[0], self.point[1], self.tolerance, 1.0]
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize, Serialize)]
+pub(crate) struct MaskRanges {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    color: Option<RangeSample>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    luminance: Option<RangeSample>,
+}
+
+impl MaskRanges {
+    fn is_empty(&self) -> bool {
+        self.color.is_none() && self.luminance.is_none()
+    }
+
+    pub(crate) fn from_wire([cx, cy, ct, ce, lx, ly, lt, le]: [f32; 8]) -> Result<Self> {
+        Ok(Self {
+            color: RangeSample::from_wire([cx, cy, ct, ce])?,
+            luminance: RangeSample::from_wire([lx, ly, lt, le])?,
+        })
+    }
+
+    pub(crate) fn values(self) -> [[f32; 4]; 2] {
+        [
+            self.color.map_or([0.0; 4], RangeSample::values),
+            self.luminance.map_or([0.0; 4], RangeSample::values),
+        ]
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub(crate) struct LocalMask {
     pub shape: Shape,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub refinements: Vec<MaskRefinement>,
+    #[serde(default, skip_serializing_if = "MaskRanges::is_empty")]
+    pub ranges: MaskRanges,
     pub enabled: bool,
     pub inverted: bool,
     pub opacity: f32,
@@ -220,7 +282,9 @@ pub(crate) fn validate(masks: &[LocalMask]) -> Result<()> {
                     "Automatic mask is too large."
                 );
             }
+            Shape::Whole => {}
         }
+        mask.validate_ranges(mask.ranges)?;
         ensure!(
             mask.refinements.len() <= MAX_REFINEMENTS,
             "Too many mask refinements."
@@ -244,6 +308,22 @@ impl LocalMask {
 
     pub(crate) fn uses_extended_mask(&self) -> bool {
         matches!(self.shape, Shape::Automatic { .. }) || !self.refinements.is_empty()
+    }
+
+    pub(crate) fn uses_range_mask(&self) -> bool {
+        !self.ranges.is_empty()
+    }
+
+    pub(crate) fn uses_bitmap(&self) -> bool {
+        !matches!(self.shape, Shape::Whole) || !self.refinements.is_empty()
+    }
+
+    pub(crate) fn validate_ranges(&self, ranges: MaskRanges) -> Result<()> {
+        ensure!(!matches!(self.shape, Shape::Whole) || !ranges.is_empty(), "A range mask needs a sample.");
+        for sample in [ranges.color, ranges.luminance].into_iter().flatten() {
+            sample.validate()?;
+        }
+        Ok(())
     }
 
     pub(crate) fn rasterize(&self, size: [u32; 2]) -> Result<GrayImage> {
@@ -293,6 +373,7 @@ impl Shape {
         let [w, h] = [width as f32, height as f32];
         let pixel = |p: &[f32; 2]| [p[0] * (w - 1.0), p[1] * (h - 1.0)];
         Ok(match self {
+            Self::Whole => GrayImage::from_pixel(width, height, image::Luma([255])),
             Self::Brush { strokes } => rasterize_brush(strokes, [width, height]),
             Self::Linear { start, end } => {
                 let [sx, sy] = pixel(start);

@@ -547,6 +547,7 @@ internal class NativeViewport(
 
     private fun trackStroke(points: MutableList<Point>, event: MouseEvent) {
         val kind = state.maskDrawing
+        if (kind?.range == true) return
         if (kind?.dragGuide == true) {
             displayedPoint(event)?.let {
                 val end = Point(it.x.coerceIn(0f, 1f), it.y.coerceIn(0f, 1f))
@@ -904,9 +905,13 @@ internal class NativeViewport(
                             view.masks.indices.all { view.masks[it].sharesGeometry(previous[it]) }
                         ) {
                             val values = FloatArray(view.masks.size * 8)
-                            view.masks.forEachIndexed { index, mask -> mask.writeParameters(values, index * 8) }
+                            val ranges = FloatArray(values.size)
+                            view.masks.forEachIndexed { index, mask ->
+                                mask.writeParameters(values, index * 8)
+                                mask.ranges.writeParameters(ranges, index * 8)
+                            }
                             checkNative(nativeCall {
-                                nativeImages.preview_set_local_parameters(preview, values, view.masks.size.toLong(), view.maskOverlay ?: -1)
+                                nativeImages.preview_set_local_parameters_v2(preview, values, ranges, view.masks.size.toLong(), view.maskOverlay ?: -1)
                             }, "Could not update local mask controls.")
                         } else {
                             uploadMasks(preview, -1, view.masks, view.maskOverlay)

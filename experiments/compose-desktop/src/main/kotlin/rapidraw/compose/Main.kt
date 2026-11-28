@@ -1251,8 +1251,9 @@ internal class EditorState(
     }
 
     fun startMask(kind: MaskKind, target: Int? = null) {
+        val previous = target?.let(localMasks::getOrNull)
         if (!canMask || target == null && localMasks.size >= maximumLocalMasks ||
-            target != null && localMasks.getOrNull(target)?.shape?.kind != kind ||
+            target != null && (previous == null || !kind.range && previous.shape.kind != kind) ||
             kind.automatic && (maskModels == null || !maskRuntimeReady)) return
         cancelAutomaticMask()
         session?.finish()
@@ -1263,7 +1264,7 @@ internal class EditorState(
         maskTool = kind
         maskCombine = null
         eraseMask = false
-        showMaskOverlay = true
+        showMaskOverlay = !kind.range
         automaticMaskStatus = null
         when (kind) {
             MaskKind.Subject -> prepareSubjectMask()
@@ -1485,6 +1486,20 @@ internal class EditorState(
         refreshViewport()
     }
 
+    fun updateMaskTolerance(kind: MaskKind, value: Float) {
+        updateMask(preview = true) { mask ->
+            val sample = mask.ranges[kind] ?: return@updateMask mask
+            mask.copy(ranges = mask.ranges.with(kind, sample.copy(tolerance = value)))
+        }
+    }
+
+    fun clearMaskRange(kind: MaskKind) {
+        updateMask { mask ->
+            val remaining = mask.ranges.with(kind, null)
+            if (mask.shape == MaskShape.Whole && remaining.isEmpty) mask else mask.copy(ranges = remaining)
+        }
+    }
+
     fun removeMask() {
         val active = session ?: return
         val index = selectedMask ?: return
@@ -1520,6 +1535,23 @@ internal class EditorState(
         val layers = localMasks.toMutableList()
         val index = selectedMask
         val previous = index?.let { layers.getOrNull(it) }
+        if (kind.range) {
+            val mask = previous ?: LocalMask(MaskShape.Whole)
+            val sample = (mask.ranges[kind] ?: RangeSample(mapped.first())).copy(point = mapped.first())
+            val updated = mask.copy(ranges = mask.ranges.with(kind, sample))
+            if (index == null) {
+                if (layers.size >= maximumLocalMasks) return
+                selectedMask = layers.size
+                layers += updated
+            } else {
+                layers[index] = updated
+            }
+            maskTool = null
+            showMaskOverlay = true
+            active.replace(active.current.copy(masks = layers), "Sample ${kind.label.lowercase(Locale.ROOT)}")
+            refreshViewport()
+            return
+        }
         if (kind == MaskKind.Brush && mapped.size + layers.sumOf(LocalMask::pointCount) > maximumLocalMaskPoints) {
             notice = "This photo has reached its brush mask limit."
             return

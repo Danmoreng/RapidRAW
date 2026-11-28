@@ -218,7 +218,8 @@ const GRADING_CONTROLS: usize = GRADING_START + 16;
 const MONOCHROME_START: usize = GRADING_CONTROLS + 4;
 const LUT_START: usize = MONOCHROME_START + crate::monochrome::Monochrome::GPU_WORDS;
 const LOCAL_START: usize = LUT_START + 8;
-const PARAMETER_WORDS: usize = LOCAL_START + 4 + MAX_MASKS * 8;
+const LOCAL_RANGES_START: usize = LOCAL_START + 4 + MAX_MASKS * 8;
+const PARAMETER_WORDS: usize = LOCAL_RANGES_START + MAX_MASKS * 8;
 
 impl Renderer {
     fn parameter_buffer(device: &wgpu::Device) -> wgpu::Buffer {
@@ -332,7 +333,7 @@ impl Renderer {
 
     pub fn set_local_masks(&self, queue: &wgpu::Queue, picture: &Picture, layers: Vec<LocalMask>, overlay: Option<usize>) -> Result<()> {
         let mut state = self.masks.borrow_mut();
-        if !layers.is_empty() {
+        if layers.iter().any(LocalMask::uses_bitmap) {
             let [width, height] = [picture.extent.width, picture.extent.height];
             let longest = width.max(height);
             let edge = longest.min(crate::masks::MAX_MASK_EDGE);
@@ -340,6 +341,7 @@ impl Renderer {
             let size = wgpu::Extent3d { width: scale(width), height: scale(height), depth_or_array_layers: MAX_MASKS as u32 };
             let resize = state.texture.size() != size;
             let patches = layers.iter().enumerate()
+                .filter(|(_, mask)| mask.uses_bitmap())
                 .filter(|(index, mask)| resize || !state.layers.get(*index).is_some_and(|previous| previous.shares_geometry(mask)))
                 .map(|(index, mask)| Ok((index, mask.rasterize([size.width, size.height])?)))
                 .collect::<Result<Vec<_>>>()?;
@@ -367,7 +369,9 @@ impl Renderer {
         Ok(())
     }
 
-    pub fn set_local_parameters(&self, parameters: &[[f32; 8]], overlay: Option<usize>) -> Result<()> {
+    pub fn set_local_parameters(
+        &self, parameters: &[[f32; 8]], ranges: Option<&[[f32; 8]]>, overlay: Option<usize>,
+    ) -> Result<()> {
         let mut state = self.masks.borrow_mut();
         ensure!(state.layers.len() == parameters.len(), "Local mask parameters do not match the geometry.");
         for [enabled, inverted, opacity, exposure, contrast, highlights, shadows, saturation] in parameters {
@@ -378,6 +382,14 @@ impl Renderer {
                 "Invalid local adjustment parameters."
             );
         }
+        let ranges = ranges.map(|ranges| {
+            ensure!(ranges.len() == state.layers.len(), "Range mask parameters do not match the geometry.");
+            ranges.iter().zip(&state.layers).map(|(values, mask)| {
+                let ranges = crate::masks::MaskRanges::from_wire(*values)?;
+                mask.validate_ranges(ranges)?;
+                Ok(ranges)
+            }).collect::<Result<Vec<_>>>()
+        }).transpose()?;
         for (mask, [enabled, inverted, opacity, exposure, contrast, highlights, shadows, saturation]) in
             state.layers.iter_mut().zip(parameters.iter().copied())
         {
@@ -389,6 +401,11 @@ impl Renderer {
             mask.highlights = highlights;
             mask.shadows = shadows;
             mask.saturation = saturation;
+        }
+        if let Some(ranges) = ranges {
+            for (mask, ranges) in state.layers.iter_mut().zip(ranges) {
+                mask.ranges = ranges;
+            }
         }
         state.overlay = overlay.filter(|index| *index < parameters.len());
         Ok(())
@@ -403,6 +420,7 @@ impl Renderer {
         self.source_group(
             device,
             &self.pipeline.get_bind_group_layout(0),
+            &picture.view,
             &picture.view,
             Some(monitor),
         )
@@ -443,6 +461,7 @@ impl Renderer {
         let bindings = self.source_group(
             device,
             &self.pipeline.get_bind_group_layout(0),
+            &view,
             &view,
             monitor,
         );
@@ -488,6 +507,7 @@ impl Renderer {
                 device,
                 &self.pipeline.get_bind_group_layout(0),
                 &view,
+                &picture.view,
                 monitor,
             );
             HealedPicture {
@@ -512,6 +532,7 @@ impl Renderer {
         device: &wgpu::Device,
         layout: &wgpu::BindGroupLayout,
         view: &wgpu::TextureView,
+        original: &wgpu::TextureView,
         monitor: Option<&wgpu::TextureView>,
     ) -> wgpu::BindGroup {
         let mut entries = vec![
@@ -526,6 +547,10 @@ impl Renderer {
             wgpu::BindGroupEntry {
                 binding: 2,
                 resource: wgpu::BindingResource::Sampler(&self.sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: wgpu::BindingResource::TextureView(original),
             },
         ];
         if let Some(monitor) = monitor {
@@ -693,8 +718,12 @@ impl Renderer {
             values[start..start + 8].copy_from_slice(&[
                 layer.exposure, layer.contrast, layer.highlights, layer.shadows,
                 layer.saturation, if layer.enabled { layer.opacity } else { 0.0 },
-                f32::from(u8::from(layer.inverted)), 0.0,
+                f32::from(u8::from(layer.inverted)), f32::from(u8::from(layer.uses_bitmap())),
             ]);
+            let [color, luminance] = layer.ranges.values();
+            let start = LOCAL_RANGES_START + index * 8;
+            values[start..start + 4].copy_from_slice(&color);
+            values[start + 4..start + 8].copy_from_slice(&luminance);
         }
         queue.write_buffer(&self.parameters, 0, bytemuck::cast_slice(&values));
     }

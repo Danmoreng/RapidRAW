@@ -35,12 +35,14 @@ struct Parameters {
     lut_scale_mode: vec4f, // inverse domain range and scene-referred flag
     local_options: vec4f, // mask count, 1-based overlay layer
     local_layers: array<vec4f, 16>, // tone and color settings in pairs
+    local_ranges: array<vec4f, 16>, // color and luminance sample UV, tolerance, enabled
 }
 
 @group(0) @binding(0) var<uniform> settings: Parameters;
 @group(0) @binding(1) var photo: texture_2d<f32>;
 @group(0) @binding(2) var photo_sampler: sampler;
 @group(0) @binding(3) var monitor_lut: texture_3d<f32>;
+@group(0) @binding(4) var original_photo: texture_2d<f32>;
 const HISTOGRAM_BINS: u32 = 128u;
 const HISTOGRAM_SIDE: u32 = 128u;
 @group(1) @binding(0) var creative_lut: texture_3d<f32>;
@@ -330,14 +332,53 @@ fn mask_source_uv(uv: vec2f) -> vec2f {
     return (settings.image * 0.5 + offset + 0.5) / settings.image;
 }
 
+fn range_srgb(uv: vec2f) -> vec4f {
+    let source = textureSampleLevel(original_photo, photo_sampler, uv, 0.0);
+    var display = source.rgb;
+    if settings.flags.x == 3.0 {
+        let basic = srgb_to_linear(basic_raw_curve(source.rgb * exp2(settings.balance.w)));
+        display = fit_gamut(WORKING_TO_SRGB * basic, OUTPUT_GAMUT.w, OUTPUT_GAMUT.xyz);
+    }
+    let encoded = linear_to_srgb(clamp(display, vec3f(0.0), vec3f(1.0)));
+    return vec4f(round(encoded * 255.0) / 255.0, source.a);
+}
+
+fn range_coverage(source_uv: vec2f, color: vec4f, luminance: vec4f) -> f32 {
+    let pixel = range_srgb(source_uv);
+    if pixel.a <= 0.0 { return 0.0; }
+    // The original parametric masks use sRGB distance and BT.601 luma with linear falloff.
+    var coverage = 1.0;
+    if color.w > 0.0 {
+        let reference = range_srgb(color.xy);
+        if reference.a <= 0.0 { return 0.0; }
+        coverage = max(0.0, 1.0 - distance(pixel.rgb, reference.rgb) / (sqrt(3.0) * max(1.0 / 255.0, color.z)));
+    }
+    if luminance.w > 0.0 {
+        let reference = range_srgb(luminance.xy);
+        if reference.a <= 0.0 { return 0.0; }
+        let lightness = abs(dot(pixel.rgb - reference.rgb, vec3f(0.299, 0.587, 0.114)));
+        coverage = min(coverage, max(0.0, 1.0 - lightness / max(1.0 / 255.0, luminance.z)));
+    }
+    return coverage;
+}
+
 fn mask_influence(source_uv: vec2f, index: u32) -> f32 {
     if any(source_uv < vec2f(0.0)) || any(source_uv > vec2f(1.0)) {
         return 0.0;
     }
-    let size = vec2f(textureDimensions(local_masks));
-    let uv = (source_uv * (size - 1.0) + 0.5) / size;
-    let mask = textureSampleLevel(local_masks, photo_sampler, uv, i32(index), 0.0).r;
-    return select(mask, 1.0 - mask, settings.local_layers[index * 2u + 1u].z > 0.0);
+    let options = settings.local_layers[index * 2u + 1u];
+    var mask = 1.0;
+    if options.w > 0.0 {
+        let size = vec2f(textureDimensions(local_masks));
+        let uv = (source_uv * (size - 1.0) + 0.5) / size;
+        mask = textureSampleLevel(local_masks, photo_sampler, uv, i32(index), 0.0).r;
+    }
+    let color = settings.local_ranges[index * 2u];
+    let luminance = settings.local_ranges[index * 2u + 1u];
+    if color.w > 0.0 || luminance.w > 0.0 {
+        mask = min(mask, range_coverage(source_uv, color, luminance));
+    }
+    return select(mask, 1.0 - mask, options.z > 0.0);
 }
 
 fn local_adjustments(input: vec3f, uv: vec2f) -> vec3f {

@@ -112,8 +112,11 @@ const MONOCHROME_VERSION: u32 = 13;
 const LUT_VERSION: u32 = 14;
 const MASK_VERSION: u32 = 15;
 const EXTENDED_MASK_VERSION: u32 = 16;
+const RANGE_MASK_VERSION: u32 = 17;
 pub(crate) fn catalogue_recipe_version(masks: &[LocalMask]) -> u32 {
-    if masks.iter().any(LocalMask::uses_extended_mask) {
+    if masks.iter().any(LocalMask::uses_range_mask) {
+        RANGE_MASK_VERSION
+    } else if masks.iter().any(LocalMask::uses_extended_mask) {
         EXTENDED_MASK_VERSION
     } else if masks.is_empty() {
         LUT_VERSION
@@ -154,7 +157,8 @@ pub(crate) fn from_compose(bytes: &[u8]) -> Result<Sidecar> {
     let mut sidecar: Sidecar =
         serde_json::from_slice(bytes).context("Compose sidecar is damaged.")?;
     ensure!(
-        (BASE_VERSION..=EXTENDED_MASK_VERSION).contains(&sidecar.version)
+        (BASE_VERSION..=RANGE_MASK_VERSION).contains(&sidecar.version)
+            && (sidecar.version >= RANGE_MASK_VERSION || !sidecar.masks.iter().any(LocalMask::uses_range_mask))
             && (sidecar.version >= EXTENDED_MASK_VERSION || !sidecar.masks.iter().any(LocalMask::uses_extended_mask))
             && (sidecar.version >= MASK_VERSION || sidecar.masks.is_empty())
             && (sidecar.version >= LUT_VERSION || sidecar.edit.lut.is_default())

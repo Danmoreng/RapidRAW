@@ -76,6 +76,7 @@ impl Histogram {
             device,
             &self.pipeline.get_bind_group_layout(0),
             picture.sampled_view(original),
+            &picture.view,
             None,
         );
         let lut = renderer.histogram_lut_group(&self.pipeline.get_bind_group_layout(1));

@@ -22,6 +22,7 @@ interface PreviewLibrary : Library {
     fun preview_apply_healing(preview: Pointer, cullIndex: Int, patch: Pointer?): Int
     fun preview_set_local_masks(preview: Pointer, cullIndex: Int, work: String, overlay: Int): Int
     fun preview_set_local_parameters(preview: Pointer, values: FloatArray, count: Long, overlay: Int): Int
+    fun preview_set_local_parameters_v2(preview: Pointer, values: FloatArray, ranges: FloatArray, count: Long, overlay: Int): Int
     fun segmentation_manifest(): String
     fun segmentation_verify(directory: String): Int
     fun segmentation_open(directory: String, runtime: String, options: String): Pointer?

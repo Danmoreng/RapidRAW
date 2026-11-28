@@ -771,7 +771,26 @@ unsafe extern "C" fn preview_set_local_parameters(
         let preview = unsafe { preview.as_ref() }.context("The viewport is unavailable.")?;
         ensure!(count > 0 && count <= masks::MAX_MASKS && !parameters.is_null(), "Invalid local parameters.");
         let parameters = unsafe { std::slice::from_raw_parts(parameters, count) };
-        preview.renderer.set_local_parameters(parameters, usize::try_from(overlay).ok())?;
+        preview.renderer.set_local_parameters(parameters, None, usize::try_from(overlay).ok())?;
+        Ok(0)
+    })
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn preview_set_local_parameters_v2(
+    preview: *mut Preview, parameters: *const [f32; 8], ranges: *const [f32; 8], count: usize, overlay: c_int,
+) -> c_int {
+    ffi_result(1, || {
+        let preview = unsafe { preview.as_ref() }.context("The viewport is unavailable.")?;
+        ensure!(
+            count > 0 && count <= masks::MAX_MASKS && !parameters.is_null() && !ranges.is_null(),
+            "Invalid local parameters."
+        );
+        preview.renderer.set_local_parameters(
+            unsafe { std::slice::from_raw_parts(parameters, count) },
+            Some(unsafe { std::slice::from_raw_parts(ranges, count) }),
+            usize::try_from(overlay).ok(),
+        )?;
         Ok(0)
     })
 }

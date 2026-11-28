@@ -25,9 +25,12 @@ internal enum class MaskKind(val wire: String, val label: String) {
     Linear("linear", "Linear gradient"),
     Radial("radial", "Radial gradient"),
     Subject("subject", "Subject"),
-    Foreground("foreground", "Foreground");
+    Foreground("foreground", "Foreground"),
+    Color("color", "Color range"),
+    Luminance("luminance", "Luminance range");
 
     val automatic: Boolean get() = this == Subject || this == Foreground
+    val range: Boolean get() = this == Color || this == Luminance
     val dragGuide: Boolean get() = this == Linear || this == Radial || this == Subject
 }
 
@@ -73,8 +76,13 @@ internal data class MaskRefinement(val operation: MaskCombine, val stroke: MaskS
 }
 
 internal sealed interface MaskShape {
-    val kind: MaskKind
+    val kind: MaskKind?
     fun wire(): JsonObject
+
+    data object Whole : MaskShape {
+        override val kind: MaskKind? = null
+        override fun wire() = buildJsonObject { put("kind", "whole") }
+    }
 
     data class Brush(val strokes: List<MaskStroke>) : MaskShape {
         override val kind = MaskKind.Brush
@@ -106,6 +114,7 @@ internal sealed interface MaskShape {
     companion object {
         fun read(value: JsonObject): MaskShape {
             val wire = value.getValue("kind").jsonPrimitive.content
+            if (wire == "whole") return Whole
             if (wire == "automatic") {
                 val method = value.getValue("method").jsonPrimitive.content
                 return Automatic(MaskKind.entries.first { it.automatic && it.wire == method },
@@ -116,6 +125,57 @@ internal sealed interface MaskShape {
             return Gradient(kind, MaskPoint.read(value.getValue("start")), MaskPoint.read(value.getValue("end")),
                 value["feather"]?.jsonPrimitive?.float ?: 0.5f)
         }
+    }
+}
+
+internal data class RangeSample(val point: MaskPoint, val tolerance: Float = 0.20f) {
+    fun wire() = buildJsonObject {
+        put("point", point.wire())
+        put("tolerance", tolerance)
+    }
+
+    fun writeParameters(values: FloatArray, offset: Int) {
+        values[offset] = point.x
+        values[offset + 1] = point.y
+        values[offset + 2] = tolerance
+        values[offset + 3] = 1f
+    }
+
+    companion object {
+        fun read(value: JsonObject) = RangeSample(MaskPoint.read(value.getValue("point")), value.number("tolerance"))
+    }
+}
+
+internal data class MaskRanges(val color: RangeSample? = null, val luminance: RangeSample? = null) {
+    val isEmpty: Boolean get() = color == null && luminance == null
+
+    operator fun get(kind: MaskKind): RangeSample? = when (kind) {
+        MaskKind.Color -> color
+        MaskKind.Luminance -> luminance
+        else -> error("Expected a range tool")
+    }
+
+    fun with(kind: MaskKind, sample: RangeSample?): MaskRanges = when (kind) {
+        MaskKind.Color -> copy(color = sample)
+        MaskKind.Luminance -> copy(luminance = sample)
+        else -> error("Expected a range tool")
+    }
+
+    fun wire() = buildJsonObject {
+        color?.let { put("color", it.wire()) }
+        luminance?.let { put("luminance", it.wire()) }
+    }
+
+    fun writeParameters(values: FloatArray, offset: Int) {
+        color?.writeParameters(values, offset)
+        luminance?.writeParameters(values, offset + 4)
+    }
+
+    companion object {
+        fun read(value: JsonObject?) = MaskRanges(
+            value?.get("color")?.jsonObject?.let(RangeSample::read),
+            value?.get("luminance")?.jsonObject?.let(RangeSample::read),
+        )
     }
 }
 
@@ -130,7 +190,13 @@ internal data class LocalMask(
     val shadows: Float = 0f,
     val saturation: Float = 0f,
     val refinements: List<MaskRefinement> = emptyList(),
+    val ranges: MaskRanges = MaskRanges(),
 ) {
+    val label: String get() = shape.kind?.label ?: when {
+        ranges.color != null && ranges.luminance != null -> "Color + luminance"
+        ranges.color != null -> MaskKind.Color.label
+        else -> MaskKind.Luminance.label
+    }
     val pointCount get() = (shape as? MaskShape.Brush)?.strokes.orEmpty().sumOf { it.points.size } +
         refinements.sumOf { it.stroke.points.size }
 
@@ -145,6 +211,7 @@ internal data class LocalMask(
         put("shadows", shadows)
         put("saturation", saturation)
         if (refinements.isNotEmpty()) put("refinements", JsonArray(refinements.map(MaskRefinement::wire)))
+        if (!ranges.isEmpty) put("ranges", ranges.wire())
     }
 
     fun sharesGeometry(other: LocalMask) = shape == other.shape && refinements == other.refinements
@@ -168,6 +235,7 @@ internal data class LocalMask(
             value.number("opacity"), value.number("exposure"), value.number("contrast"),
             value.number("highlights"), value.number("shadows"), value.number("saturation"),
             value["refinements"]?.jsonArray?.map { MaskRefinement.read(it.jsonObject) }.orEmpty(),
+            MaskRanges.read(value["ranges"]?.jsonObject),
         )
     }
 }

@@ -22,6 +22,8 @@ internal fun LocalMasksPanel(state: EditorState) {
                 MaskKind.Radial -> "+ Radial"
                 MaskKind.Subject -> "+ Subject"
                 MaskKind.Foreground -> "+ Foreground"
+                MaskKind.Color -> "+ Color"
+                MaskKind.Luminance -> "+ Luminance"
             }
             val available = !kind.automatic || state.maskModels != null && state.maskRuntimeReady
             Action(label, { state.startMask(kind) }, enabled = state.localMasks.size < maximumLocalMasks && available,
@@ -49,7 +51,7 @@ internal fun LocalMasksPanel(state: EditorState) {
     if (state.localMasks.isNotEmpty()) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             state.localMasks.forEachIndexed { id, layer ->
-                val title = "${id + 1}. ${layer.shape.kind.label}"
+                val title = "${id + 1}. ${layer.label}"
                 Action(title, { state.selectMask(id) }, selected = index == id, description = title)
             }
         }
@@ -66,6 +68,8 @@ internal fun LocalMasksPanel(state: EditorState) {
             MaskKind.Radial -> "Drag from the center to the outer edge."
             MaskKind.Subject -> "Click the subject or draw a box around it."
             MaskKind.Foreground -> "Select the main foreground automatically."
+            MaskKind.Color -> "Click the color you want to select."
+            MaskKind.Luminance -> "Click an area with the brightness you want to select."
         })
     }
     if (tool == MaskKind.Brush) {
@@ -79,7 +83,7 @@ internal fun LocalMasksPanel(state: EditorState) {
     if (mask != null) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             val kind = mask.shape.kind
-            if (tool == null && state.automaticMaskWork == null) {
+            if (kind != null && tool == null && state.automaticMaskWork == null) {
                 Action(when (kind) {
                     MaskKind.Brush -> "Paint"
                     MaskKind.Subject, MaskKind.Foreground -> "Reselect"
@@ -96,6 +100,20 @@ internal fun LocalMasksPanel(state: EditorState) {
                 Action(operation.label, { state.startMaskRefinement(operation) },
                     enabled = mask.refinements.size < maximumMaskRefinements, selected = state.maskCombine == operation,
                     description = "${operation.label} with brush")
+            }
+        }
+        MaskMessage("Limit to a sampled range")
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Action("Pick color", { state.startMask(MaskKind.Color, index) }, selected = tool == MaskKind.Color)
+            Action("Pick luminance", { state.startMask(MaskKind.Luminance, index) }, selected = tool == MaskKind.Luminance)
+        }
+        for ((rangeKind, name) in listOf(MaskKind.Color to "Color", MaskKind.Luminance to "Luminance")) {
+            val sample = mask.ranges[rangeKind] ?: continue
+            MaskPercent("$name tolerance", sample.tolerance, 0f..100f, state::finishEdit) {
+                state.updateMaskTolerance(rangeKind, it)
+            }
+            if (mask.shape != MaskShape.Whole || mask.ranges.color != null && mask.ranges.luminance != null) {
+                Action("Clear ${name.lowercase(Locale.ROOT)} range", { state.clearMaskRange(rangeKind) })
             }
         }
         val gradient = mask.shape as? MaskShape.Gradient

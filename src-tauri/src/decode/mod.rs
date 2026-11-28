@@ -2,6 +2,7 @@ pub mod apple_raw;
 pub mod as_shot;
 pub mod avif;
 pub mod baseline_exposure;
+pub mod capture_metadata;
 pub mod demosaic;
 pub mod develop;
 pub mod formats;

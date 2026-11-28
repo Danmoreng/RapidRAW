@@ -3,6 +3,8 @@
 pub mod as_shot_metadata;
 #[path = "../../../../src-tauri/src/decode/baseline_exposure.rs"]
 pub mod baseline_exposure;
+#[path = "../../../../src-tauri/src/decode/capture_metadata.rs"]
+mod capture_metadata;
 #[path = "../../../../src-tauri/src/decode/demosaic.rs"]
 pub mod demosaic;
 #[path = "../../../../src-tauri/src/decode/develop.rs"]

@@ -217,6 +217,7 @@ pub fn all_available_adjustments() -> HashSet<String> {
         "motionBlurHighlights",
         "motionBlurDepthEnabled",
         "motionBlurDepth",
+        "pixelateAmount",
         "relightEnabled",
         "relightLights",
         "relightAmbient",
@@ -333,9 +334,23 @@ pub struct ExportPreset {
     pub enable_watermark: bool,
     pub watermark_path: Option<String>,
     pub watermark_anchor: Option<String>,
-    pub watermark_scale: u32,
-    pub watermark_spacing: u32,
-    pub watermark_opacity: u32,
+    pub watermark_scale: f32,
+    pub watermark_spacing: f32,
+    #[serde(default)]
+    pub watermark_offset_x: Option<f32>,
+    #[serde(default)]
+    pub watermark_offset_y: Option<f32>,
+    pub watermark_opacity: f32,
+    #[serde(default)]
+    pub watermark_source: Option<String>,
+    #[serde(default)]
+    pub watermark_text: Option<String>,
+    #[serde(default)]
+    pub watermark_font: Option<String>,
+    #[serde(default)]
+    pub watermark_font_weight: Option<u16>,
+    #[serde(default)]
+    pub watermark_color: Option<String>,
     #[serde(default)]
     pub export_masks: Option<bool>,
     #[serde(default)]
@@ -399,9 +414,16 @@ pub fn default_export_presets() -> Vec<ExportPreset> {
             enable_watermark: false,
             watermark_path: None,
             watermark_anchor: Some("bottomRight".to_string()),
-            watermark_scale: 10,
-            watermark_spacing: 5,
-            watermark_opacity: 75,
+            watermark_scale: 10.0,
+            watermark_spacing: 5.0,
+            watermark_offset_x: None,
+            watermark_offset_y: None,
+            watermark_opacity: 75.0,
+            watermark_source: None,
+            watermark_text: None,
+            watermark_font: None,
+            watermark_font_weight: None,
+            watermark_color: None,
             export_masks: Some(false),
             export_original: Some(false),
             original_crop: Some(true),
@@ -440,9 +462,16 @@ pub fn default_export_presets() -> Vec<ExportPreset> {
             enable_watermark: false,
             watermark_path: None,
             watermark_anchor: Some("bottomRight".to_string()),
-            watermark_scale: 10,
-            watermark_spacing: 5,
-            watermark_opacity: 75,
+            watermark_scale: 10.0,
+            watermark_spacing: 5.0,
+            watermark_offset_x: None,
+            watermark_offset_y: None,
+            watermark_opacity: 75.0,
+            watermark_source: None,
+            watermark_text: None,
+            watermark_font: None,
+            watermark_font_weight: None,
+            watermark_color: None,
             export_masks: Some(false),
             export_original: Some(false),
             original_crop: Some(true),
@@ -602,6 +631,10 @@ pub fn default_thumbnail_cache_limit_gb() -> u32 {
     10
 }
 
+pub fn default_video_cache_limit_gb() -> u32 {
+    50
+}
+
 pub fn default_tagging_shortcuts_option() -> Option<Vec<String>> {
     Some(vec![
         "portrait".to_string(),
@@ -725,6 +758,8 @@ pub struct AppSettings {
     #[serde(default)]
     pub keybinds: HashMap<String, Vec<String>>,
     #[serde(default)]
+    pub speed_edit_adjustments: Option<Vec<String>>,
+    #[serde(default)]
     pub thumbnail_worker_threads: Option<u32>,
     #[serde(default)]
     pub image_cache_size: Option<u32>,
@@ -736,6 +771,8 @@ pub struct AppSettings {
     pub ai_maps_cache_limit_gb: Option<u32>,
     #[serde(default)]
     pub ai_upscale_cache_limit_gb: Option<u32>,
+    #[serde(default)]
+    pub video_cache_limit_gb: Option<u32>,
     #[serde(default)]
     pub export_worker_threads: Option<u32>,
     #[serde(default)]
@@ -773,7 +810,7 @@ pub struct AppSettings {
     #[serde(default)]
     pub raw_preprocessing_color_nr: Option<f32>,
     #[serde(default)]
-    pub raw_preprocessing_sharpening: Option<f32>,
+    pub capture_sharpening: Option<f32>,
     #[serde(default)]
     pub apply_preprocessing_to_non_raws: Option<bool>,
     #[serde(default)]
@@ -810,6 +847,12 @@ pub struct AppSettings {
     pub adjustment_layout: AdjustmentLayout,
     #[serde(default)]
     pub workspace: WorkspaceState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_workspace: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_export: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_media_pool: Option<Value>,
     #[serde(default)]
     pub immich: crate::integrations::immich::ImmichSettings,
     #[serde(default)]
@@ -948,6 +991,7 @@ impl Default for AppSettings {
             zoom_speed_multiplier: Some(1.0),
             zoom_photo_to_pixel_click: Some(false),
             keybinds: HashMap::new(),
+            speed_edit_adjustments: None,
             #[cfg(target_os = "android")]
             thumbnail_worker_threads: Some(2),
             #[cfg(not(target_os = "android"))]
@@ -960,6 +1004,7 @@ impl Default for AppSettings {
             thumbnail_cache_limit_gb: Some(default_thumbnail_cache_limit_gb()),
             ai_maps_cache_limit_gb: Some(default_ai_maps_cache_limit_gb()),
             ai_upscale_cache_limit_gb: Some(default_ai_upscale_cache_limit_gb()),
+            video_cache_limit_gb: Some(default_video_cache_limit_gb()),
             export_worker_threads: None,
             export_memory_limit: None,
             enable_baseline_exposure: default_enable_baseline_exposure(),
@@ -978,7 +1023,7 @@ impl Default for AppSettings {
             hide_collapsed_panels: Some(false),
             folder_icons: Some(HashMap::new()),
             raw_preprocessing_color_nr: Some(0.5),
-            raw_preprocessing_sharpening: Some(0.35),
+            capture_sharpening: Some(100.0),
             apply_preprocessing_to_non_raws: Some(false),
             use_apple_raw9: Some(false),
             remove_hot_pixels: Some(true),
@@ -996,6 +1041,9 @@ impl Default for AppSettings {
             edit_in_apps: Vec::new(),
             adjustment_layout: AdjustmentLayout::default(),
             workspace: WorkspaceState::default(),
+            video_workspace: None,
+            video_export: None,
+            video_media_pool: None,
             immich: crate::integrations::immich::ImmichSettings::default(),
             develop_defaults: Default::default(),
             slider_reset_target: None,
@@ -1111,12 +1159,77 @@ pub fn load_settings(app_handle: AppHandle) -> Result<AppSettings, String> {
     Ok(settings)
 }
 
+const WATERMARK_INTEGER_FIELDS: [&str; 3] =
+    ["watermarkScale", "watermarkSpacing", "watermarkOpacity"];
+
+fn export_preset_objects(
+    settings: &mut Value,
+) -> impl Iterator<Item = &mut serde_json::Map<String, Value>> {
+    settings
+        .get_mut("exportPresets")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_object_mut)
+}
+
+fn settings_to_disk_json(settings: &AppSettings) -> Result<String, String> {
+    let json = serde_json::to_string(settings).map_err(|e| e.to_string())?;
+    let mut value: Value = serde_json::from_str(&json).map_err(|e| e.to_string())?;
+    for preset in export_preset_objects(&mut value) {
+        for field in WATERMARK_INTEGER_FIELDS {
+            let Some(exact) = preset.get(field).and_then(Value::as_f64) else {
+                continue;
+            };
+            let whole = exact.round().max(0.0);
+            preset.insert(field.to_string(), Value::from(whole as u32));
+            if exact != whole {
+                preset.insert(format!("{field}Exact"), Value::from(exact));
+            }
+        }
+    }
+    serde_json::to_string_pretty(&value).map_err(|e| e.to_string())
+}
+
+fn settings_from_disk_json(content: &str) -> AppSettings {
+    let Ok(mut value) = serde_json::from_str::<Value>(content) else {
+        return AppSettings::default();
+    };
+    for preset in export_preset_objects(&mut value) {
+        for field in WATERMARK_INTEGER_FIELDS {
+            if let Some(exact) = preset.remove(&format!("{field}Exact")) {
+                preset.insert(field.to_string(), exact);
+            }
+        }
+    }
+    if let Ok(settings) = AppSettings::deserialize(&value) {
+        return settings;
+    }
+
+    let (Value::Object(saved), Ok(Value::Object(mut merged))) =
+        (value, serde_json::to_value(AppSettings::default()))
+    else {
+        return AppSettings::default();
+    };
+    for (key, entry) in saved {
+        let fallback = merged.insert(key.clone(), entry);
+        if AppSettings::deserialize(&Value::Object(merged.clone())).is_err() {
+            log::warn!("Ignoring the unreadable setting {key}");
+            match fallback {
+                Some(fallback) => merged.insert(key, fallback),
+                None => merged.remove(&key),
+            };
+        }
+    }
+    AppSettings::deserialize(&Value::Object(merged)).unwrap_or_default()
+}
+
 fn read_settings_from_disk(app_handle: &AppHandle) -> Result<AppSettings, String> {
     let path = get_settings_path(app_handle)?;
 
     let mut settings: AppSettings = if path.exists() {
         let content = fs::read_to_string(&path).map_err(|e| e.to_string())?;
-        serde_json::from_str(&content).unwrap_or_default()
+        settings_from_disk_json(&content)
     } else {
         AppSettings::default()
     };
@@ -1190,7 +1303,7 @@ fn read_settings_from_disk(app_handle: &AppHandle) -> Result<AppSettings, String
         }
     }
 
-    if settings_modified && let Ok(json_string) = serde_json::to_string_pretty(&settings) {
+    if settings_modified && let Ok(json_string) = settings_to_disk_json(&settings) {
         let _ = crate::library::file_ops::write_file_atomic(&path, json_string.as_bytes());
     }
 
@@ -1218,7 +1331,7 @@ pub fn save_settings(mut settings: AppSettings, app_handle: AppHandle) -> Result
         settings.use_wgpu_renderer = stored.use_wgpu_renderer;
     }
     let path = get_settings_path(&app_handle)?;
-    let json_string = serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())?;
+    let json_string = settings_to_disk_json(&settings)?;
     crate::library::file_ops::write_file_atomic(&path, json_string.as_bytes())
         .map_err(|e| e.to_string())?;
     *settings_cache() = None;

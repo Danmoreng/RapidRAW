@@ -1,7 +1,9 @@
+use serde::{Deserialize, Serialize};
+
 use crate::decode::baseline_exposure::RawExposure;
 use crate::decode::white_balance::WhiteBalance;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct AsShot {
     pub white_balance: WhiteBalance,
     pub exposure: RawExposure,

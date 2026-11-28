@@ -152,8 +152,8 @@ pub(crate) struct ResolvedLens {
     pub(crate) profile: LensProfile,
 }
 
-#[derive(Default)]
-pub(crate) struct Shot {
+#[derive(Default, Clone, Serialize, Deserialize)]
+pub struct Shot {
     pub(crate) make: String,
     pub(crate) model: String,
     pub(crate) lens_model: String,

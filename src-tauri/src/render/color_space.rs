@@ -6,6 +6,12 @@ use moxcms::{
 use serde::{Deserialize, Serialize};
 use std::sync::LazyLock;
 
+#[inline]
+pub fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
 pub const BRADFORD: DMat3 = DMat3::from_cols_array(&[
     0.8951, -0.7502, 0.0389, 0.2664, 1.7135, -0.0685, -0.1614, 0.0367, 1.0296,
 ]);

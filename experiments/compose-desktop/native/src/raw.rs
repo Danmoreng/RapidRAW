@@ -200,7 +200,7 @@ pub(crate) fn develop_file(
     cancel: Option<(DecodeRequest, usize)>,
 ) -> Result<(image::Rgb32FImage, SourceColor, LensInspection)> {
     let bytes = fs::read(path).context("Could not read RAW source.")?;
-    let image = develop_raw_image(&bytes, false, 2.5, "auto".into(), 0.5, 0.35, true, cancel)
+    let (image, _) = develop_raw_image(&bytes, false, 2.5, "auto".into(), 0.5, true, cancel)
         .context("RapidRAW could not develop the RAW sensor data.")?;
     let as_shot = catch_unwind(AssertUnwindSafe(|| read_as_shot(&bytes)))
         .ok()

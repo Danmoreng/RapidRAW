@@ -56,7 +56,11 @@ internal data class EditSelection(val edit: Edit, val groups: Set<AdjustmentGrou
             angle = edit.angle,
             quarterTurns = edit.quarterTurns,
         )
-        if (raw && AdjustmentGroup.Lens in groups) result = result.copy(lensCorrections = edit.lensCorrections)
+        if (AdjustmentGroup.Lens in groups) result = result.copy(
+            lensCorrections = if (raw) edit.lensCorrections else target.lensCorrections,
+            chromaticAberrationRedCyan = edit.chromaticAberrationRedCyan,
+            chromaticAberrationBlueYellow = edit.chromaticAberrationBlueYellow,
+        )
         return result
     }
 }

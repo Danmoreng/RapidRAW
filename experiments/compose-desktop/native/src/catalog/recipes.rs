@@ -50,17 +50,14 @@ impl TryFrom<RecipeData> for Sidecar {
             2 => Some(Flag::Reject),
             _ => anyhow::bail!("Invalid photo flag."),
         };
-        let values: [f32; Edit::LENGTH] = data
-            .values
-            .try_into()
-            .map_err(|_| anyhow::anyhow!("Unsupported catalogue edit parameters."))?;
+        let edit = Edit::from_wire(&data.values).context("Unsupported catalogue edit parameters.")?;
         for stroke in &data.healing {
             stroke.validate()?;
         }
         masks::validate(&data.masks)?;
         Ok(Self {
-            version: catalogue_recipe_version(&data.masks),
-            edit: Edit::from_values(values)?,
+            version: catalogue_recipe_version(edit, &data.masks),
+            edit,
             rating: data.rating,
             flag,
             organization: Organization {

@@ -113,8 +113,11 @@ const LUT_VERSION: u32 = 14;
 const MASK_VERSION: u32 = 15;
 const EXTENDED_MASK_VERSION: u32 = 16;
 const RANGE_MASK_VERSION: u32 = 17;
-pub(crate) fn catalogue_recipe_version(masks: &[LocalMask]) -> u32 {
-    if masks.iter().any(LocalMask::uses_range_mask) {
+const CHROMATIC_ABERRATION_VERSION: u32 = 18;
+pub(crate) fn catalogue_recipe_version(edit: Edit, masks: &[LocalMask]) -> u32 {
+    if edit.has_manual_ca() {
+        CHROMATIC_ABERRATION_VERSION
+    } else if masks.iter().any(LocalMask::uses_range_mask) {
         RANGE_MASK_VERSION
     } else if masks.iter().any(LocalMask::uses_extended_mask) {
         EXTENDED_MASK_VERSION
@@ -157,7 +160,8 @@ pub(crate) fn from_compose(bytes: &[u8]) -> Result<Sidecar> {
     let mut sidecar: Sidecar =
         serde_json::from_slice(bytes).context("Compose sidecar is damaged.")?;
     ensure!(
-        (BASE_VERSION..=RANGE_MASK_VERSION).contains(&sidecar.version)
+        (BASE_VERSION..=CHROMATIC_ABERRATION_VERSION).contains(&sidecar.version)
+            && (sidecar.version >= CHROMATIC_ABERRATION_VERSION || !sidecar.edit.has_manual_ca())
             && (sidecar.version >= RANGE_MASK_VERSION || !sidecar.masks.iter().any(LocalMask::uses_range_mask))
             && (sidecar.version >= EXTENDED_MASK_VERSION || !sidecar.masks.iter().any(LocalMask::uses_extended_mask))
             && (sidecar.version >= MASK_VERSION || sidecar.masks.is_empty())
@@ -286,8 +290,12 @@ fn save(
         if edit_length < Edit::LUT_OFFSET {
             edit.monochrome = sidecar.edit.monochrome;
         }
-        if edit_length < Edit::LENGTH {
+        if edit_length < Edit::CHROMATIC_ABERRATION_OFFSET {
             edit.lut = sidecar.edit.lut;
+        }
+        if edit_length < Edit::LENGTH {
+            edit.chromatic_aberration_red_cyan = sidecar.edit.chromatic_aberration_red_cyan;
+            edit.chromatic_aberration_blue_yellow = sidecar.edit.chromatic_aberration_blue_yellow;
         }
     }
     let (base_organization, base_work) = existing
@@ -300,8 +308,8 @@ fn save(
         None => base_work,
     };
     let sidecar = Sidecar {
-        version: if !masks.is_empty() {
-            catalogue_recipe_version(&masks)
+        version: if edit.has_manual_ca() || !masks.is_empty() {
+            catalogue_recipe_version(edit, &masks)
         } else if !edit.lut.is_default() {
             LUT_VERSION
         } else if !edit.monochrome.is_default() {

@@ -219,7 +219,8 @@ const MONOCHROME_START: usize = GRADING_CONTROLS + 4;
 const LUT_START: usize = MONOCHROME_START + crate::monochrome::Monochrome::GPU_WORDS;
 const LOCAL_START: usize = LUT_START + 8;
 const LOCAL_RANGES_START: usize = LOCAL_START + 4 + MAX_MASKS * 8;
-const PARAMETER_WORDS: usize = LOCAL_RANGES_START + MAX_MASKS * 8;
+const MANUAL_CA_START: usize = LOCAL_RANGES_START + MAX_MASKS * 8;
+const PARAMETER_WORDS: usize = MANUAL_CA_START + 4;
 
 impl Renderer {
     fn parameter_buffer(device: &wgpu::Device) -> wgpu::Buffer {
@@ -725,6 +726,9 @@ impl Renderer {
             values[start..start + 4].copy_from_slice(&color);
             values[start + 4..start + 8].copy_from_slice(&luminance);
         }
+        // Match the original RapidRAW manual CA scale: ±100 shifts by ±1% of the radius.
+        values[MANUAL_CA_START] = edit.chromatic_aberration_red_cyan / 10_000.0;
+        values[MANUAL_CA_START + 1] = edit.chromatic_aberration_blue_yellow / 10_000.0;
         queue.write_buffer(&self.parameters, 0, bytemuck::cast_slice(&values));
     }
 

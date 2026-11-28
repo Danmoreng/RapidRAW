@@ -278,7 +278,7 @@ fn import_variant(
             .filter(|tag| tag.accepted)
             .map(|tag| tag.label.as_str()),
     );
-    recipe.version = catalogue_recipe_version(&recipe.masks);
+    recipe.version = catalogue_recipe_version(recipe.edit, &recipe.masks);
     ImportedVariant {
         copy_number,
         legacy_key,

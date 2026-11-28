@@ -10,7 +10,8 @@ import java.util.Properties
 
 internal enum class ToolSection(val label: String) {
     Masks("Local masks"), Basic("Basic"), Monochrome("Black & white"), Curves("Curves"), Mixer("Color mixer"),
-    Grading("Color grading"), Lut("LUT"), Detail("Detail"), Lens("Lens correction"), File("File");
+    Grading("Color grading"), Lut("LUT"), Detail("Detail"), Lens("Lens correction"),
+    ChromaticAberration("Chromatic aberration"), File("File");
 
     companion object {
         val defaults = setOf(Basic, File)

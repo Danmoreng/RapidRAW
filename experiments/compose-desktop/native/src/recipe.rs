@@ -129,6 +129,10 @@ pub(crate) struct Edit {
     pub monochrome: Monochrome,
     #[serde(skip_serializing_if = "ColorLut::is_default")]
     pub lut: ColorLut,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub chromatic_aberration_red_cyan: f32,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub chromatic_aberration_blue_yellow: f32,
 }
 
 fn is_zero(value: &f32) -> bool {
@@ -177,6 +181,8 @@ impl Default for Edit {
             color_grading: ColorGrading::default(),
             monochrome: Monochrome::default(),
             lut: ColorLut::default(),
+            chromatic_aberration_red_cyan: 0.0,
+            chromatic_aberration_blue_yellow: 0.0,
         }
     }
 }
@@ -192,7 +198,8 @@ impl Edit {
     const GRADING_OFFSET: usize = Self::PERSPECTIVE_OFFSET + PerspectiveGuides::WORDS;
     pub const MONOCHROME_OFFSET: usize = Self::GRADING_OFFSET + ColorGrading::WORDS;
     pub const LUT_OFFSET: usize = Self::MONOCHROME_OFFSET + Monochrome::WORDS;
-    pub const LENGTH: usize = Self::LUT_OFFSET + ColorLut::WORDS;
+    pub const CHROMATIC_ABERRATION_OFFSET: usize = Self::LUT_OFFSET + ColorLut::WORDS;
+    pub const LENGTH: usize = Self::CHROMATIC_ABERRATION_OFFSET + 2;
     const DEFAULT_SHARPENING_THRESHOLD: f32 = 15.0;
 
     pub fn accepts_length(length: usize) -> bool {
@@ -203,17 +210,24 @@ impl Edit {
                 | Self::GRADING_OFFSET
                 | Self::MONOCHROME_OFFSET
                 | Self::LUT_OFFSET
+                | Self::CHROMATIC_ABERRATION_OFFSET
                 | Self::LENGTH
         )
     }
 
     // Callers validate the pointer and the length before borrowing the FFI buffer.
     pub unsafe fn read_wire(pointer: *const f32, length: usize) -> Result<Self> {
+        Self::from_wire(unsafe { std::slice::from_raw_parts(pointer, length) })
+    }
+
+    pub fn from_wire(wire: &[f32]) -> Result<Self> {
+        ensure!(Self::accepts_length(wire.len()), "Unsupported edit parameters.");
         let mut values = [0.0; Self::LENGTH];
         values[Self::DETAIL_OFFSET + 1] = Self::DEFAULT_SHARPENING_THRESHOLD;
         values[Self::GRADING_OFFSET..Self::MONOCHROME_OFFSET].copy_from_slice(&ColorGrading::default().wire());
-        values[Self::LUT_OFFSET..].copy_from_slice(&ColorLut::default().wire());
-        values[..length].copy_from_slice(unsafe { std::slice::from_raw_parts(pointer, length) });
+        values[Self::LUT_OFFSET..Self::CHROMATIC_ABERRATION_OFFSET]
+            .copy_from_slice(&ColorLut::default().wire());
+        values[..wire.len()].copy_from_slice(wire);
         Self::from_values(values)
     }
 
@@ -223,6 +237,10 @@ impl Edit {
 
     pub fn has_detail_settings(self) -> bool {
         self.color_noise_reduction != 0.0 || !default_sharpening_threshold(&self.sharpening_threshold)
+    }
+
+    pub fn has_manual_ca(self) -> bool {
+        self.chromatic_aberration_red_cyan != 0.0 || self.chromatic_aberration_blue_yellow != 0.0
     }
 
     pub fn output_size(self, source_width: u32, source_height: u32) -> (u32, u32) {
@@ -285,7 +303,11 @@ impl Edit {
             .copy_from_slice(&self.perspective.wire());
         values[Self::GRADING_OFFSET..Self::MONOCHROME_OFFSET].copy_from_slice(&self.color_grading.wire());
         values[Self::MONOCHROME_OFFSET..Self::LUT_OFFSET].copy_from_slice(&self.monochrome.wire());
-        values[Self::LUT_OFFSET..].copy_from_slice(&self.lut.wire());
+        values[Self::LUT_OFFSET..Self::CHROMATIC_ABERRATION_OFFSET].copy_from_slice(&self.lut.wire());
+        values[Self::CHROMATIC_ABERRATION_OFFSET..].copy_from_slice(&[
+            self.chromatic_aberration_red_cyan,
+            self.chromatic_aberration_blue_yellow,
+        ]);
         values
     }
 
@@ -397,7 +419,9 @@ impl Edit {
             color_mixer,
             color_grading: ColorGrading::from_wire(&values[Self::GRADING_OFFSET..Self::MONOCHROME_OFFSET]),
             monochrome: Monochrome::from_wire(&values[Self::MONOCHROME_OFFSET..Self::LUT_OFFSET])?,
-            lut: ColorLut::from_wire(&values[Self::LUT_OFFSET..])?,
+            lut: ColorLut::from_wire(&values[Self::LUT_OFFSET..Self::CHROMATIC_ABERRATION_OFFSET])?,
+            chromatic_aberration_red_cyan: values[Self::CHROMATIC_ABERRATION_OFFSET].clamp(-100.0, 100.0),
+            chromatic_aberration_blue_yellow: values[Self::CHROMATIC_ABERRATION_OFFSET + 1].clamp(-100.0, 100.0),
         })
     }
 }

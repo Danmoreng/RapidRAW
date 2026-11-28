@@ -36,6 +36,7 @@ struct Parameters {
     local_options: vec4f, // mask count, 1-based overlay layer
     local_layers: array<vec4f, 16>, // tone and color settings in pairs
     local_ranges: array<vec4f, 16>, // color and luminance sample UV, tolerance, enabled
+    manual_ca: vec4f, // manual red/cyan and blue/yellow radial shifts
 }
 
 @group(0) @binding(0) var<uniform> settings: Parameters;
@@ -94,7 +95,7 @@ fn working_color(rgb: vec3f, raw: bool) -> vec3f {
     return select(SRGB_TO_WORKING * rgb, rgb, raw);
 }
 
-fn sample_source(uv: vec2f) -> vec4f {
+fn sample_profile_source(uv: vec2f) -> vec4f {
     let flags = u32(settings.lens_scales.x);
     if flags == 0u {
         return textureSampleLevel(photo, photo_sampler, uv, 0.0);
@@ -127,6 +128,28 @@ fn sample_source(uv: vec2f) -> vec4f {
         }
     }
     return pixel;
+}
+
+fn sample_source(uv: vec2f) -> vec4f {
+    let pixel = sample_profile_source(uv);
+    let shifts = settings.manual_ca.xy;
+    if all(shifts == vec2f(0.0)) || settings.flags.x == 5.0 || pixel.a <= 0.0 {
+        return pixel;
+    }
+    // Port the original RapidRAW radial shifts in linear sRGB. Our source is
+    // already sampled at fractional coordinates, so retain bilinear filtering.
+    let from_center = uv - (vec2f(0.5) + 0.5 / settings.image);
+    let raw = settings.flags.x == 3.0;
+    var rgb = select(pixel.rgb, WORKING_TO_SRGB * pixel.rgb, raw);
+    if shifts.x != 0.0 {
+        let red = sample_profile_source(uv - from_center * shifts.x);
+        rgb.r = select(red.r, (WORKING_TO_SRGB * red.rgb).r, raw);
+    }
+    if shifts.y != 0.0 {
+        let blue = sample_profile_source(uv - from_center * shifts.y);
+        rgb.b = select(blue.b, (WORKING_TO_SRGB * blue.rgb).b, raw);
+    }
+    return vec4f(select(rgb, SRGB_TO_WORKING * rgb, raw), pixel.a);
 }
 
 fn adjust_detail(working: vec3f, uv: vec2f, raw: bool) -> vec3f {

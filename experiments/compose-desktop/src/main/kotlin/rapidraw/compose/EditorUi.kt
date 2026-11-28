@@ -970,6 +970,14 @@ private fun AdjustmentPanel(
                                 state::finishEdit) { state.changeEdit(state.edit.copy(colorNoiseReduction = it)) }
                         }
                         if (developed != null) ToolPanel(ToolSection.Lens, workspace) { LensPanel(state, developed.lens) }
+                        ToolPanel(ToolSection.ChromaticAberration, workspace) {
+                            SignedSlider("Red / Cyan", edit.chromaticAberrationRedCyan, state::finishEdit) {
+                                state.changeEdit(state.edit.copy(chromaticAberrationRedCyan = it))
+                            }
+                            SignedSlider("Blue / Yellow", edit.chromaticAberrationBlueYellow, state::finishEdit) {
+                                state.changeEdit(state.edit.copy(chromaticAberrationBlueYellow = it))
+                            }
+                        }
                     }
                 } else {
                     Detail(if (state.camera) "Camera JPEG reference" else "Select a photo to adjust the preview.")

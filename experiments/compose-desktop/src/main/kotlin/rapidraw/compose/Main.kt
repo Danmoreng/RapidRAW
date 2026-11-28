@@ -54,6 +54,10 @@ fun main(args: Array<String>) {
     }
     // The renderers own their canvases. AWT must not paint over them during a resize.
     System.setProperty("sun.awt.noerasebackground", "true")
+    // Skiko's Direct3D redraw can crash when Compose opens a separate popup window.
+    if (Platform.isWindows() && Platform.isIntel() && Platform.is64Bit() && System.getProperty("skiko.renderApi") == null) {
+        System.setProperty("skiko.renderApi", "OPENGL")
+    }
     // Dropdowns need their own window to appear above the native Vulkan canvas.
     System.setProperty("compose.layers.type", "WINDOW")
     val pattern = args.singleOrNull() == "--test-pattern"

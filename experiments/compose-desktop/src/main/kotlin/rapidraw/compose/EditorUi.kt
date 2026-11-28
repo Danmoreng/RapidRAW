@@ -1025,6 +1025,11 @@ private fun ExportDialog(
         onDismissRequest = close,
         title = { PanelTitle(if (count == 1) "Export photo" else "Export $count photos") },
         text = {
+            val refit = LocalAlertDialogRefit.current
+            val showPresetName = presetName != null
+            LaunchedEffect(refit, options.format, showPresetName, presetMessage, template != null) {
+                refit?.invoke()
+            }
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box {

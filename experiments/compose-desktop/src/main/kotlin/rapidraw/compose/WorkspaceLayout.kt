@@ -10,12 +10,16 @@ import java.util.Properties
 
 internal enum class ToolSection(val label: String) {
     Masks("Local masks"), Basic("Basic"), Monochrome("Black & white"), Curves("Curves"), Mixer("Color mixer"),
-    Grading("Color grading"), Lut("LUT"), Detail("Detail"), Lens("Lens correction"),
+    Grading("Color grading"), Lut("LUT"), Lens("Lens correction"),
     ChromaticAberration("Chromatic aberration"), Defringe("Defringe"), File("File");
 
     companion object {
-        val defaults = setOf(Basic, File)
+        val defaults = setOf(Basic)
     }
+}
+
+internal enum class AdjustmentPage(val label: String) {
+    Light("Light"), Color("Color"), Detail("Detail"), Optics("Optics"), Masks("Masks"),
 }
 
 internal enum class DockPanel(val label: String) {
@@ -39,6 +43,7 @@ internal data class WorkspaceLayout(
     val photo: String? = null,
     val sources: List<Path> = emptyList(),
     val photoTable: Boolean = false,
+    val adjustmentPage: AdjustmentPage = AdjustmentPage.Light,
 ) {
     fun withSource(path: Path): WorkspaceLayout {
         val source = path.toAbsolutePath().normalize()
@@ -81,6 +86,8 @@ internal data class WorkspaceLayout(
                 photo = values.getProperty("photo"),
                 sources = sources,
                 photoTable = values.getProperty("photoTable") == "true",
+                adjustmentPage = AdjustmentPage.entries.find { it.name == values.getProperty("adjustmentPage") }
+                    ?: defaults.adjustmentPage,
             )
         }.getOrDefault(WorkspaceLayout())
     }
@@ -103,6 +110,7 @@ internal data class WorkspaceLayout(
             setProperty("sourceCount", sources.size.toString())
             for ((index, source) in sources.withIndex()) setProperty("source.$index", source.toString())
             setProperty("photoTable", photoTable.toString())
+            setProperty("adjustmentPage", adjustmentPage.name)
         }
         writeProperties(destination, values, "RapidRAW Compose workspace")
     }
@@ -127,7 +135,10 @@ internal class WorkspaceUi(initial: WorkspaceLayout) {
     }
 
     fun showMasks() {
-        update { copy(hiddenDocks = hiddenDocks - DockPanel.Adjustments, expanded = expanded + ToolSection.Masks) }
+        update {
+            copy(hiddenDocks = hiddenDocks - DockPanel.Adjustments, expanded = expanded + ToolSection.Masks,
+                adjustmentPage = AdjustmentPage.Masks)
+        }
         masksRequest++
     }
 

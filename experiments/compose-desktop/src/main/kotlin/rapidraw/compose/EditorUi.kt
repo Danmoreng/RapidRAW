@@ -62,6 +62,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -936,7 +937,21 @@ private fun AdjustmentPanel(
             }
         }
 
-        val scroll = rememberScrollState()
+        val requestedPage = workspace.layout.adjustmentPage
+        val page = if (state.pattern || !state.canAdjust || requestedPage == AdjustmentPage.Masks && !state.canMask) {
+            AdjustmentPage.Light
+        } else requestedPage
+        if (!state.pattern && state.canAdjust) {
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                for (item in AdjustmentPage.entries) {
+                    if (item == AdjustmentPage.Masks && page != item) continue
+                    Action(item.label, { workspace.update { copy(adjustmentPage = item) } }, selected = page == item,
+                        description = "${item.label} adjustments")
+                }
+            }
+        }
+        val scroll = key(page) { rememberScrollState() }
         LaunchedEffect(workspace.masksRequest) {
             if (workspace.masksRequest != 0) scroll.scrollTo(0)
         }
@@ -948,12 +963,15 @@ private fun AdjustmentPanel(
                 val edit = state.edit
                 val developed = state.pixels as? DevelopedRaw
                 if (state.canAdjust) {
-                    if (state.canMask) ToolPanel(ToolSection.Masks, workspace) { LocalMasksPanel(state) }
-                    ToolPanel(ToolSection.Basic, workspace) { BasicAdjustments(state, viewport.component, developed) }
-                    if (!state.pattern) {
-                        ColorTools(state, workspace, viewport.component)
-                        ToolPanel(ToolSection.Lut, workspace) { LutPanel(state, viewport.component, chooseLut) }
-                        ToolPanel(ToolSection.Detail, workspace) {
+                    when (page) {
+                        AdjustmentPage.Light ->
+                            ToolPanel(ToolSection.Basic, workspace) { BasicAdjustments(state, viewport.component, developed) }
+                        AdjustmentPage.Color -> {
+                            ColorAdjustments(state, canPickOnRaw = developed != null)
+                            ColorTools(state, workspace, viewport.component)
+                            ToolPanel(ToolSection.Lut, workspace) { LutPanel(state, viewport.component, chooseLut) }
+                        }
+                        AdjustmentPage.Detail -> {
                             SignedSlider("Clarity", edit.clarity, state::finishEdit) {
                                 state.changeEdit(state.edit.copy(clarity = it))
                             }
@@ -974,32 +992,35 @@ private fun AdjustmentPanel(
                                 edit.colorNoiseReduction.roundToInt().toString(),
                                 state::finishEdit) { state.changeEdit(state.edit.copy(colorNoiseReduction = it)) }
                         }
-                        if (developed != null) ToolPanel(ToolSection.Lens, workspace) { LensPanel(state, developed.lens) }
-                        ToolPanel(ToolSection.ChromaticAberration, workspace) {
-                            SignedSlider("Red / Cyan", edit.chromaticAberrationRedCyan, state::finishEdit) {
-                                state.changeEdit(state.edit.copy(chromaticAberrationRedCyan = it))
+                        AdjustmentPage.Optics -> {
+                            if (developed != null) ToolPanel(ToolSection.Lens, workspace) { LensPanel(state, developed.lens) }
+                            ToolPanel(ToolSection.ChromaticAberration, workspace) {
+                                SignedSlider("Red / Cyan", edit.chromaticAberrationRedCyan, state::finishEdit) {
+                                    state.changeEdit(state.edit.copy(chromaticAberrationRedCyan = it))
+                                }
+                                SignedSlider("Blue / Yellow", edit.chromaticAberrationBlueYellow, state::finishEdit) {
+                                    state.changeEdit(state.edit.copy(chromaticAberrationBlueYellow = it))
+                                }
                             }
-                            SignedSlider("Blue / Yellow", edit.chromaticAberrationBlueYellow, state::finishEdit) {
-                                state.changeEdit(state.edit.copy(chromaticAberrationBlueYellow = it))
+                            ToolPanel(ToolSection.Defringe, workspace) {
+                                EditSlider("Purple fringing", edit.defringePurple, 0f..100f,
+                                    edit.defringePurple.roundToInt().toString(), state::finishEdit, trackStart = 0f) {
+                                    state.changeEdit(state.edit.copy(defringePurple = it))
+                                }
+                                EditSlider("Green fringing", edit.defringeGreen, 0f..100f,
+                                    edit.defringeGreen.roundToInt().toString(), state::finishEdit, trackStart = 0f) {
+                                    state.changeEdit(state.edit.copy(defringeGreen = it))
+                                }
                             }
                         }
-                        ToolPanel(ToolSection.Defringe, workspace) {
-                            EditSlider("Purple fringing", edit.defringePurple, 0f..100f,
-                                edit.defringePurple.roundToInt().toString(), state::finishEdit, trackStart = 0f) {
-                                state.changeEdit(state.edit.copy(defringePurple = it))
-                            }
-                            EditSlider("Green fringing", edit.defringeGreen, 0f..100f,
-                                edit.defringeGreen.roundToInt().toString(), state::finishEdit, trackStart = 0f) {
-                                state.changeEdit(state.edit.copy(defringeGreen = it))
-                            }
-                        }
+                        AdjustmentPage.Masks -> ToolPanel(ToolSection.Masks, workspace) { LocalMasksPanel(state) }
                     }
                 } else {
                     Detail(if (state.camera) "Camera JPEG reference" else "Select a photo to adjust the preview.")
                 }
 
                 val photo = state.selected
-                if (photo != null) {
+                if (photo != null && page == AdjustmentPage.Light) {
                     ToolPanel(ToolSection.File, workspace) {
                         FileDetail("Format", photo.format.label)
                         state.previewLabel?.let { Detail(it) }
@@ -1037,17 +1058,6 @@ private fun BasicAdjustments(state: EditorState, photoViewport: Container, devel
     EditSlider("Exposure", edit.exposure, -5f..5f, String.format(Locale.ROOT, "%+.2f EV", edit.exposure),
         state::finishEdit) { state.changeEdit(state.edit.copy(exposure = it)) }
     if (!state.pattern) {
-        if (developed != null) {
-            Action("White balance picker", state::toggleWhiteBalancePicker,
-                enabled = state.canPickWhiteBalance, selected = state.pickingWhiteBalance)
-            if (state.pickingWhiteBalance) Detail("Click a neutral area in the photo.")
-        }
-        EditSlider("Temperature", edit.temperature, -100f..100f, offset(edit.temperature), state::finishEdit) {
-            state.changeEdit(state.edit.copy(temperature = it))
-        }
-        EditSlider("Tint", edit.tint, -100f..100f, offset(edit.tint), state::finishEdit) {
-            state.changeEdit(state.edit.copy(tint = it))
-        }
         SignedSlider("Brightness", edit.brightness, state::finishEdit) {
             state.changeEdit(state.edit.copy(brightness = it))
         }
@@ -1066,14 +1076,30 @@ private fun BasicAdjustments(state: EditorState, photoViewport: Container, devel
         EditSlider("Blacks", edit.blacks, -100f..100f, offset(edit.blacks), state::finishEdit) {
             state.changeEdit(state.edit.copy(blacks = it))
         }
-        SignedSlider("Vibrance", edit.vibrance, state::finishEdit) {
-            state.changeEdit(state.edit.copy(vibrance = it))
-        }
-        EditSlider("Saturation", edit.saturation, -100f..100f, offset(edit.saturation), state::finishEdit) {
-            state.changeEdit(state.edit.copy(saturation = it))
-        }
     }
     Action("Reset edits", state::reset, enabled = !state.cropping && edit != Edit(rawProfile = edit.rawProfile))
+}
+
+@Composable
+private fun ColorAdjustments(state: EditorState, canPickOnRaw: Boolean) {
+    val edit = state.edit
+    if (canPickOnRaw) {
+        Action("White balance picker", state::toggleWhiteBalancePicker,
+            enabled = state.canPickWhiteBalance, selected = state.pickingWhiteBalance)
+        if (state.pickingWhiteBalance) Detail("Click a neutral area in the photo.")
+    }
+    EditSlider("Temperature", edit.temperature, -100f..100f, offset(edit.temperature), state::finishEdit) {
+        state.changeEdit(state.edit.copy(temperature = it))
+    }
+    EditSlider("Tint", edit.tint, -100f..100f, offset(edit.tint), state::finishEdit) {
+        state.changeEdit(state.edit.copy(tint = it))
+    }
+    SignedSlider("Vibrance", edit.vibrance, state::finishEdit) {
+        state.changeEdit(state.edit.copy(vibrance = it))
+    }
+    EditSlider("Saturation", edit.saturation, -100f..100f, offset(edit.saturation), state::finishEdit) {
+        state.changeEdit(state.edit.copy(saturation = it))
+    }
 }
 
 @Composable

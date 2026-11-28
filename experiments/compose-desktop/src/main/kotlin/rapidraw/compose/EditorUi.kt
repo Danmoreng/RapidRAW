@@ -128,11 +128,16 @@ import java.awt.KeyEventDispatcher
 import java.awt.KeyboardFocusManager
 import java.awt.Toolkit
 import java.awt.event.AWTEventListener
+import java.awt.event.ComponentAdapter
+import java.awt.event.ComponentEvent
 import java.awt.event.KeyEvent as AwtKeyEvent
 import java.awt.event.MouseEvent
+import java.awt.event.WindowAdapter
+import java.awt.event.WindowEvent
 import java.nio.file.FileAlreadyExistsException
 import java.time.LocalDateTime
 import java.util.Locale
+import javax.swing.SwingUtilities
 import kotlin.io.path.name
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -1318,6 +1323,16 @@ internal fun EditorDropdown(
     if (!expanded) return
     val dismiss by rememberUpdatedState(onDismiss)
     DisposableEffect(photoViewport) {
+        // The X11 popup has its own window and can outlive a minimized editor.
+        val owner = SwingUtilities.getWindowAncestor(photoViewport)
+        val minimize = object : WindowAdapter() {
+            override fun windowIconified(event: WindowEvent) = dismiss()
+        }
+        val hide = object : ComponentAdapter() {
+            override fun componentHidden(event: ComponentEvent) = dismiss()
+        }
+        owner?.addWindowListener(minimize)
+        owner?.addComponentListener(hide)
         // On X11 either the popup or the editor window can receive Escape.
         val keyboard = KeyboardFocusManager.getCurrentKeyboardFocusManager()
         val escape = KeyEventDispatcher { event ->
@@ -1338,6 +1353,8 @@ internal fun EditorDropdown(
         keyboard.addKeyEventDispatcher(escape)
         toolkit.addAWTEventListener(photoPress, AWTEvent.MOUSE_EVENT_MASK)
         onDispose {
+            owner?.removeWindowListener(minimize)
+            owner?.removeComponentListener(hide)
             keyboard.removeKeyEventDispatcher(escape)
             toolkit.removeAWTEventListener(photoPress)
         }

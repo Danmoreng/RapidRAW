@@ -332,6 +332,10 @@ private fun describeChange(before: Recipe, after: Recipe): String {
     number("Color noise reduction", a.colorNoiseReduction, b.colorNoiseReduction)
     if (a.rawProfile != b.rawProfile) changes += b.rawProfile.label
     if (a.lensCorrections != b.lensCorrections) changes += "Lens correction"
+    number("Red / Cyan", a.chromaticAberrationRedCyan, b.chromaticAberrationRedCyan)
+    number("Blue / Yellow", a.chromaticAberrationBlueYellow, b.chromaticAberrationBlueYellow)
+    number("Purple fringing", a.defringePurple, b.defringePurple)
+    number("Green fringing", a.defringeGreen, b.defringeGreen)
     for (channel in CurveChannel.entries) {
         if (a.curves[channel.ordinal] != b.curves[channel.ordinal]) changes += "Curve ${channel.label}"
     }
@@ -361,6 +365,6 @@ private fun describeChange(before: Recipe, after: Recipe): String {
     if (before.flag != after.flag) changes += after.flag.label
     if (before.organization.color != after.organization.color) changes += after.organization.color.label
     if (before.organization.tags != after.organization.tags) changes += "Tags"
-    return changes.take(2).joinToString(" · ") +
+    return changes.take(2).joinToString(" · ").ifEmpty { "Adjustments changed" } +
         if (changes.size > 2) " (+${changes.size - 2})" else ""
 }

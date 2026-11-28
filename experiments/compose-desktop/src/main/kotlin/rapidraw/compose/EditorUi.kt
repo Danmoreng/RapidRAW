@@ -218,9 +218,8 @@ internal fun EditorScreen(
                 PhotoGrid(state, workspace, viewport.component, Modifier.weight(1f).fillMaxWidth(), chooseFolder,
                     relinkCatalog, backupCatalog, restoreCatalog, chooseModel) { showExport = true }
             } else {
-                EditorCommandBar(state) { showExport = true }
                 EditorPanels(state, viewport, workspace, Modifier.weight(1f).fillMaxWidth(),
-                    chooseFolder, chooseLut, fullscreen, toggleFullscreen)
+                    chooseFolder, chooseLut, { showExport = true }, fullscreen, toggleFullscreen)
             }
             state.exportProgress?.let { progress -> ExportStatus(progress, state.exportCancelling, state::cancelExport) }
             state.notice?.let { Detail(it) }
@@ -239,29 +238,29 @@ internal fun EditorScreen(
 
 @Composable
 private fun EditorCommandBar(state: EditorState, showExport: () -> Unit) {
-    Island(Modifier.fillMaxWidth(), padding = 7.dp) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            Action("← Gallery", { state.showLibrary(true) }, enabled = state.folder != null && !state.cropping,
-                description = "Back to gallery")
-            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                PanelTitle(state.selected?.name ?: if (state.pattern) "GPU test pattern" else "Preview",
-                    overflow = TextOverflow.MiddleEllipsis)
-                state.pixels?.let { pixels ->
-                    val status = when {
-                        state.cameraLoading -> "Loading camera JPEG…"
-                        state.comparison != Comparison.Off -> state.comparison.label
-                        else -> null
-                    }
-                    val size = "${pixels.sourceWidth} × ${pixels.sourceHeight}"
-                    Detail(listOfNotNull(size, status).joinToString(" · "), numeric = true)
+    Row(Modifier.fillMaxWidth().padding(horizontal = 3.dp, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.width(66.dp)) {
+            EditorIconButton(EditorIcon.Gallery, "Back to gallery", { state.showLibrary(true) },
+                enabled = state.folder != null && !state.cropping)
+        }
+        Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+            PanelTitle(state.selected?.name ?: if (state.pattern) "GPU test pattern" else "Preview",
+                overflow = TextOverflow.MiddleEllipsis)
+            state.pixels?.let { pixels ->
+                val status = when {
+                    state.cameraLoading -> "Loading camera JPEG…"
+                    state.comparison != Comparison.Off -> state.comparison.label
+                    else -> null
                 }
+                val size = "${pixels.sourceWidth} × ${pixels.sourceHeight}"
+                Detail(listOfNotNull(size, status).joinToString(" · "), numeric = true)
             }
+        }
+        Row(Modifier.width(66.dp), horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End)) {
             if (!state.pattern) {
-                Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    Action("Save", state::save, enabled = state.canSave)
-                    Action("Export…", showExport, enabled = state.canExport, primary = true)
-                }
+                EditorIconButton(EditorIcon.Save, "Save edits", state::save, enabled = state.canSave)
+                EditorIconButton(EditorIcon.Export, "Export photo", showExport, enabled = state.canExport, primary = true)
             }
         }
     }
@@ -270,7 +269,7 @@ private fun EditorCommandBar(state: EditorState, showExport: () -> Unit) {
 @Composable
 private fun EditorPanels(
     state: EditorState, viewport: NativeViewport, workspace: WorkspaceUi, modifier: Modifier,
-    chooseFolder: () -> Unit, chooseLut: () -> Unit, fullscreen: Boolean, toggleFullscreen: () -> Unit,
+    chooseFolder: () -> Unit, chooseLut: () -> Unit, showExport: () -> Unit, fullscreen: Boolean, toggleFullscreen: () -> Unit,
 ) {
     val libraryOpen = DockPanel.Library !in workspace.layout.hiddenDocks
     val adjustmentsOpen = DockPanel.Adjustments !in workspace.layout.hiddenDocks
@@ -312,7 +311,7 @@ private fun EditorPanels(
                 val maxFilmstripHeight = (maxHeight * 0.45f)
                     .coerceIn(filmstripHeightRange.start.dp, filmstripHeightRange.endInclusive.dp)
                 Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    PreviewPanel(state, viewport, Modifier.weight(1f).fillMaxWidth(), fullscreen, toggleFullscreen)
+                    PreviewPanel(state, viewport, Modifier.weight(1f).fillMaxWidth(), showExport, fullscreen, toggleFullscreen)
                     if (state.photos.isNotEmpty()) FilmstripDock(state, workspace, maxFilmstripHeight)
                 }
             }
@@ -510,12 +509,14 @@ internal fun RatingFilter(state: EditorState, photoViewport: Container) {
 
 @Composable
 private fun PreviewPanel(
-    state: EditorState, viewport: NativeViewport, modifier: Modifier, fullscreen: Boolean, toggleFullscreen: () -> Unit,
+    state: EditorState, viewport: NativeViewport, modifier: Modifier, showExport: () -> Unit,
+    fullscreen: Boolean, toggleFullscreen: () -> Unit,
 ) {
     Island(modifier, padding = 5.dp, spacing = 2.dp) {
         val photo = state.selected
         val message = state.gpuError ?: state.message
         val crop = state.cropDraft
+        EditorCommandBar(state, showExport)
         FlowRow(
             Modifier.fillMaxWidth().padding(horizontal = 3.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -523,36 +524,37 @@ private fun PreviewPanel(
         ) {
             when {
                 state.drawingPerspective -> Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Action("Back to crop", state::cancelPerspectiveGuides)
+                    EditorIconButton(EditorIcon.Gallery, "Back to crop", state::cancelPerspectiveGuides)
                     Action(if (state.solvingPerspective) "Calculating…" else "Preview correction", state::previewPerspective,
                         primary = true, enabled = !state.solvingPerspective && state.perspectiveGuides.size != 1)
                 }
                 crop != null -> Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Action("Cancel", state::cancelCrop, description = "Cancel crop")
-                    Action("Apply", state::applyCrop, primary = true, description = "Apply crop")
+                    EditorIconButton(EditorIcon.Cancel, "Cancel crop", state::cancelCrop)
+                    EditorIconButton(EditorIcon.Confirm, "Apply crop", state::applyCrop, primary = true)
                 }
                 state.canZoom || state.canAdjust -> Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     if (state.canCompare) ComparisonMenu(state, viewport.component)
-                    if (state.canZoom) ZoomMenu(state.viewTransform.zoom, viewport.component, state::setZoom)
-                    Action("Grid", state::toggleGuides, selected = state.guides,
-                        description = if (state.guides) "Hide grid" else "Show grid")
+                    if (state.canZoom) ZoomMenu(state.viewTransform.zoom, viewport.component, state::setZoom, iconButton = true)
+                    EditorIconButton(EditorIcon.Grid, if (state.guides) "Hide grid" else "Show grid",
+                        state::toggleGuides, selected = state.guides)
                 }
             }
             if (crop == null && (state.canZoom || state.canAdjust) && (state.session != null || state.canHeal || state.healingBrush)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (state.session != null) Action("Crop", state::beginCrop, enabled = state.canAdjust)
+                    if (state.session != null) EditorIconButton(EditorIcon.Crop, "Crop", state::beginCrop, enabled = state.canAdjust)
                     if (state.canHeal || state.healingBrush) {
-                        Action("Heal", if (state.healingBrush) state::finishHealing else state::beginHealing,
-                            selected = state.healingBrush, enabled = !state.findingHealingSource, description = "Healing brush")
+                        EditorIconButton(EditorIcon.Heal, if (state.healingBrush) "Finish healing" else "Healing brush",
+                            if (state.healingBrush) state::finishHealing else state::beginHealing,
+                            selected = state.healingBrush, enabled = !state.findingHealingSource)
                     }
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                Action("↶", state::undo, enabled = crop == null && state.session?.canUndo == true, description = "Undo")
-                Action("↷", state::redo, enabled = crop == null && state.session?.canRedo == true, description = "Redo")
+                EditorIconButton(EditorIcon.Undo, "Undo", state::undo, enabled = crop == null && state.session?.canUndo == true)
+                EditorIconButton(EditorIcon.Redo, "Redo", state::redo, enabled = crop == null && state.session?.canRedo == true)
                 state.session?.let { EditHistory(state, it, viewport.component) }
-                Action(if (fullscreen) "⤡" else "⛶", toggleFullscreen,
-                    description = if (fullscreen) "Exit fullscreen" else "Fullscreen")
+                EditorIconButton(if (fullscreen) EditorIcon.ExitFullscreen else EditorIcon.Fullscreen,
+                    if (fullscreen) "Exit fullscreen" else "Fullscreen", toggleFullscreen)
             }
         }
         if (state.drawingPerspective) {
@@ -580,7 +582,8 @@ private fun PreviewPanel(
                     }
                 }
                 Action("Clear strokes", state::clearHealing, enabled = state.hasHealingStrokes && !state.findingHealingSource)
-                Action("Done", state::finishHealing, primary = true, enabled = !state.findingHealingSource)
+                EditorIconButton(EditorIcon.Confirm, "Finish healing", state::finishHealing,
+                    primary = true, enabled = !state.findingHealingSource)
                 if (state.findingHealingSource) Detail("Finding source…")
             }
         } else if (crop != null) {
@@ -590,8 +593,8 @@ private fun PreviewPanel(
                 verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
                 CropAspectMenu(crop.aspect.oriented(crop.turns), viewport.component, state::changeCropAspect)
-                Action("↶ 90°", { state.rotate(-1) }, description = "Rotate 90° counterclockwise")
-                Action("↷ 90°", { state.rotate(1) }, description = "Rotate 90° clockwise")
+                EditorIconButton(EditorIcon.RotateLeft, "Rotate 90° counterclockwise", { state.rotate(-1) })
+                EditorIconButton(EditorIcon.RotateRight, "Rotate 90° clockwise", { state.rotate(1) })
                 Action("Horizon", state::toggleHorizon, selected = state.drawingHorizon,
                     description = if (state.drawingHorizon) "Draw along the horizon or a vertical edge" else "Straighten with a line")
                 Action(if (state.straightening) "Analyzing…" else "Auto straighten", state::autoStraighten,
@@ -623,13 +626,12 @@ private fun PhotoActions(state: EditorState, photo: Photo, viewport: Container) 
         val rating = state.ratingOf(photo)
         Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
             for (number in 1..5) {
-                Action(
-                    if (number <= rating) "★" else "☆",
+                EditorIconButton(
+                    EditorIcon.Star,
+                    if (rating == number) "Clear rating" else if (number == 1) "Rate 1 star" else "Rate $number stars",
                     { state.rate(if (rating == number) 0 else number) },
                     enabled = state.session != null,
                     selected = number <= rating,
-                    description = "Rate $number stars",
-                    horizontalPadding = 4.dp,
                 )
             }
         }
@@ -637,20 +639,20 @@ private fun PhotoActions(state: EditorState, photo: Photo, viewport: Container) 
         for (choice in listOf(PhotoFlag.Pick, PhotoFlag.Reject)) {
             val active = flag == choice
             val label = if (choice == PhotoFlag.Pick) "Pick" else "Reject"
-            Action(
-                label,
+            EditorIconButton(
+                if (choice == PhotoFlag.Pick) EditorIcon.Pick else EditorIcon.Reject,
+                if (active) "Clear ${label.lowercase(Locale.ROOT)} flag" else label,
                 { state.flagPhotos(listOf(photo.id), if (active) PhotoFlag.None else choice) },
                 enabled = state.canApplyEdits,
                 selected = active,
-                description = if (active) "Clear ${label.lowercase(Locale.ROOT)} flag" else label,
             )
         }
         val organization = state.organizationOf(photo)
         Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
             ColorLabelDot(organization.color)
-            OrganizePhotosMenu(state, listOf(photo), viewport)
+            OrganizePhotosMenu(state, listOf(photo), viewport, iconButton = true)
         }
-        EditMenu(state, viewport)
+        EditMenu(state, viewport, iconButton = true)
     }
 }
 
@@ -658,8 +660,8 @@ private fun PhotoActions(state: EditorState, photo: Photo, viewport: Container) 
 private fun EditHistory(state: EditorState, session: EditSession, viewport: Container) {
     var expanded by remember(session) { mutableStateOf(false) }
     Box {
-        Action("◷", { expanded = true }, enabled = session.history.size > 1 && !state.cropping,
-            description = "Edit history")
+        EditorIconButton(EditorIcon.History, "Edit history", { expanded = true },
+            enabled = session.history.size > 1 && !state.cropping, selected = expanded)
         EditorDropdown(expanded, { expanded = false }, viewport, Modifier.width(252.dp)) {
             for (index in session.history.indices.reversed()) {
                 val step = session.history[index]
@@ -722,8 +724,8 @@ private fun CustomCropAspectDialog(initial: CropAspect, close: () -> Unit, selec
 private fun ComparisonMenu(state: EditorState, photoViewport: Container) {
     var expanded by remember(state.selected?.id) { mutableStateOf(false) }
     Box {
-        Action("Compare ▾", { expanded = !expanded }, selected = state.comparison != Comparison.Off,
-            description = "Comparison modes. Press B to toggle Before and After.")
+        EditorIconButton(EditorIcon.Compare, "Comparison modes (B toggles Before/After)", { expanded = !expanded },
+            selected = expanded || state.comparison != Comparison.Off)
         EditorDropdown(expanded, { expanded = false }, photoViewport, Modifier) {
             for (option in Comparison.entries) {
                 if (option.camera && !state.hasCameraComparison) continue
@@ -737,13 +739,18 @@ private fun ComparisonMenu(state: EditorState, photoViewport: Container) {
 }
 
 @Composable
-private fun ZoomMenu(zoom: Float, photoViewport: Container, setZoom: (Float) -> Unit) {
+private fun ZoomMenu(zoom: Float, photoViewport: Container, setZoom: (Float) -> Unit, iconButton: Boolean = false) {
     val percent = String.format(Locale.ROOT, "%.1f", zoom * 100f).removeSuffix(".0")
     val label = if (zoom == 0f) "Fit" else "$percent%"
     var expanded by remember { mutableStateOf(false) }
     var custom by remember { mutableStateOf(false) }
     Box {
-        Action("$label ▾", { expanded = true }, selected = expanded, description = "Zoom presets, current $label")
+        if (iconButton) {
+            EditorIconButton(EditorIcon.Zoom, "Zoom presets, current $label", { expanded = true },
+                selected = expanded, value = label)
+        } else {
+            Action("$label ▾", { expanded = true }, selected = expanded, description = "Zoom presets, current $label")
+        }
         EditorDropdown(expanded, { expanded = false }, photoViewport, Modifier.width(98.dp)) {
             for ((name, scale) in listOf("Fit" to 0f, "25%" to 0.25f, "50%" to 0.5f, "100%" to 1f)) {
                 EditorDropdownItem(name, selected = zoom == scale) {

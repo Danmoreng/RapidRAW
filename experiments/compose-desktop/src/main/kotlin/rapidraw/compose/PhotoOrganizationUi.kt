@@ -46,12 +46,18 @@ internal fun ColorLabelDot(label: PhotoColorLabel, accessible: Boolean = true) {
 private data class TagEditor(val targets: List<PhotoId>, val tags: List<String>)
 
 @Composable
-internal fun OrganizePhotosMenu(state: EditorState, targets: List<Photo>, viewport: Container) {
+internal fun OrganizePhotosMenu(state: EditorState, targets: List<Photo>, viewport: Container, iconButton: Boolean = false) {
     var expanded by remember { mutableStateOf(false) }
     var editor by remember { mutableStateOf<TagEditor?>(null) }
     val commonLabel = targets.map { state.organizationOf(it).color }.distinct().singleOrNull()
     Box {
-        Action("Organize ▾", { expanded = true }, enabled = state.canApplyEdits && targets.isNotEmpty())
+        val enabled = state.canApplyEdits && targets.isNotEmpty()
+        if (iconButton) {
+            EditorIconButton(EditorIcon.Tag, "Tags and color labels", { expanded = true },
+                enabled = enabled, selected = expanded)
+        } else {
+            Action("Organize ▾", { expanded = true }, enabled = enabled)
+        }
         EditorDropdown(expanded, { expanded = false }, viewport, Modifier.width(156.dp)) {
             EditorDropdownItem("Edit tags…", selected = false) {
                 expanded = false

@@ -39,7 +39,7 @@ private enum class EditDialog(val label: String) {
 }
 
 @Composable
-internal fun EditMenu(state: EditorState, photoViewport: Container) {
+internal fun EditMenu(state: EditorState, photoViewport: Container, iconButton: Boolean = false) {
     var open by remember { mutableStateOf(false) }
     val currentPhoto = state.selected?.id
     var browsePresets by remember(currentPhoto) { mutableStateOf(false) }
@@ -48,9 +48,15 @@ internal fun EditMenu(state: EditorState, photoViewport: Container) {
     var cameraDefaults by remember { mutableStateOf(false) }
     val enabled = state.canCopyEdits || state.canApplyEdits || state.canSaveAll || state.canCreateCopy
     Box {
-        Action("Edits ▾", {
+        val toggleMenu = {
             if (browsePresets) browsePresets = false else open = !open
-        }, enabled = enabled, description = "Edit transfer and presets")
+        }
+        if (iconButton) {
+            EditorIconButton(EditorIcon.Edits, "Edit transfer and presets", toggleMenu,
+                enabled = enabled, selected = open || browsePresets)
+        } else {
+            Action("Edits ▾", toggleMenu, enabled = enabled, description = "Edit transfer and presets")
+        }
         EditorDropdown(open, { open = false }, photoViewport, Modifier) {
             for (item in EditDialog.entries) {
                 val canOpen = when (item) {

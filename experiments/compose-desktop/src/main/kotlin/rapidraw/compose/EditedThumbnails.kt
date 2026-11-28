@@ -31,7 +31,7 @@ internal class EditedThumbnails {
     private val memory = object : LinkedHashMap<String, ImageBitmap>(96, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ImageBitmap>?): Boolean = size > 96
     }
-    private val directory = composeCacheDirectory.resolve("edited-thumbnails-v1")
+    private val directory = composeCacheDirectory.resolve("edited-thumbnails-v2")
     private val trace = System.getenv("RAPIDRAW_COMPOSE_TRACE") != null
 
     init {

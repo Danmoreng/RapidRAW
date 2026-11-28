@@ -172,15 +172,19 @@ fn first_integer(ifd: &IFD, tag: u16) -> Option<i32> {
 }
 
 fn canon(makernote: &IFD) -> f32 {
-    let lighting_opt = integers(makernote, CANON_LIGHTING_OPT);
-    let auto_lighting_optimizer = match lighting_opt.get(2) {
+    let Some(lighting_opt) = makernote.get_entry(CANON_LIGHTING_OPT) else {
+        return 0.0;
+    };
+    // Other fields can contain unsigned sentinel values such as 0xffffffff.
+    let setting = |index| i32::try_from(lighting_opt.get_i64(index).ok().flatten()?).ok();
+    let auto_lighting_optimizer = match setting(2) {
         Some(0) => 0.5,
         Some(1) => 0.33,
         Some(2) => 0.66,
         _ => 0.0,
     };
-    let highlight_tone_priority = match lighting_opt.get(3) {
-        Some(&state) if state > 0 => 1.0,
+    let highlight_tone_priority = match setting(3) {
+        Some(state) if state > 0 => 1.0,
         _ => 0.0,
     };
     auto_lighting_optimizer + highlight_tone_priority
@@ -228,5 +232,31 @@ fn pentax(makernote: &IFD) -> f32 {
     {
         Some(Value::Undefined(data)) if data.first() == Some(&1) => 1.0,
         _ => 0.0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CANON_LIGHTING_OPT, IFD, Value, canon};
+    use rawler::formats::tiff::Entry;
+
+    #[test]
+    fn canon_lighting_ignores_unsigned_sentinels() {
+        for (values, expected) in [
+            (vec![64, 0, 0, 0, u32::MAX], 0.5),
+            (vec![64, 0, 0, u32::MAX], 0.5),
+            (vec![64, 0, u32::MAX, 1], 1.0),
+        ] {
+            let mut makernote = IFD::default();
+            makernote.entries.insert(
+                CANON_LIGHTING_OPT,
+                Entry {
+                    tag: CANON_LIGHTING_OPT,
+                    value: Value::Long(values),
+                    embedded: None,
+                },
+            );
+            assert_eq!(canon(&makernote), expected);
+        }
     }
 }

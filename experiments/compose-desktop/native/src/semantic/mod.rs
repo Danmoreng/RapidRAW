@@ -27,7 +27,7 @@ mod provider;
 mod tests;
 
 pub(crate) const DIMENSIONS: usize = 768;
-pub(crate) const PROFILE: &str = "embeddinggemma2-fp32-daa72c5124-rapidraw-base-v1";
+pub(crate) const PROFILE: &str = "embeddinggemma2-fp32-daa72c5124-rapidraw-base-v2";
 pub(crate) const MODEL_MANIFEST: &str = assets::MANIFEST;
 const MODALITY_WIDTH: usize = 512;
 const QUERY_PREFIX: &str = "task: search result | query: ";

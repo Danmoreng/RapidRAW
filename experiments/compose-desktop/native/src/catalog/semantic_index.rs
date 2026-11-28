@@ -23,7 +23,7 @@ use super::{
     inventory::resolve_relative,
 };
 
-const PREVIEW_POLICY: &str = "oriented-srgb-raster-and-rapidraw-default-vulkan-1280-v1";
+const PREVIEW_POLICY: &str = "oriented-srgb-raster-and-rapidraw-default-vulkan-1280-v2";
 
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]

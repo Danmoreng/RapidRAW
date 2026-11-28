@@ -6,15 +6,9 @@ import com.sun.jna.Pointer
 import java.awt.image.BufferedImage
 import java.awt.image.DataBufferInt
 import java.nio.ByteBuffer
-import java.nio.file.AtomicMoveNotSupportedException
-import java.nio.file.Files
-import java.nio.file.Path
-import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.util.HexFormat
-import javax.imageio.ImageIO
 import kotlin.concurrent.thread
-import kotlin.io.path.extension
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -31,7 +25,7 @@ internal class EditedThumbnails {
     private val memory = object : LinkedHashMap<String, ImageBitmap>(96, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ImageBitmap>?): Boolean = size > 96
     }
-    private val directory = composeCacheDirectory.resolve("edited-thumbnails-v2")
+    private val cache = ThumbnailDiskCache("edited-thumbnails-v2", 512)
     private val trace = System.getenv("RAPIDRAW_COMPOSE_TRACE") != null
 
     init {
@@ -76,9 +70,7 @@ internal class EditedThumbnails {
         val key = HexFormat.of().formatHex(digest.digest())
 
         memory[key]?.let { return it }
-        val cache = directory.resolve("$key.png")
-        val cached = runCatching { if (Files.isRegularFile(cache)) ImageIO.read(cache.toFile()) else null }.getOrNull()
-        if (cached != null && cached.width <= thumbnailEdge && cached.height <= thumbnailEdge) {
+        cache.read(key)?.let { cached ->
             if (trace) System.err.println("edited_thumbnail: disk cache hit")
             return cached.toComposeImageBitmap().also { memory[key] = it }
         }
@@ -106,31 +98,8 @@ internal class EditedThumbnails {
             val blue = bytes[offset + 2].toInt() and 255
             pixels[index] = (red shl 16) or (green shl 8) or blue
         }
-        runCatching { cacheImage(cache, image) }
+        cache.write(key, image)
         return image.toComposeImageBitmap().also { memory[key] = it }
-    }
-
-    private fun cacheImage(destination: Path, image: BufferedImage) {
-        Files.createDirectories(directory)
-        val temporary = Files.createTempFile(directory, "render-", ".tmp")
-        try {
-            check(ImageIO.write(image, "png", temporary.toFile()))
-            try {
-                Files.move(temporary, destination, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
-            } catch (_: AtomicMoveNotSupportedException) {
-                Files.move(temporary, destination, StandardCopyOption.REPLACE_EXISTING)
-            }
-        } finally {
-            Files.deleteIfExists(temporary)
-        }
-        val entries = Files.list(directory).use { paths ->
-            paths.filter { it.extension == "png" && Files.isRegularFile(it) }.toList()
-        }
-        if (entries.size > 512) {
-            entries.map { it to Files.getLastModifiedTime(it) }
-                .sortedByDescending { it.second }.drop(512)
-                .forEach { Files.deleteIfExists(it.first) }
-        }
     }
 
     fun close() = worker.cancel()

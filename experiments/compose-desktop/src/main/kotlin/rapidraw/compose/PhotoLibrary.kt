@@ -3,17 +3,23 @@ package rapidraw.compose
 import com.drew.imaging.ImageMetadataReader
 import com.drew.metadata.exif.ExifIFD0Directory
 import com.drew.metadata.exif.ExifSubIFDDirectory
+import java.awt.RenderingHints
 import java.awt.geom.AffineTransform
 import java.awt.image.BufferedImage
 import java.awt.image.DataBufferByte
+import java.io.ByteArrayInputStream
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.attribute.BasicFileAttributes
 import java.nio.file.attribute.FileTime
+import java.security.MessageDigest
 import java.time.LocalDateTime
+import java.util.HexFormat
 import java.util.Locale
 import javax.imageio.ImageIO
 import javax.imageio.stream.FileImageInputStream
+import javax.imageio.stream.ImageInputStream
+import javax.imageio.stream.MemoryCacheImageInputStream
 import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlin.io.path.extension
@@ -292,13 +298,20 @@ internal data class ImageSourceStamp(val source: Path, val modified: FileTime, v
 private val thumbnails = object : LinkedHashMap<ImageSourceStamp, BufferedImage>(96, 0.75f, true) {
     override fun removeEldestEntry(eldest: MutableMap.MutableEntry<ImageSourceStamp, BufferedImage>?): Boolean = size > 96
 }
+private val thumbnailDiskCache = ThumbnailDiskCache("gallery-thumbnails-v1", 2048)
 
 internal fun loadThumbnail(photo: Photo): BufferedImage {
     val path = photo.raster ?: photo.path
     val key = ImageSourceStamp.read(path)
     synchronized(thumbnails) { thumbnails[key]?.let { return it } }
+    val digest = MessageDigest.getInstance("SHA-256").digest(key.toString().toByteArray(Charsets.UTF_8))
+    val cacheKey = HexFormat.of().formatHex(digest)
+    thumbnailDiskCache.read(cacheKey)?.let { image ->
+        synchronized(thumbnails) { thumbnails[key] = image }
+        return image
+    }
     val image = if (photo.raster != null) {
-        readRaster(photo.raster, thumbnailEdge).image
+        readRasterThumbnail(photo.raster)
     } else {
         val pixels = ByteArray(thumbnailEdge * thumbnailEdge * 3)
         val dimensions = IntArray(2)
@@ -309,40 +322,72 @@ internal fun loadThumbnail(photo: Photo): BufferedImage {
             pixels.copyInto(target, endIndex = target.size)
         }
     }
+    check(ImageSourceStamp.read(path) == key) { "The thumbnail source changed during loading." }
     synchronized(thumbnails) { thumbnails[key] = image }
+    thumbnailDiskCache.write(cacheKey, image)
     return image
 }
 
 private data class Raster(val image: BufferedImage, val width: Int, val height: Int)
 
-private fun readRaster(path: Path, limit: Int): Raster {
-    val orientation = if (photoFormat(path) == PhotoFormat.Jpeg) {
-        try {
-            ImageMetadataReader.readMetadata(path.toFile())
-                .getFirstDirectoryOfType(ExifIFD0Directory::class.java)
-                ?.getInteger(ExifIFD0Directory.TAG_ORIENTATION) ?: 1
-        } catch (_: Exception) {
-            1
-        }
-    } else {
-        1
+private fun readRasterThumbnail(path: Path): BufferedImage {
+    if (photoFormat(path) == PhotoFormat.Jpeg) {
+        runCatching {
+            readLargeJpegThumbnail(path)?.let { preview ->
+                MemoryCacheImageInputStream(ByteArrayInputStream(preview)).use { input ->
+                    val image = readRaster(input, 2 * thumbnailEdge, jpegOrientation(path)).image
+                    scaleThumbnail(image)
+                }
+            }
+        }.getOrNull()?.let { return it }
     }
+    return readRaster(path, thumbnailEdge).image
+}
 
-    FileImageInputStream(path.toFile()).use { input ->
-        val reader = ImageIO.getImageReaders(input).asSequence().firstOrNull()
-            ?: error("Unsupported or damaged image.")
+private fun scaleThumbnail(image: BufferedImage): BufferedImage {
+    val edge = max(image.width, image.height)
+    if (edge <= thumbnailEdge) return image
+    val scale = thumbnailEdge.toDouble() / edge
+    val width = (image.width * scale).roundToInt().coerceAtLeast(1)
+    val height = (image.height * scale).roundToInt().coerceAtLeast(1)
+    return BufferedImage(width, height, BufferedImage.TYPE_INT_RGB).apply {
+        val graphics = createGraphics()
         try {
-            reader.setInput(input, true, true)
-            val width = reader.getWidth(0)
-            val height = reader.getHeight(0)
-            check(width > 0 && height > 0) { "Invalid image dimensions." }
-            val step = (max(width, height) - 1) / limit + 1
-            val params = reader.defaultReadParam.apply { setSourceSubsampling(step, step, 0, 0) }
-            val image = orient(reader.read(0, params), orientation)
-            return if (orientation in 5..8) Raster(image, height, width) else Raster(image, width, height)
+            graphics.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR)
+            graphics.drawImage(image, 0, 0, width, height, null)
         } finally {
-            reader.dispose()
+            graphics.dispose()
         }
+    }
+}
+
+private fun jpegOrientation(path: Path): Int = runCatching {
+    ImageMetadataReader.readMetadata(path.toFile())
+        .getFirstDirectoryOfType(ExifIFD0Directory::class.java)
+        ?.getInteger(ExifIFD0Directory.TAG_ORIENTATION)
+}.getOrNull() ?: 1
+
+private fun readRaster(path: Path, limit: Int): Raster {
+    val orientation = if (photoFormat(path) == PhotoFormat.Jpeg) jpegOrientation(path) else 1
+    FileImageInputStream(path.toFile()).use { input ->
+        return readRaster(input, limit, orientation)
+    }
+}
+
+private fun readRaster(input: ImageInputStream, limit: Int, orientation: Int): Raster {
+    val reader = ImageIO.getImageReaders(input).asSequence().firstOrNull()
+        ?: error("Unsupported or damaged image.")
+    try {
+        reader.setInput(input, true, true)
+        val width = reader.getWidth(0)
+        val height = reader.getHeight(0)
+        check(width > 0 && height > 0) { "Invalid image dimensions." }
+        val step = (max(width, height) - 1) / limit + 1
+        val params = reader.defaultReadParam.apply { setSourceSubsampling(step, step, 0, 0) }
+        val image = orient(reader.read(0, params), orientation)
+        return if (orientation in 5..8) Raster(image, height, width) else Raster(image, width, height)
+    } finally {
+        reader.dispose()
     }
 }
 

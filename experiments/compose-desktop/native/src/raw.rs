@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::ffi::{CStr, CString, c_char, c_int};
-use std::fs;
+use std::fs::{self, File};
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::ptr;
@@ -12,8 +13,12 @@ use std::time::Instant;
 
 use anyhow::{Context, Result, anyhow, ensure};
 use half::f16;
+use image::{DynamicImage, ImageFormat};
 use rawler::decoders::{Orientation, RawDecodeParams};
+use rawler::formats::bmff::{Bmff, BoxHeader};
+use rawler::formats::tiff::{IFD, Value, reader::TiffReader};
 use rawler::rawsource::RawSource;
+use rawler::tags::ExifTag;
 use rayon::prelude::*;
 
 use crate::decode::as_shot_metadata::AsShot;
@@ -64,6 +69,99 @@ pub(crate) struct RawFrame {
 
 pub(crate) type DecodeRequest = Arc<AtomicUsize>;
 
+// Canon's reduced JPEG precedes the sensor data in the PRVW vendor box.
+// The layout is also used by Rawler's find_prvw_jpeg in the CR3 decoder.
+const CANON_PREVIEW_UUID: [u8; 16] = [
+    0xea, 0xf4, 0x2b, 0x5e, 0x1c, 0x98, 0x4b, 0x88, 0xb9, 0xfb, 0xb7, 0xdc, 0x40, 0x6e, 0x4d, 0x16,
+];
+
+fn read_reduced_cr3_preview(path: &Path) -> Option<DynamicImage> {
+    if std::env::var("RAWLER_IGNORE_PREVIEWS")
+        .ok()
+        .and_then(|value| value.parse::<u32>().ok())
+        == Some(1)
+    {
+        return None;
+    }
+    let mut file = BufReader::new(File::open(path).ok()?);
+    let length = file.get_ref().metadata().ok()?.len();
+    let bmff = Bmff::new(&mut file).ok()?.filebox;
+    let canon = bmff.moov.cr3desc?;
+    let orientation = [canon.cmt2.tiff.root_ifd(), canon.cmt1.tiff.root_ifd()]
+        .into_iter()
+        .find_map(cr3_orientation)
+        .unwrap_or(Orientation::Normal);
+    let vendor = bmff.vendor.iter().map(|item| &item.header).find(|header| {
+        header.uuid
+            .as_ref()
+            .is_some_and(|uuid| uuid.as_bytes() == &CANON_PREVIEW_UUID)
+    })?;
+    let preview = read_cr3_preview_jpeg(&mut file, vendor, length)?;
+    Some(apply_orientation(preview, orientation))
+}
+
+fn cr3_orientation(ifd: &IFD) -> Option<Orientation> {
+    match &ifd.get_entry(ExifTag::Orientation)?.value {
+        Value::Short(values) => values.first().copied().map(Orientation::from_u16),
+        _ => None,
+    }
+}
+
+fn read_cr3_preview_jpeg(
+    file: &mut BufReader<File>,
+    vendor: &BoxHeader,
+    length: u64,
+) -> Option<DynamicImage> {
+    const MAX_PREVIEW_BYTES: u64 = 16 * 1024 * 1024;
+    let start = vendor.offset.checked_add(vendor.header_len)?.checked_add(8)?;
+    let end = vendor.offset.checked_add(vendor.size)?.min(length);
+    let mut header = [0; 24];
+    let jpeg_start = start.checked_add(header.len() as u64)?;
+    if jpeg_start > end {
+        return None;
+    }
+    file.seek(SeekFrom::Start(start)).ok()?;
+    file.read_exact(&mut header).ok()?;
+    if &header[4..8] != b"PRVW" {
+        return None;
+    }
+    let preview_length = u64::from(u32::from_be_bytes(header[..4].try_into().ok()?));
+    let jpeg_length = u64::from(u32::from_be_bytes(header[20..24].try_into().ok()?));
+    if jpeg_length == 0
+        || jpeg_length > MAX_PREVIEW_BYTES
+        || start.checked_add(preview_length)? > end
+        || jpeg_length > preview_length.checked_sub(header.len() as u64)?
+    {
+        return None;
+    }
+    let mut jpeg = vec![0; jpeg_length as usize];
+    file.read_exact(&mut jpeg).ok()?;
+    image::load_from_memory_with_format(&jpeg, ImageFormat::Jpeg).ok()
+}
+
+fn read_legacy_raw_preview(path: &Path) -> Result<DynamicImage> {
+    let bytes = fs::read(path).context("Could not read RAW thumbnail source.")?;
+    let source = RawSource::new_from_shared_vec(Arc::new(bytes));
+    let reduced = catch_unwind(AssertUnwindSafe(|| {
+        let decoder = rawler::get_decoder(&source).ok()?;
+        let params = RawDecodeParams::default();
+        let image = decoder.preview_image(&source, &params).ok()??;
+        let orientation = decoder
+            .raw_metadata(&source, &params)
+            .ok()?
+            .exif
+            .orientation
+            .map(Orientation::from_u16)
+            .unwrap_or(Orientation::Normal);
+        Some(apply_orientation(image, orientation))
+    }))
+    .ok()
+    .flatten();
+    reduced
+        .or_else(|| extract_embedded_preview(source.buf()))
+        .context("No embedded RAW preview.")
+}
+
 #[unsafe(no_mangle)]
 unsafe extern "C" fn raw_thumbnail(
     path: *const c_char,
@@ -77,19 +175,11 @@ unsafe extern "C" fn raw_thumbnail(
             !pixels.is_null() && !dimensions.is_null() && length >= (EDGE * EDGE * 3) as usize,
             "Invalid RAW thumbnail buffer."
         );
-        let bytes = fs::read(Path::new(unsafe { ffi_string(path)? }))
-            .context("Could not read RAW thumbnail source.")?;
-        let source = RawSource::new_from_shared_vec(Arc::new(bytes));
-        let reduced = catch_unwind(AssertUnwindSafe(|| {
-            let decoder = rawler::get_decoder(&source).ok()?;
-            let params = RawDecodeParams::default();
-            let image = decoder.preview_image(&source, &params).ok()??;
-            let orientation = decoder.raw_metadata(&source, &params).ok()?.exif.orientation
-                .map(Orientation::from_u16).unwrap_or(Orientation::Normal);
-            Some(apply_orientation(image, orientation))
-        })).ok().flatten();
-        let embedded = reduced.or_else(|| extract_embedded_preview(source.buf()))
-            .context("No embedded RAW preview.")?;
+        let path = Path::new(unsafe { ffi_string(path)? });
+        let reduced = catch_unwind(AssertUnwindSafe(|| read_reduced_cr3_preview(path)))
+            .ok()
+            .flatten();
+        let embedded = reduced.map_or_else(|| read_legacy_raw_preview(path), Ok)?;
         let image = embedded.thumbnail(EDGE, EDGE).into_rgb8();
         let (width, height) = image.dimensions();
         let mut data = image.into_raw();

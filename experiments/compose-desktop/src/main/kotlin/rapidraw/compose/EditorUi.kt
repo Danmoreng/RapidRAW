@@ -957,6 +957,10 @@ private fun AdjustmentPanel(
         val page = if (state.pattern || !state.canAdjust || requestedPage == AdjustmentPage.Masks && !state.canMask) {
             AdjustmentPage.Light
         } else requestedPage
+        val bm3dPanelVisible = !activeTool && page == AdjustmentPage.Detail && ToolSection.Bm3d in workspace.layout.expanded
+        if (state.bm3dRunning && !bm3dPanelVisible) {
+            Bm3dStatus(state)
+        }
         if (!activeTool && !state.pattern && state.canAdjust) {
             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1004,6 +1008,7 @@ private fun AdjustmentPanel(
                                 ToolPanel(ToolSection.Lut, workspace) { LutPanel(state, viewport.component, chooseLut) }
                             }
                             AdjustmentPage.Detail -> {
+                                ToolPanel(ToolSection.Bm3d, workspace) { Bm3dPanel(state) }
                                 SignedSlider("Clarity", edit.clarity, state::finishEdit) {
                                     state.changeEdit(state.edit.copy(clarity = it))
                                 }
@@ -1254,9 +1259,9 @@ private fun ExportDialog(
                         options = options.copy(jpegQuality = it.roundToInt())
                     }
                 }
-                Detail("Export noise reduction")
+                Detail("Export noise reduction for photos without editor BM3D")
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    for (method in ExportDenoise.entries) {
+                    for (method in DenoiseMethod.entries) {
                         Action(method.label, { options = options.copy(denoise = method) }, selected = options.denoise == method)
                     }
                 }

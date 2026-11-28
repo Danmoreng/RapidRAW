@@ -18,7 +18,7 @@ use tiff::{
 
 use little_exif::ifd::ExifTagGroup;
 
-use crate::export_denoise::ExportDenoise;
+use crate::denoise::{Bm3dSettings, DEFAULT_BM3D_STRENGTH, DenoiseMethod};
 use crate::export_metadata::{ExportMetadata, is_cr3};
 use crate::healing::apply_healing;
 use crate::masks::{LocalWork, parse_work};
@@ -33,10 +33,10 @@ pub(crate) struct ExportSource {
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<[f32; 4]>,
-    raw: Option<SourceColor>,
+    pub raw: Option<SourceColor>,
 }
 
-fn load_source(path: &Path, cancel: Option<(DecodeRequest, usize)>) -> Result<ExportSource> {
+pub(crate) fn load_source(path: &Path, cancel: Option<(DecodeRequest, usize)>) -> Result<ExportSource> {
     if is_cr3(path) {
         let (decoded, color, _) = develop_file(path, cancel)?;
         let (width, height) = decoded.dimensions();
@@ -109,7 +109,7 @@ struct Options {
     longest_edge: u32,
     jpeg_quality: u8,
     metadata: ExportMetadata,
-    denoise: ExportDenoise,
+    denoise: DenoiseMethod,
 }
 
 pub(crate) fn fit_longest_edge(width: u32, height: u32, edge: u32) -> (u32, u32) {
@@ -154,11 +154,16 @@ fn export(
         power_preference: wgpu::PowerPreference::HighPerformance,
         ..Default::default()
     }))?;
-    if options.denoise == ExportDenoise::Bm3dVulkan {
+    let denoise = if edit.bm3d.is_off() {
+        Bm3dSettings { method: options.denoise, strength: DEFAULT_BM3D_STRENGTH }
+    } else {
+        edit.bm3d
+    };
+    if denoise.method == DenoiseMethod::Bm3dVulkan {
         let info = adapter.get_info();
         ensure!(
             info.device_type != wgpu::DeviceType::Cpu,
-            "Vulkan BM3D requires a hardware GPU. Choose BM3D CPU to export with this adapter."
+            "Vulkan BM3D requires a hardware GPU. Choose BM3D CPU instead."
         );
         if std::env::var_os("RAPIDRAW_COMPOSE_TRACE").is_some() {
             eprintln!("BM3D adapter: {} ({:?})", info.name, info.backend);
@@ -186,7 +191,7 @@ fn export(
         },
         ..Default::default()
     }))?;
-    options.denoise.apply(&mut source, &device, &queue, check_cancel)?;
+    denoise.apply(&mut source, Some((&device, &queue)), check_cancel, |_| {})?;
     apply_healing(
         &mut source.rgba,
         source.width,
@@ -416,7 +421,7 @@ unsafe extern "C" fn export_photo_v2(
                 longest_edge: 0,
                 jpeg_quality: 94,
                 metadata: ExportMetadata::None,
-                denoise: ExportDenoise::Off,
+                denoise: DenoiseMethod::Off,
             },
             LocalWork::default(),
             None,
@@ -559,7 +564,7 @@ fn configured_export(
                 longest_edge: longest_edge as u32,
                 jpeg_quality: jpeg_quality as u8,
                 metadata: ExportMetadata::from_code(metadata)?,
-                denoise: ExportDenoise::from_code(denoise)?,
+                denoise: DenoiseMethod::from_code(denoise)?,
             },
             work,
             cancel,

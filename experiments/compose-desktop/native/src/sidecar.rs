@@ -115,8 +115,11 @@ const EXTENDED_MASK_VERSION: u32 = 16;
 const RANGE_MASK_VERSION: u32 = 17;
 const CHROMATIC_ABERRATION_VERSION: u32 = 18;
 const DEFRINGE_VERSION: u32 = 19;
+const BM3D_VERSION: u32 = 20;
 pub(crate) fn catalogue_recipe_version(edit: Edit, masks: &[LocalMask]) -> u32 {
-    if edit.has_defringe() {
+    if !edit.bm3d.is_off() {
+        BM3D_VERSION
+    } else if edit.has_defringe() {
         DEFRINGE_VERSION
     } else if edit.has_manual_ca() {
         CHROMATIC_ABERRATION_VERSION
@@ -163,7 +166,8 @@ pub(crate) fn from_compose(bytes: &[u8]) -> Result<Sidecar> {
     let mut sidecar: Sidecar =
         serde_json::from_slice(bytes).context("Compose sidecar is damaged.")?;
     ensure!(
-        (BASE_VERSION..=DEFRINGE_VERSION).contains(&sidecar.version)
+        (BASE_VERSION..=BM3D_VERSION).contains(&sidecar.version)
+            && (sidecar.version >= BM3D_VERSION || sidecar.edit.bm3d.is_off())
             && (sidecar.version >= DEFRINGE_VERSION || !sidecar.edit.has_defringe())
             && (sidecar.version >= CHROMATIC_ABERRATION_VERSION || !sidecar.edit.has_manual_ca())
             && (sidecar.version >= RANGE_MASK_VERSION || !sidecar.masks.iter().any(LocalMask::uses_range_mask))
@@ -301,9 +305,12 @@ fn save(
             edit.chromatic_aberration_red_cyan = sidecar.edit.chromatic_aberration_red_cyan;
             edit.chromatic_aberration_blue_yellow = sidecar.edit.chromatic_aberration_blue_yellow;
         }
-        if edit_length < Edit::LENGTH {
+        if edit_length < Edit::BM3D_OFFSET {
             edit.defringe_purple = sidecar.edit.defringe_purple;
             edit.defringe_green = sidecar.edit.defringe_green;
+        }
+        if edit_length < Edit::LENGTH {
+            edit.bm3d = sidecar.edit.bm3d;
         }
     }
     let (base_organization, base_work) = existing
@@ -316,7 +323,7 @@ fn save(
         None => base_work,
     };
     let sidecar = Sidecar {
-        version: if edit.has_defringe() || edit.has_manual_ca() || !masks.is_empty() {
+        version: if !edit.bm3d.is_off() || edit.has_defringe() || edit.has_manual_ca() || !masks.is_empty() {
             catalogue_recipe_version(edit, &masks)
         } else if !edit.lut.is_default() {
             LUT_VERSION

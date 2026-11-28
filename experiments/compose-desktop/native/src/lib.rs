@@ -15,7 +15,7 @@ mod color_edits;
 #[allow(dead_code)]
 mod decode;
 mod export;
-mod export_denoise;
+mod denoise;
 mod export_metadata;
 mod global_adjustments;
 #[allow(dead_code)]
@@ -97,6 +97,7 @@ struct Preview {
     queue: wgpu::Queue,
     renderer: Renderer,
     picture: Picture,
+    denoised: Option<Picture>,
     reference: Renderer,
     before_binding: Option<wgpu::BindGroup>,
     camera: Option<Picture>,
@@ -115,6 +116,7 @@ struct Preview {
 #[derive(Clone, Copy)]
 enum SourceSlot {
     Primary,
+    Denoised,
     Camera,
     Cull(usize),
 }
@@ -235,6 +237,7 @@ impl Preview {
             queue,
             renderer,
             picture,
+            denoised: None,
             reference,
             before_binding: None,
             cull: std::array::from_fn(|_| None),
@@ -260,7 +263,7 @@ impl Preview {
     ) -> Result<()> {
         self.check_device()?;
         let start = Instant::now();
-        let format = if color.is_some() {
+        let format = if color.is_some() || matches!(slot, SourceSlot::Denoised) {
             wgpu::TextureFormat::Rgba16Float
         } else {
             wgpu::TextureFormat::Rgba8UnormSrgb
@@ -291,6 +294,7 @@ impl Preview {
         self.check_device()?;
         match slot {
             SourceSlot::Camera => self.camera = Some(picture),
+            SourceSlot::Denoised => self.denoised = Some(picture),
             SourceSlot::Cull(index) => {
                 self.cull[index] = cull_renderer.map(|renderer| CullPicture { renderer, picture });
             }
@@ -301,12 +305,14 @@ impl Preview {
                     &self.monitor.view,
                 ));
                 self.picture = picture;
+                self.denoised = None;
                 self.camera = None;
             }
         }
         if self.trace {
             let role = match slot {
                 SourceSlot::Primary => "primary".to_owned(),
+                SourceSlot::Denoised => "BM3D".to_owned(),
                 SourceSlot::Camera => "camera reference".to_owned(),
                 SourceSlot::Cull(index) => format!("comparison pane {}", index + 1),
             };
@@ -440,6 +446,10 @@ impl Preview {
         viewing.monitor = self.monitor.active;
         let view = frame.texture.create_view(&Default::default());
         let mut commands = self.device.create_command_encoder(&Default::default());
+        let picture = self.denoised.as_ref().unwrap_or(&self.picture);
+        if self.denoised.is_some() {
+            viewing.geometry = Some([self.picture.extent.width, self.picture.extent.height]);
+        }
         if !cull.is_empty() {
             let mut clear = Some(photo_matte());
             for (index, pane) in cull.iter().enumerate() {
@@ -480,9 +490,9 @@ impl Preview {
             }
         } else if compare == Compare::Off {
             self.renderer
-                .update(&self.queue, extents, &self.picture, edit, viewing, mode);
+                .update(&self.queue, extents, picture, edit, viewing, mode);
             self.renderer
-                .render(&mut commands, &view, &self.picture, Some(extents));
+                .render(&mut commands, &view, picture, Some(extents));
         } else {
             let (reference, bindings, reference_edit, reference_mode) =
                 self.reference_picture(edit, compare, mode)?;
@@ -524,11 +534,11 @@ impl Preview {
             );
             if let Some(rect) = edit_rect {
                 self.renderer
-                    .update(&self.queue, pane_extent, &self.picture, edit, viewing, mode);
+                    .update(&self.queue, pane_extent, picture, edit, viewing, mode);
                 self.renderer.render_layer(
                     &mut commands,
                     &view,
-                    self.picture.bindings(),
+                    picture.bindings(),
                     None,
                     Some(rect),
                 );
@@ -678,6 +688,27 @@ unsafe extern "C" fn preview_upload_raw(preview: *mut Preview, raw: *const RawFr
 }
 
 #[unsafe(no_mangle)]
+unsafe extern "C" fn preview_upload_bm3d(
+    preview: *mut Preview, frame: *const denoise::DenoisedFrame,
+) -> c_int {
+    ffi_result(1, || {
+        let preview = unsafe { preview.as_mut() }.context("The viewport is unavailable.")?;
+        if let Some(frame) = unsafe { frame.as_ref() } {
+            preview.upload(frame.width, frame.height, bytemuck::cast_slice(&frame.rgba),
+                frame.color, SourceSlot::Denoised)?;
+        } else {
+            preview.denoised = None;
+        }
+        Ok(0)
+    })
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn preview_texture_limit(preview: &Preview) -> u32 {
+    preview.device.limits().max_texture_dimension_2d
+}
+
+#[unsafe(no_mangle)]
 unsafe extern "C" fn preview_upload_cull_raw(
     preview: *mut Preview,
     index: u32,
@@ -721,7 +752,7 @@ unsafe extern "C" fn preview_apply_healing(
         let preview = unsafe { preview.as_mut() }.context("The viewport is unavailable.")?;
         preview.check_device()?;
         let (renderer, picture) = if cull_index == -1 {
-            (&preview.renderer, &mut preview.picture)
+            (&preview.renderer, preview.denoised.as_mut().unwrap_or(&mut preview.picture))
         } else {
             let pane = preview
                 .cull
@@ -755,7 +786,7 @@ unsafe extern "C" fn preview_set_local_masks(
         preview.check_device()?;
         let layers = masks::parse_work(unsafe { raw::ffi_string(json)? })?.masks;
         let (renderer, picture) = if cull_index == -1 {
-            (&preview.renderer, &preview.picture)
+            (&preview.renderer, preview.denoised.as_ref().unwrap_or(&preview.picture))
         } else {
             let pane = preview.cull.get(cull_index as usize).and_then(Option::as_ref)
                 .context("The comparison source is unavailable.")?;
@@ -971,7 +1002,7 @@ unsafe extern "C" fn preview_start_histogram_v3(
                 Preview::reference_edit(edit, true),
                 5,
             ),
-            _ => (&preview.picture, edit, mode as u32),
+            _ => (preview.denoised.as_ref().unwrap_or(&preview.picture), edit, mode as u32),
         };
         let _ready_lut = preview.renderer.prepare_preview_lut(edit.lut);
         preview.renderer.update(

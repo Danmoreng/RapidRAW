@@ -45,6 +45,7 @@ internal data class EditSelection(val edit: Edit, val groups: Set<AdjustmentGrou
             sharpeningThreshold = edit.sharpeningThreshold,
             lumaNoiseReduction = edit.lumaNoiseReduction,
             colorNoiseReduction = edit.colorNoiseReduction,
+            bm3d = edit.bm3d,
             clarity = edit.clarity,
             structure = edit.structure,
             dehaze = edit.dehaze,

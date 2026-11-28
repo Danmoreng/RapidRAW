@@ -104,8 +104,8 @@ internal object ExportPresets {
         val size = values.getProperty("longestEdge")?.toIntOrNull()
         val quality = values.getProperty("jpegQuality")?.toIntOrNull()
         val metadata = ExportMetadata.entries.firstOrNull { it.name == values.getProperty("metadata") }
-        val denoiseName = values.getProperty("denoise", ExportDenoise.Off.name)
-        val denoise = ExportDenoise.entries.firstOrNull { it.name == denoiseName }
+        val denoiseName = values.getProperty("denoise", DenoiseMethod.Off.name)
+        val denoise = DenoiseMethod.entries.firstOrNull { it.name == denoiseName }
         val template = values.getProperty("filenameTemplate").orEmpty()
         require(format != null && size != null && size >= 0 && quality != null && quality in 1..100 &&
             metadata != null && denoise != null && ExportNameTemplate.parse(template) != null) { "Export preset is damaged." }

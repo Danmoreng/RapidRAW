@@ -339,6 +339,18 @@ internal class EditorState(
     private var revealedPhoto: PhotoId? = null
     private var previewJob: Job? = null
     private var cameraJob: Job? = null
+    private val bm3dWorker = Dispatchers.IO.limitedParallelism(1)
+    private data class Bm3dWork(val request: Bm3dRequest, val previous: Bm3dSettings)
+    private var bm3dWork by mutableStateOf<Bm3dWork?>(null)
+    private var bm3dCache: Pair<Bm3dSettings, DenoisedPreview>? = null
+    private var skippedBm3d: Bm3dSettings? = null
+    var bm3dProgress by mutableFloatStateOf(0f)
+        private set
+    var bm3dCancelling by mutableStateOf(false)
+        private set
+    private val bm3dTimer = Timer(100) {
+        bm3dWork?.let { bm3dProgress = maxOf(bm3dProgress, it.request.progress()) }
+    }
     private var folderGeneration = 0L
     private var imageGeneration = 0L
     private var lutRequest = 0L
@@ -523,6 +535,10 @@ internal class EditorState(
     private var patternExposure by mutableFloatStateOf(0f)
 
     val canAdjust: Boolean get() = gpuError == null && (pixels != null || pattern) && !camera
+    val bm3dRunning: Boolean get() = bm3dWork != null
+    val bm3dReady: Boolean get() = activeBm3d() != null
+    val canUseBm3d: Boolean get() = canAdjust && pixels?.supportsHealing() == true && session != null &&
+        !libraryVisible && !settingsVisible && cullPhotos == null && !cropping && exportProgress == null
     val canZoom: Boolean get() = gpuError == null && pixels != null && !cropping
     val canCompare: Boolean get() = canZoom && session != null
     val hasCameraComparison: Boolean get() = pixels is DevelopedRaw && selected?.raster != null
@@ -553,7 +569,7 @@ internal class EditorState(
     }
     val exportCount: Int get() = exportPhotos().size
     val exportExampleSource: PhotoId? get() = exportPhotos().firstOrNull()?.id
-    val canExport: Boolean get() = !catalogImporting && exportProgress == null && !changingCopies && !cropping &&
+    val canExport: Boolean get() = !catalogImporting && exportProgress == null && !bm3dRunning && !changingCopies && !cropping &&
         exportPhotos().let { it.isNotEmpty() && it.all(Photo::editable) }
     val hasUnsavedEdits: Boolean get() = sessions.values.any { it.current != it.saved }
     val previewLabel: String? get() = when {
@@ -588,6 +604,12 @@ internal class EditorState(
         raw.update(generation)
         previewJob?.cancel()
         cameraJob?.cancel()
+        bm3dWork?.request?.cancel()
+        bm3dWork = null
+        bm3dTimer.stop()
+        bm3dCache?.second?.release()
+        bm3dCache = null
+        skippedBm3d = null
         return generation
     }
 
@@ -886,8 +908,9 @@ internal class EditorState(
         if (edit == null) return null
         val healing = committed?.healing ?: photo.storedHealing
         val masks = committed?.masks ?: photo.storedMasks
-        return ThumbnailEdits(edit, healing, masks).takeUnless {
-            edit == uneditedThumbnail && healing == HealingRecipe.Empty && masks.isEmpty()
+        val thumbnailEdit = if (edit.bm3d.enabled) edit.copy(bm3d = Bm3dSettings()) else edit
+        return ThumbnailEdits(thumbnailEdit, healing, masks).takeUnless {
+            thumbnailEdit == uneditedThumbnail && healing == HealingRecipe.Empty && masks.isEmpty()
         }
     }
 
@@ -1299,6 +1322,84 @@ internal class EditorState(
     }
 
     fun finishEdit() = session?.finish() ?: Unit
+
+    private fun activeBm3d(): DenoisedPreview? = bm3dCache?.takeIf { it.first == edit.bm3d }?.second
+
+    fun applyBm3d(settings: Bm3dSettings) {
+        if (!canUseBm3d || bm3dRunning || !settings.enabled) return
+        skippedBm3d = null
+        if (bm3dCache?.first == settings) {
+            session?.let { it.replace(it.current.copy(edit = it.current.edit.copy(bm3d = settings))) }
+            refreshViewport()
+        } else {
+            startBm3d(settings, record = true)
+        }
+    }
+
+    fun removeBm3d() {
+        val active = session ?: return
+        if (!active.current.edit.bm3d.enabled) return
+        cancelBm3d()
+        active.replace(active.current.copy(edit = active.current.edit.copy(bm3d = Bm3dSettings())))
+        refreshViewport()
+    }
+
+    fun cancelBm3d() {
+        val work = bm3dWork ?: return
+        bm3dCancelling = true
+        work.request.cancel()
+    }
+
+    private fun startBm3d(settings: Bm3dSettings, record: Boolean) {
+        val photo = selected ?: return
+        val active = session ?: return
+        val work = Bm3dWork(Bm3dRequest(), active.current.edit.bm3d)
+        val generation = imageGeneration
+        bm3dWork = work
+        bm3dProgress = 0f
+        bm3dCancelling = false
+        notice = null
+        bm3dTimer.start()
+        io.launch(bm3dWorker) {
+            val result = runCatching { work.request.compute(photo.path, settings, viewport.textureLimit) }
+            EventQueue.invokeLater {
+                if (closed || bm3dWork !== work || generation != imageGeneration) {
+                    result.getOrNull()?.release()
+                    return@invokeLater
+                }
+                bm3dWork = null
+                bm3dTimer.stop()
+                bm3dCancelling = false
+                val stillCurrent = session === active && active.current.edit.bm3d == work.previous
+                val image = result.getOrNull()
+                if (stillCurrent && !work.request.cancelled && image != null) {
+                    bm3dCache?.second?.release()
+                    bm3dCache = settings to image
+                    if (record) active.replace(active.current.copy(edit = active.current.edit.copy(bm3d = settings)))
+                } else {
+                    image?.release()
+                    if (stillCurrent) {
+                        if (!record || settings == work.previous) skippedBm3d = settings
+                        result.exceptionOrNull()?.takeUnless { work.request.cancelled }?.let {
+                            notice = it.message ?: "Could not denoise the photo."
+                        }
+                    }
+                }
+                refreshViewport()
+            }
+        }
+    }
+
+    private fun syncBm3d() {
+        val settings = edit.bm3d
+        if (skippedBm3d != settings) skippedBm3d = null
+        val pending = bm3dWork
+        if (pending != null) {
+            if (pending.previous != settings && !pending.request.cancelled) cancelBm3d()
+        } else if (settings.enabled && canUseBm3d && bm3dCache?.first != settings && skippedBm3d != settings) {
+            startBm3d(settings, record = false)
+        }
+    }
 
     fun toggleWhiteBalancePicker() {
         if (!canPickWhiteBalance) return
@@ -1788,6 +1889,7 @@ internal class EditorState(
 
     fun reset() {
         if (cropping) return
+        cancelBm3d()
         cancelHealingAnalysis()
         stopMasks()
         if (comparison == Comparison.Before) comparison = Comparison.Off
@@ -2147,6 +2249,7 @@ internal class EditorState(
                     request.cancelled -> "Export cancelled after $completed / ${snapshots.size} photos."
                     else -> (failure ?: cause)?.message ?: "Export failed after $completed / ${snapshots.size} photos."
                 }
+                syncBm3d()
             }
         }
     }
@@ -2485,9 +2588,11 @@ internal class EditorState(
     }
 
     fun refreshViewport() {
+        syncBm3d()
+        val denoised = activeBm3d()
         if (photoFullscreen) {
             viewport.update(ViewportState(
-                image = pixels, photo = selected?.id, edit = edit, pattern = pattern,
+                image = pixels, denoised = denoised, photo = selected?.id, edit = edit, pattern = pattern,
                 healing = session?.current?.healing ?: HealingRecipe.Empty, masks = localMasks,
                 transform = fullscreenTransform, photoFullscreen = true,
             ))
@@ -2509,6 +2614,7 @@ internal class EditorState(
         val fitPreview = draft != null || preset?.groups?.contains(AdjustmentGroup.Geometry) == true
         viewport.update(ViewportState(
             image = pixels,
+            denoised = denoised,
             photo = selected?.id,
             pattern = pattern,
             edit = active,

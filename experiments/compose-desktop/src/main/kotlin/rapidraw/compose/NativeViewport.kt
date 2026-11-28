@@ -67,6 +67,7 @@ internal data class CullView(val generation: Long, val previews: List<CullPrevie
 
 internal data class ViewportState(
     val image: PreviewImage? = null,
+    val denoised: DenoisedPreview? = null,
     val photo: PhotoId? = null,
     val pattern: Boolean = false,
     val edit: Edit = Edit(),
@@ -152,7 +153,7 @@ internal class NativeViewport(
     }
     private data class CropDrag(val start: Point, val crop: Crop, val handle: CropHandle)
     private data class HistogramRequest(
-        val image: PreviewImage, val edit: Edit, val comparison: Comparison, val healing: HealingPatch?,
+        val image: PreviewImage, val denoised: DenoisedPreview?, val edit: Edit, val comparison: Comparison, val healing: HealingPatch?,
         val masks: List<LocalMask>,
     )
 
@@ -644,7 +645,7 @@ internal class NativeViewport(
             brushCursor = null
         }
         state = viewport
-        healing.update(viewport.image, viewport.photo, viewport.healing)
+        healing.update(viewport.image, viewport.photo, viewport.healing, viewport.denoised)
         for ((index, preview) in cullHealing.withIndex()) {
             val entry = viewport.cull?.previews?.getOrNull(index)
             preview.update(entry?.image, entry?.photo, entry?.recipe?.healing ?: HealingRecipe.Empty)
@@ -764,6 +765,9 @@ internal class NativeViewport(
         }, "Could not draw the photo comparison.")
     }
 
+    @Volatile var textureLimit = 0
+        private set
+
     private fun uploadHealing(preview: Pointer, index: Int, patch: HealingPatch?): Boolean = nativeCall {
         if (patch != null) {
             patch.apply(preview, index)
@@ -776,10 +780,13 @@ internal class NativeViewport(
     private fun runViewport(window: Pointer, clipWindow: Pointer) {
         val preview = nativeCall { nativeImages.preview_create_v2(window, clipWindow, Luts.handle) }
             ?: error(nativeImages.image_error()?.takeIf { it.isNotBlank() } ?: "Could not initialize the Vulkan viewport.")
+        textureLimit = nativeCall { nativeImages.preview_texture_limit(preview) }
         val trace = System.getenv("RAPIDRAW_COMPOSE_TRACE") != null
         try {
             var uploaded: PreviewImage? = null
+            var uploadedDenoised: DenoisedPreview? = null
             var healingUploaded: HealingPatch? = null
+            var healingDirty = false
             var masksUploaded: Pair<List<LocalMask>, Int?>? = null
             var cameraUploaded: PreviewPixels? = null
             var cullGeneration: Long? = null
@@ -793,7 +800,8 @@ internal class NativeViewport(
                 val analytics = launch {
                     try {
                         for (sample in histogramRequests) {
-                            if (cullGeneration != null || sample.image !== uploaded || sample.healing !== healingUploaded ||
+                            if (cullGeneration != null || sample.image !== uploaded || sample.denoised !== uploadedDenoised ||
+                                sample.healing !== healingUploaded ||
                                 sample.masks != masksUploaded?.first ||
                                 (sample.comparison.camera && cameraUploaded == null)) continue
                             val counts = IntArray(PhotoHistogram.WORDS)
@@ -807,7 +815,7 @@ internal class NativeViewport(
                             }
                             checkNative(status - 1, "Could not read the histogram.")
                             EventQueue.invokeLater {
-                                if (!closing && state.image === sample.image && state.edit == sample.edit &&
+                                if (!closing && state.image === sample.image && state.denoised === sample.denoised && state.edit == sample.edit &&
                                     state.comparison == sample.comparison && healing.patch === sample.healing &&
                                     state.masks == sample.masks) {
                                     histogram = PhotoHistogram(counts)
@@ -835,9 +843,23 @@ internal class NativeViewport(
                             )
                         }
                         uploaded = image
-                        healingUploaded = null
+                        uploadedDenoised = null
+                        healingDirty = true
                         masksUploaded = null
                         cameraUploaded = null
+                    }
+                    val filtered = request.state.denoised
+                    if (filtered !== uploadedDenoised) {
+                        if (filtered == null) {
+                            checkNative(nativeCall { nativeImages.preview_upload_bm3d(preview, null) },
+                                "Could not restore the original preview.")
+                        } else if (filtered.withFrame { frame ->
+                            checkNative(nativeCall { nativeImages.preview_upload_bm3d(preview, frame) },
+                                "Could not upload the BM3D preview.")
+                        } == null) continue
+                        uploadedDenoised = filtered
+                        healingDirty = true
+                        masksUploaded = null
                     }
                     val cull = request.state.cull
                     if (cull?.generation != cullGeneration) {
@@ -870,7 +892,8 @@ internal class NativeViewport(
                     }
                     val frame = pending.get()?.takeIf { latest ->
                         val latestCull = latest.state.cull
-                        latest.state.image === image && latestCull?.generation == cullGeneration &&
+                        latest.state.image === image && latest.state.denoised === uploadedDenoised &&
+                            latestCull?.generation == cullGeneration &&
                             (latestCull == null || latestCull.previews.withIndex().all { (index, entry) ->
                                 entry.image === cullUploaded[index]
                             })
@@ -898,9 +921,10 @@ internal class NativeViewport(
                         lastHistogram = null
                         continue
                     }
-                    if (image != null && frame.healing !== healingUploaded) {
+                    if (image != null && (healingDirty || frame.healing !== healingUploaded)) {
                         if (!uploadHealing(preview, -1, frame.healing)) continue
                         healingUploaded = frame.healing
+                        healingDirty = false
                     }
                     val masks = view.masks to view.maskOverlay
                     if (image != null && masks != masksUploaded) {
@@ -950,7 +974,7 @@ internal class NativeViewport(
                         view.comparison.code,
                     ) }, "Could not draw the Vulkan viewport.")
                     drawn = frame
-                    val sample = image?.let { HistogramRequest(it, view.edit, view.comparison, frame.healing, view.masks) }
+                    val sample = image?.let { HistogramRequest(it, view.denoised, view.edit, view.comparison, frame.healing, view.masks) }
                     if (sample != null && sample != lastHistogram) histogramRequests.trySend(sample)
                     lastHistogram = sample
                     if (trace && view.edit.exposure != 0f && image is DevelopedRaw) {

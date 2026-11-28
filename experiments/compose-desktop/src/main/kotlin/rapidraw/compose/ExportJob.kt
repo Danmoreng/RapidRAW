@@ -8,12 +8,6 @@ internal enum class ExportMetadata(val label: String, val code: Int) {
     ExifAndGps("EXIF and GPS", 2),
 }
 
-internal enum class ExportDenoise(val label: String, val code: Int) {
-    Off("Off", 0),
-    Bm3dCpu("BM3D CPU", 1),
-    Bm3dVulkan("BM3D Vulkan", 2),
-}
-
 internal const val defaultJpegQuality = 94
 
 internal data class ExportOptions(
@@ -22,7 +16,7 @@ internal data class ExportOptions(
     val jpegQuality: Int = defaultJpegQuality,
     val filenameTemplate: String = ExportNameTemplate.DEFAULT,
     val metadata: ExportMetadata = ExportMetadata.None,
-    val denoise: ExportDenoise = ExportDenoise.Off,
+    val denoise: DenoiseMethod = DenoiseMethod.Off,
 )
 
 internal data class ExportProgress(val completed: Int, val total: Int, val current: String? = null)

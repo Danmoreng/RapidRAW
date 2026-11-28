@@ -62,7 +62,13 @@ internal class HealingPatch private constructor(private val pointer: Pointer) {
     }
 
     companion object {
-        fun prepare(image: PreviewImage, recipe: HealingRecipe): HealingPatch? {
+        fun prepare(image: PreviewImage, recipe: HealingRecipe, denoised: DenoisedPreview?): HealingPatch? {
+            if (denoised != null) {
+                return denoised.withFrame { frame ->
+                    HealingPatch(nativeImages.heal_prepare_bm3d(frame, recipe.json)
+                        ?: error(nativeImages.image_error() ?: "Could not prepare the BM3D healing patch."))
+                }
+            }
             val pointer = when (image) {
                 is DevelopedRaw -> image.withFrame { frame ->
                     nativeImages.heal_prepare_raw(frame, recipe.json)
@@ -84,6 +90,7 @@ internal class HealingPreview(
     private val onFailure: (String) -> Unit,
 ) {
     private var image: PreviewImage? = null
+    private var denoised: DenoisedPreview? = null
     private var photo: PhotoId? = null
     private var recipe = HealingRecipe.Empty
     private var generation = 0L
@@ -91,23 +98,25 @@ internal class HealingPreview(
     var patch: HealingPatch? = null
         private set
 
-    fun update(source: PreviewImage?, id: PhotoId?, value: HealingRecipe) {
+    fun update(source: PreviewImage?, id: PhotoId?, value: HealingRecipe, denoised: DenoisedPreview? = null) {
         val target = source?.takeIf { it.supportsHealing() && value != HealingRecipe.Empty }
         val recipe = if (target == null) HealingRecipe.Empty else value
-        if (target === image && id == photo && recipe == this.recipe) return
+        val filtered = denoised.takeIf { target != null }
+        if (target === image && filtered === this.denoised && id == photo && recipe == this.recipe) return
         val request = ++generation
         job?.cancel()
         job = null
-        if (target !== image || target == null || id != photo) {
+        if (target !== image || filtered !== this.denoised || target == null || id != photo) {
             patch?.release()
             patch = null
         }
         image = target
+        this.denoised = filtered
         photo = id
         this.recipe = recipe
         if (target == null) return
         job = worker.launch {
-            val prepared = runCatching { HealingPatch.prepare(target, recipe) }
+            val prepared = runCatching { HealingPatch.prepare(target, recipe, filtered) }
             EventQueue.invokeLater {
                 if (request != generation) {
                     prepared.getOrNull()?.release()

@@ -45,6 +45,8 @@ The RGB histogram samples the current edit in sRGB and stays visible above the s
 
 Double-click a slider's track or thumb to reset it to its default. Click the displayed value to type a number. **Enter** or moving focus applies it, and **Esc** cancels the input. Decimal values accept a point or comma. Tone and color tracks show the direction of the adjustment.
 
+Open **Detail → BM3D noise reduction**, choose **Vulkan** or **CPU**, and set **Strength** from 1% to 100%. **Apply to preview** processes the full-resolution source in the background. The right dock shows progress and **Cancel**. The editor reuses the filtered source for ordinary adjustments and shows the original source in **Before**. The applied settings are saved with the photo and restored when reopened. **Remove BM3D** removes the effect as an edit.
+
 Use **White balance picker** on a developed RAW and click an area that should look neutral. This updates Temperature and Tint together. In **Curves**, RGB adjusts all three channels, and R, G and B adjust individual channels. Click the graph to add a point, drag to move it, or select an interior point and use **Remove point**. The **Color mixer** adjusts hue, saturation and luminance for each of eight overlapping color ranges. These adjustments are shared by the preview, histogram and export.
 
 In **Color grading**, select Shadows, Midtones, Highlights or Global. Drag the wheel to set hue and saturation, then adjust Luminance for the selected range. Blending controls the overlap of the tonal ranges and Balance shifts their weighting. Color grading is included when transferring the Color adjustment group or saving it in a preset.
@@ -81,7 +83,7 @@ Use **Edits → Copy edits…** to pick adjustment groups, then **Paste edits…
 
 Choose **Export…** for the current photo or for the batch selection. Export supports tagged sRGB JPEG and 16-bit TIFF, a longest-edge limit, and JPEG quality. Give the settings a name with **Save preset…** and reopen them from **Presets**. Filename templates can use the original name, its trailing number, the batch sequence, and capture date or time. When capture time is missing, date tokens use the source file's modification time. EXIF is optional, with a separate choice that includes GPS. Export uses the current edits, including unsaved edits, and adds a suffix when the destination already exists. Cancelling leaves finished files in the destination.
 
-Under **Export noise reduction**, select **BM3D Vulkan** to use the Vulkan GPU for block matching or **BM3D CPU** to use the CPU matcher. Both use RapidRAW's collaborative filtering and detail recovery. The default is **Off**, including when opening an older export preset. BM3D is applied to the full-resolution source during export.
+Export uses the photo's applied BM3D method and strength once on the full-resolution source, before rendering the other edits. **Export noise reduction** supplies a fallback for photos without editor BM3D. The fallback defaults to **Off** and runs at 15% when enabled. Vulkan runs block matching on the GPU. Both methods use RapidRAW's collaborative filter and detail recovery.
 
 For diagnostics, `gradle run --args=--test-pattern` opens the synthetic GPU target. Set `RAPIDRAW_COMPOSE_TRACE=1` to log texture uploads and presented frames. Set `RAPIDRAW_VULKAN_DIAGNOSTICS=1` to trace the start and completion of GPU uploads, surface acquisition, draw submission, presentation, and histogram calls. The last started operation can help locate a stalled call.
 

@@ -544,6 +544,24 @@ unsafe extern "C" fn heal_prepare_raw(
 }
 
 #[unsafe(no_mangle)]
+unsafe extern "C" fn heal_prepare_bm3d(
+    frame: &crate::denoise::DenoisedFrame,
+    recipe: *const c_char,
+) -> *mut PreparedHealing {
+    ffi_result(std::ptr::null_mut(), || {
+        let strokes = parse_healing(unsafe { ffi_string(recipe)? })?;
+        let patch = PreparedHealing::new(
+            [frame.width, frame.height],
+            wgpu::TextureFormat::Rgba16Float,
+            &strokes,
+            |x, y| frame.rgba[(y * frame.width + x) as usize].map(f16::to_f32),
+            |color| color.map(f16::from_f32),
+        )?;
+        Ok(Box::into_raw(Box::new(patch)))
+    })
+}
+
+#[unsafe(no_mangle)]
 unsafe extern "C" fn heal_prepare_raster(
     rgba: *const [u8; 4],
     length: usize,

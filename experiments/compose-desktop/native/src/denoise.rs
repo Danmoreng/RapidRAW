@@ -1,5 +1,12 @@
 use std::{
-    sync::mpsc,
+    ffi::{c_char, c_int},
+    path::Path,
+    ptr,
+    sync::{
+        Arc,
+        atomic::{AtomicU32, Ordering},
+        mpsc,
+    },
     time::{Duration, Instant},
 };
 
@@ -7,8 +14,11 @@ use anyhow::{Context, Result, ensure};
 use half::f16;
 use image::Rgb32FImage;
 use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
 
-use crate::export::ExportSource;
+use crate::export::{ExportSource, load_source};
+use crate::raw::{DecodeRequest, ffi_result, ffi_string};
+use crate::renderer::{SourceColor, vulkan_instance};
 
 #[allow(dead_code)]
 #[path = "../../../../src-tauri/src/ai/bm3d.rs"]
@@ -16,31 +26,72 @@ mod bm3d;
 #[path = "../../../../src-tauri/src/ai/denoise_post.rs"]
 mod post;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ExportDenoise {
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum DenoiseMethod {
+    #[default]
     Off,
     Bm3dCpu,
     Bm3dVulkan,
 }
 
-impl ExportDenoise {
+impl DenoiseMethod {
     pub fn from_code(code: i32) -> Result<Self> {
         Ok(match code {
             0 => Self::Off,
             1 => Self::Bm3dCpu,
             2 => Self::Bm3dVulkan,
-            _ => anyhow::bail!("Invalid export denoise method."),
+            _ => anyhow::bail!("Invalid BM3D method."),
         })
+    }
+
+    pub fn code(self) -> f32 {
+        match self {
+            Self::Off => 0.0,
+            Self::Bm3dCpu => 1.0,
+            Self::Bm3dVulkan => 2.0,
+        }
+    }
+}
+
+pub(crate) const DEFAULT_BM3D_STRENGTH: f32 = 15.0;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct Bm3dSettings {
+    pub method: DenoiseMethod,
+    pub strength: f32,
+}
+
+impl Bm3dSettings {
+    pub fn from_values(method: f32, strength: f32) -> Result<Self> {
+        ensure!(
+            method.fract() == 0.0 && strength.is_finite(),
+            "Invalid BM3D settings."
+        );
+        let method = DenoiseMethod::from_code(method as i32)?;
+        Ok(if method == DenoiseMethod::Off {
+            Self::default()
+        } else {
+            Self {
+                method,
+                strength: strength.clamp(1.0, 100.0),
+            }
+        })
+    }
+
+    pub fn is_off(&self) -> bool {
+        self.method == DenoiseMethod::Off
     }
 
     pub fn apply(
         self,
         source: &mut ExportSource,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        gpu: Option<(&wgpu::Device, &wgpu::Queue)>,
         check_cancel: impl Fn() -> Result<()> + Sync,
+        progress: impl Fn(f32) + Sync,
     ) -> Result<()> {
-        if self == Self::Off {
+        if self.is_off() {
             return Ok(());
         }
         check_cancel()?;
@@ -52,23 +103,53 @@ impl ExportDenoise {
             .collect();
         let mut original = Rgb32FImage::from_raw(source.width, source.height, rgb)
             .context("Invalid BM3D source dimensions.")?;
-        let matcher = (self == Self::Bm3dVulkan
-            && source.width.min(source.height) > bm3d::BLOCK_SIZE as u32)
-            .then(|| VulkanMatcher::new(device, queue, source.width, source.height))
-            .transpose()?;
+        let matcher = if self.method == DenoiseMethod::Bm3dVulkan
+            && source.width.min(source.height) > bm3d::BLOCK_SIZE as u32
+        {
+            let (device, queue) = gpu.context("Vulkan BM3D requires a hardware GPU.")?;
+            Some(VulkanMatcher::new(
+                device,
+                queue,
+                source.width,
+                source.height,
+            )?)
+        } else {
+            None
+        };
+        let mut pass = 0;
+        progress(0.06);
         let mut filtered = bm3d::denoise_with_matcher(
             &original,
-            0.15,
-            &|_| {},
+            self.strength / 100.0,
+            &|fraction| {
+                progress(if matcher.is_none() {
+                    0.06 + 0.86 * fraction
+                } else if fraction < 0.5 {
+                    0.20 + 0.56 * fraction
+                } else {
+                    0.64 + 0.56 * (fraction - 0.5)
+                })
+            },
             |guide, _, _, threshold| {
                 matcher
                     .as_ref()
-                    .map(|gpu| gpu.find_groups(guide, threshold, &check_cancel))
+                    .map(|gpu| {
+                        let (start, end) = if pass == 0 {
+                            (0.06, 0.20)
+                        } else {
+                            (0.48, 0.64)
+                        };
+                        pass += 1;
+                        gpu.find_groups(guide, threshold, &check_cancel, |fraction| {
+                            progress(start + (end - start) * fraction);
+                        })
+                    })
                     .transpose()
             },
             &check_cancel,
         )?;
         check_cancel()?;
+        progress(0.93);
         post::restore_source(&mut filtered, &original);
         let cached: Vec<f16> = filtered
             .as_raw()
@@ -92,6 +173,123 @@ impl ExportDenoise {
         }
         Ok(())
     }
+}
+
+#[derive(Default)]
+pub(crate) struct DenoiseRequest {
+    cancel: DecodeRequest,
+    progress: AtomicU32,
+}
+
+impl DenoiseRequest {
+    fn check(&self) -> Result<()> {
+        ensure!(self.cancel.load(Ordering::Acquire) == 0, "BM3D cancelled.");
+        Ok(())
+    }
+}
+
+pub(crate) struct DenoisedFrame {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<[f16; 4]>,
+    pub color: Option<SourceColor>,
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn bm3d_request_create() -> *mut DenoiseRequest {
+    Box::into_raw(Box::new(DenoiseRequest::default()))
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn bm3d_request_cancel(request: &DenoiseRequest) {
+    request.cancel.store(1, Ordering::Release);
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn bm3d_request_progress(request: &DenoiseRequest) -> c_int {
+    request.progress.load(Ordering::Relaxed) as c_int
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn bm3d_request_destroy(request: *mut DenoiseRequest) {
+    drop(unsafe { Box::from_raw(request) });
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn bm3d_preview(
+    path: *const c_char,
+    method: c_int,
+    strength: f32,
+    preview_limit: u32,
+    request: &DenoiseRequest,
+) -> *mut DenoisedFrame {
+    ffi_result(ptr::null_mut(), || {
+        let settings = Bm3dSettings::from_values(method as f32, strength)?;
+        ensure!(!settings.is_off(), "Choose a BM3D method.");
+        request.check()?;
+        let mut source = load_source(
+            Path::new(unsafe { ffi_string(path)? }),
+            Some((Arc::clone(&request.cancel), 0)),
+        )?;
+        request.check()?;
+        ensure!(
+            preview_limit == 0 || source.width.max(source.height) <= preview_limit,
+            "This photo exceeds the GPU texture size for a full-resolution BM3D preview."
+        );
+        let gpu = if settings.method == DenoiseMethod::Bm3dVulkan {
+            let instance = vulkan_instance();
+            let adapter =
+                pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                    power_preference: wgpu::PowerPreference::HighPerformance,
+                    ..Default::default()
+                }))?;
+            ensure!(
+                adapter.get_info().device_type != wgpu::DeviceType::Cpu,
+                "Vulkan BM3D requires a hardware GPU. Choose BM3D CPU."
+            );
+            let limits = adapter.limits();
+            let (device, queue) =
+                pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                    required_limits: wgpu::Limits {
+                        max_buffer_size: limits.max_buffer_size,
+                        ..wgpu::Limits::default().using_resolution(limits)
+                    },
+                    ..Default::default()
+                }))?;
+            Some((instance, device, queue))
+        } else {
+            None
+        };
+        settings.apply(
+            &mut source,
+            gpu.as_ref().map(|(_, device, queue)| (device, queue)),
+            || request.check(),
+            |fraction| {
+                request.progress.fetch_max(
+                    (fraction.clamp(0.0, 1.0) * 1000.0) as u32,
+                    Ordering::Relaxed,
+                );
+            },
+        )?;
+        let frame = DenoisedFrame {
+            width: source.width,
+            height: source.height,
+            color: source.raw,
+            rgba: source
+                .rgba
+                .into_par_iter()
+                .map(|pixel| pixel.map(f16::from_f32))
+                .collect(),
+        };
+        request.check()?;
+        request.progress.store(1000, Ordering::Relaxed);
+        Ok(Box::into_raw(Box::new(frame)))
+    })
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn bm3d_frame_release(frame: *mut DenoisedFrame) {
+    drop(unsafe { Box::from_raw(frame) });
 }
 
 const BATCH_ROWS: u32 = 32;
@@ -241,6 +439,7 @@ impl<'a> VulkanMatcher<'a> {
         guide: &[Vec<f32>],
         threshold: f32,
         check_cancel: impl Fn() -> Result<()>,
+        progress: impl Fn(f32),
     ) -> Result<Vec<bm3d::MatchGroup>> {
         let started = Instant::now();
         for (plane, values) in self.planes.iter().zip(guide) {
@@ -290,6 +489,7 @@ impl<'a> VulkanMatcher<'a> {
                 groups.extend_from_slice(bytemuck::cast_slice(&mapped));
             }
             self.readback.unmap();
+            progress((first + rows) as f32 / self.patch_rows as f32);
         }
         if std::env::var_os("RAPIDRAW_COMPOSE_TRACE").is_some() {
             eprintln!(

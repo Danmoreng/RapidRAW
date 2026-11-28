@@ -60,6 +60,15 @@ interface PreviewLibrary : Library {
     fun semantic_model_status(model: Pointer, output: PointerByReference): Int
     fun semantic_model_close(model: Pointer)
     fun raw_request_create(): Pointer
+    fun bm3d_request_create(): Pointer
+    fun bm3d_request_cancel(request: Pointer)
+    fun bm3d_request_progress(request: Pointer): Int
+    fun bm3d_request_destroy(request: Pointer)
+    fun bm3d_preview(path: String, method: Int, strength: Float, previewLimit: Int, request: Pointer): Pointer?
+    fun bm3d_frame_release(frame: Pointer)
+    fun preview_upload_bm3d(viewport: Pointer, frame: Pointer?): Int
+    fun preview_texture_limit(viewport: Pointer): Int
+    fun heal_prepare_bm3d(frame: Pointer, recipe: String): Pointer?
     fun raw_request_update(request: Pointer, generation: Long)
     fun raw_request_destroy(request: Pointer)
     fun raw_load(path: String, request: Pointer, generation: Long): Pointer?

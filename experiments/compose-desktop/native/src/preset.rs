@@ -18,6 +18,7 @@ const MONOCHROME_VERSION: u32 = 5;
 const LUT_VERSION: u32 = 6;
 const CHROMATIC_ABERRATION_VERSION: u32 = 7;
 const DEFRINGE_VERSION: u32 = 8;
+const BM3D_VERSION: u32 = 9;
 const GROUPS: u8 = 0b1_1111;
 
 #[derive(Deserialize, Serialize)]
@@ -31,7 +32,9 @@ fn save(path: &Path, edit: Edit, groups: u8) -> Result<()> {
     let result = write_json(
         path,
         &Preset {
-            version: if edit.has_defringe() {
+            version: if !edit.bm3d.is_off() {
+                BM3D_VERSION
+            } else if edit.has_defringe() {
                 DEFRINGE_VERSION
             } else if edit.has_manual_ca() {
                 CHROMATIC_ABERRATION_VERSION
@@ -79,7 +82,8 @@ unsafe extern "C" fn preset_load(
             fs::read(Path::new(unsafe { ffi_string(path)? })).context("Could not read preset.")?;
         let preset: Preset = serde_json::from_slice(&bytes).context("Preset is damaged.")?;
         ensure!(
-            (VERSION..=DEFRINGE_VERSION).contains(&preset.version)
+            (VERSION..=BM3D_VERSION).contains(&preset.version)
+                && (preset.version >= BM3D_VERSION || preset.edit.bm3d.is_off())
                 && (preset.version >= DEFRINGE_VERSION || !preset.edit.has_defringe())
                 && (preset.version >= CHROMATIC_ABERRATION_VERSION || !preset.edit.has_manual_ca())
                 && (preset.version >= LUT_VERSION || preset.edit.lut.is_default())

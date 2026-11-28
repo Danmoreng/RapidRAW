@@ -1,5 +1,6 @@
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
+use crate::denoise::Bm3dSettings;
 
 use crate::color_edits::{COLOR_RANGES, CURVE_POINTS, Curve, curves_default, mixer_default};
 use crate::lens;
@@ -137,6 +138,8 @@ pub(crate) struct Edit {
     pub defringe_purple: f32,
     #[serde(skip_serializing_if = "is_zero")]
     pub defringe_green: f32,
+    #[serde(skip_serializing_if = "Bm3dSettings::is_off")]
+    pub bm3d: Bm3dSettings,
 }
 
 fn is_zero(value: &f32) -> bool {
@@ -189,6 +192,7 @@ impl Default for Edit {
             chromatic_aberration_blue_yellow: 0.0,
             defringe_purple: 0.0,
             defringe_green: 0.0,
+            bm3d: Bm3dSettings::default(),
         }
     }
 }
@@ -206,7 +210,8 @@ impl Edit {
     pub const LUT_OFFSET: usize = Self::MONOCHROME_OFFSET + Monochrome::WORDS;
     pub const CHROMATIC_ABERRATION_OFFSET: usize = Self::LUT_OFFSET + ColorLut::WORDS;
     pub const DEFRINGE_OFFSET: usize = Self::CHROMATIC_ABERRATION_OFFSET + 2;
-    pub const LENGTH: usize = Self::DEFRINGE_OFFSET + 2;
+    pub const BM3D_OFFSET: usize = Self::DEFRINGE_OFFSET + 2;
+    pub const LENGTH: usize = Self::BM3D_OFFSET + 2;
     const DEFAULT_SHARPENING_THRESHOLD: f32 = 15.0;
 
     pub fn accepts_length(length: usize) -> bool {
@@ -219,6 +224,7 @@ impl Edit {
                 | Self::LUT_OFFSET
                 | Self::CHROMATIC_ABERRATION_OFFSET
                 | Self::DEFRINGE_OFFSET
+                | Self::BM3D_OFFSET
                 | Self::LENGTH
         )
     }
@@ -320,7 +326,8 @@ impl Edit {
             self.chromatic_aberration_red_cyan,
             self.chromatic_aberration_blue_yellow,
         ]);
-        values[Self::DEFRINGE_OFFSET..].copy_from_slice(&[self.defringe_purple, self.defringe_green]);
+        values[Self::DEFRINGE_OFFSET..Self::BM3D_OFFSET].copy_from_slice(&[self.defringe_purple, self.defringe_green]);
+        values[Self::BM3D_OFFSET..].copy_from_slice(&[self.bm3d.method.code(), self.bm3d.strength]);
         values
     }
 
@@ -437,6 +444,9 @@ impl Edit {
             chromatic_aberration_blue_yellow: values[Self::CHROMATIC_ABERRATION_OFFSET + 1].clamp(-100.0, 100.0),
             defringe_purple: values[Self::DEFRINGE_OFFSET].clamp(0.0, 100.0),
             defringe_green: values[Self::DEFRINGE_OFFSET + 1].clamp(0.0, 100.0),
+            bm3d: Bm3dSettings::from_values(
+                values[Self::BM3D_OFFSET], values[Self::BM3D_OFFSET + 1],
+            )?,
         })
     }
 }

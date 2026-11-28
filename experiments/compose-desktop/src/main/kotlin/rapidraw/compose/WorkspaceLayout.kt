@@ -10,7 +10,7 @@ import java.util.Properties
 
 internal enum class ToolSection(val label: String) {
     Masks("Local masks"), Basic("Basic"), Monochrome("Black & white"), Curves("Curves"), Mixer("Color mixer"),
-    Grading("Color grading"), Lut("LUT"), Lens("Lens correction"),
+    Grading("Color grading"), Lut("LUT"), Lens("Lens correction"), Bm3d("BM3D noise reduction"),
     ChromaticAberration("Chromatic aberration"), Defringe("Defringe"), File("File");
 
     companion object {

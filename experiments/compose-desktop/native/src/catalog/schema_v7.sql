@@ -14,16 +14,18 @@ CREATE TABLE album_member (
 ) STRICT;
 CREATE INDEX album_by_variant ON album_member(variant_id, album_id);
 
-CREATE VIRTUAL TABLE variant_text USING fts5(filename, tags, camera, lens, tokenize = 'unicode61 remove_diacritics 2');
+CREATE VIRTUAL TABLE variant_text USING fts5(
+    filename, tags, camera, lens, capture_date, tokenize = 'unicode61 remove_diacritics 2'
+);
 
 CREATE VIEW variant_search_text AS
-SELECT v.id, v.asset_id, a.filename, e.camera, e.lens,
+SELECT v.id, v.asset_id, a.filename, e.camera, e.lens, e.capture_date,
        (SELECT group_concat(t.label, ' ') FROM assigned_tag t WHERE t.variant_id = v.id AND t.accepted = 1) AS tags
 FROM variant v JOIN asset a ON a.id = v.asset_id
 LEFT JOIN asset_exif e ON e.asset_id = a.id
 WHERE v.deleted_at IS NULL;
 
-INSERT INTO variant_text(rowid, filename, tags, camera, lens)
-SELECT id, filename, tags, camera, lens FROM variant_search_text;
+INSERT INTO variant_text(rowid, filename, tags, camera, lens, capture_date)
+SELECT id, filename, tags, camera, lens, capture_date FROM variant_search_text;
 
 INSERT INTO schema_migration(version) VALUES (7);

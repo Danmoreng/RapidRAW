@@ -180,8 +180,10 @@ internal fun EditorScreen(
                         !showExport && fullscreen && key == Key.Escape -> toggleFullscreen()
                         !showExport && !state.libraryVisible && !state.pattern && key == Key.Escape && state.folder != null ->
                             state.showLibrary(true)
-                        !showExport && key == Key.PageUp && state.canStep(-1) -> state.step(-1)
-                        !showExport && key == Key.PageDown && state.canStep(1) -> state.step(1)
+                        !showExport && key == Key.PageUp && state.canStep(-1) &&
+                            (!state.libraryVisible || state.catalogue.scope == null && !state.semantic.visible) -> state.step(-1)
+                        !showExport && key == Key.PageDown && state.canStep(1) &&
+                            (!state.libraryVisible || state.catalogue.scope == null && !state.semantic.visible) -> state.step(1)
                         else -> return@onPreviewKeyEvent false
                     }
                     true
@@ -190,7 +192,9 @@ internal fun EditorScreen(
                     if (showExport || it.type != KeyEventType.KeyDown || it.isAltPressed ||
                         it.isMetaPressed || it.isShiftPressed) return@onKeyEvent false
                     if (state.libraryVisible && it.key == Key.A && it.isCtrlPressed) {
-                        state.selectAllInGrid()
+                        if (state.semantic.visible) return@onKeyEvent false
+                        if (state.catalogue.scope == null) state.selectAllInGrid()
+                        else state.catalogue.selectAllLoaded()
                         return@onKeyEvent true
                     }
                     if (it.isCtrlPressed) return@onKeyEvent false
@@ -203,6 +207,9 @@ internal fun EditorScreen(
                     if (culling != null) {
                         state.focusCull((state.focusedCull + direction).coerceIn(culling.indices))
                         return@onKeyEvent true
+                    }
+                    if (state.libraryVisible && (state.catalogue.scope != null || state.semantic.visible)) {
+                        return@onKeyEvent false
                     }
                     if (!state.canStep(direction)) return@onKeyEvent false
                     state.step(direction)
@@ -242,7 +249,7 @@ private fun EditorCommandBar(state: EditorState, showExport: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.width(66.dp)) {
             EditorIconButton(EditorIcon.Gallery, "Back to gallery", { state.showLibrary(true) },
-                enabled = state.folder != null && !state.cropping)
+                enabled = !state.pattern && !state.cropping)
         }
         Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
             PanelTitle(state.selected?.name ?: if (state.pattern) "GPU test pattern" else "Preview",

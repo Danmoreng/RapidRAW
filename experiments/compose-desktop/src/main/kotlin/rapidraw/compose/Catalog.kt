@@ -67,6 +67,8 @@ internal data class CatalogImport(
 }
 
 internal data class CatalogFolder(val root: String, val photos: List<Photo>, val notice: String?)
+internal data class CatalogueAlbum(val id: Long, val name: String, val photos: Int)
+internal data class MetadataPage(val photos: List<Photo>, val nextOffset: Int?)
 
 internal class Catalog : AutoCloseable {
     private val pointer = lazy {
@@ -97,6 +99,60 @@ internal class Catalog : AutoCloseable {
         val root = entry.jsonObject
         CatalogRoot(root.text("id"), root.text("label"), root.text("phase"),
             root.optionalText("path")?.let(Path::of))
+    }
+
+    fun albums(): List<CatalogueAlbum> = request("albums").jsonArray.map { entry ->
+        entry.jsonObject.run { CatalogueAlbum(getValue("id").jsonPrimitive.long, text("name"), int("photos")) }
+    }
+
+    fun createAlbum(name: String) = request("create_album") { put("name", name) }.jsonPrimitive.long
+
+    fun renameAlbum(id: Long, name: String) {
+        request("rename_album") {
+            put("album", id)
+            put("name", name)
+        }
+    }
+
+    fun deleteAlbum(id: Long) {
+        request("delete_album") { put("album", id) }
+    }
+
+    fun changeAlbum(id: Long, variants: List<Long>, add: Boolean) {
+        request("change_album") {
+            put("album", id)
+            put("variants", buildJsonArray { variants.forEach { add(JsonPrimitive(it)) } })
+            put("add", add)
+        }
+    }
+
+    fun metadata(offset: Int, query: String, filters: CatalogFilters): MetadataPage {
+        val page = request("list_metadata") {
+            put("offset", offset)
+            put("limit", 64)
+            put("filter", buildJsonObject {
+                filters.wire().forEach { (key, value) -> put(key, value) }
+                put("query", query)
+            })
+        }.jsonObject
+        val photos = page.getValue("items").jsonArray.map { entry ->
+            val fields = entry.jsonObject
+            val root = Path.of(fields.text("folder")).toAbsolutePath().normalize()
+            val source = root.resolve(fields.text("relative")).normalize()
+            require(source.startsWith(root) && source != root) { "Invalid photo search result path." }
+            val format = checkNotNull(photoFormat(source)) { "Unsupported catalogue photo type." }
+            val id = PhotoId(source, fields.int("copy"))
+            val capture = fields.getValue("exif").jsonObject.run {
+                CaptureMetadata(optionalText("capture_date"), optionalText("camera"), optionalText("lens"))
+            }
+            val saved = fields["recipe"]?.takeUnless { it == JsonNull }?.jsonObject?.let {
+                SavedRecipe(recipe(it), fields.bool("saved"))
+            }
+            Photo(id, format, source.takeIf { format != PhotoFormat.Raw }, catalogVersion = fields.version(),
+                available = fields.bool("available"), recipeError = fields.optionalText("error"), capture = capture)
+                .withSavedRecipe(saved)
+        }
+        return MetadataPage(photos, page.optionalText("next_offset")?.toInt())
     }
 
     fun plan(path: Path): CatalogPlan {
@@ -175,7 +231,7 @@ internal class Catalog : AutoCloseable {
     fun backfillCapture(after: Long): Long? = request("backfill_exif") { put("after", after) }
         .takeUnless { it == JsonNull }?.jsonPrimitive?.long
 
-    suspend fun folder(path: Path): CatalogFolder? {
+    suspend fun folder(path: Path, include: PhotoId? = null): CatalogFolder? {
         val reconciliation = request("reconcile_folder") { put("path", path.toString()) }
         if (reconciliation == JsonNull) return null
         val summary = reconciliation.jsonObject
@@ -216,7 +272,7 @@ internal class Catalog : AutoCloseable {
             if (unavailable > 0) "$unavailable catalogue photo(s) are unavailable." else null,
             summary.strings("warnings").firstOrNull(),
         ).takeIf { it.isNotEmpty() }?.joinToString(" ")
-        return CatalogFolder(summary.text("root"), pairPhotoCompanions(matches), notice)
+        return CatalogFolder(summary.text("root"), pairPhotoCompanions(matches, include), notice)
     }
 
     override fun close() {

@@ -2,10 +2,13 @@ use anyhow::{Result, ensure};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
+use crate::sidecar::from_compose;
+
 use super::{
     Catalog, PLATFORM,
     albums::require_album,
     exif::{ExifFilter, PhotoExif},
+    recipes::{RecipeData, RecipeVersion},
 };
 
 #[derive(Default, Deserialize)]
@@ -29,12 +32,15 @@ pub(super) struct MetadataPage {
 
 #[derive(Serialize)]
 struct MetadataHit {
-    variant: i64,
+    version: RecipeVersion,
     copy: u32,
     folder: String,
     relative: String,
     available: bool,
     exif: PhotoExif,
+    saved: bool,
+    recipe: Option<RecipeData>,
+    error: Option<String>,
 }
 
 impl Catalog {
@@ -66,7 +72,8 @@ impl Catalog {
             .join(" AND ");
         let mut statement = conn.prepare(
             "SELECT v.id, v.copy_number, b.path, a.relative_path,
-                    COALESCE(o.available, a.available), e.capture_date, e.camera, e.lens
+                    COALESCE(o.available, a.available), e.capture_date, e.camera, e.lens,
+                    v.revision, v.saved_recipe, v.recipe_json, v.render_error
              FROM variant v JOIN asset a ON a.id = v.asset_id
              JOIN library_root r ON r.id = a.root_id AND r.phase = 'ready'
              JOIN root_binding b ON b.root_id = a.root_id AND b.installation = ?1 AND b.platform = ?2
@@ -82,31 +89,35 @@ impl Catalog {
                             OR instr(lower(e.camera), ?11) > 0 OR instr(lower(e.lens), ?11) > 0
                             OR EXISTS (SELECT 1 FROM assigned_tag t WHERE t.variant_id = v.id
                                        AND t.accepted = 1 AND instr(t.canonical, ?11) > 0)
-                            OR v.id IN (SELECT rowid FROM variant_text WHERE variant_text MATCH ?12))
+                            OR (?12 IS NOT NULL AND v.id IN (
+                                SELECT rowid FROM variant_text WHERE variant_text MATCH ?12)))
              ORDER BY m.position, a.filename_folded, a.filename, v.copy_number, v.id
              LIMIT ?13 OFFSET ?14",
         )?;
-        let mut items = statement
-            .query_map(
-                params![
-                    self.installation,
-                    PLATFORM,
-                    filter.album,
-                    filter.minimum_rating,
-                    filter.flag,
-                    filter.hide_rejected,
-                    filter.color_label,
-                    filter.exif.capture_date,
-                    filter.exif.camera,
-                    filter.exif.lens,
-                    literal,
-                    if text.is_empty() { "\"\"" } else { &text },
-                    limit + 1,
-                    offset,
-                ],
-                |row| {
-                    Ok(MetadataHit {
-                        variant: row.get(0)?,
+        let rows = statement.query_map(
+            params![
+                self.installation,
+                PLATFORM,
+                filter.album,
+                filter.minimum_rating,
+                filter.flag,
+                filter.hide_rejected,
+                filter.color_label,
+                filter.exif.capture_date,
+                filter.exif.camera,
+                filter.exif.lens,
+                literal,
+                (!text.is_empty()).then_some(&text),
+                limit + 1,
+                offset,
+            ],
+            |row| {
+                Ok((
+                    MetadataHit {
+                        version: RecipeVersion {
+                            variant: row.get(0)?,
+                            revision: row.get(8)?,
+                        },
                         copy: row.get(1)?,
                         folder: row.get(2)?,
                         relative: row.get(3)?,
@@ -116,14 +127,26 @@ impl Catalog {
                             camera: row.get(6)?,
                             lens: row.get(7)?,
                         },
-                    })
-                },
-            )?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
+                        saved: row.get(9)?,
+                        recipe: None,
+                        error: row.get(11)?,
+                    },
+                    row.get::<_, String>(10)?,
+                ))
+            },
+        )?;
+        let mut items = Vec::with_capacity(limit as usize);
         let mut next_offset = None;
-        if items.len() > limit as usize {
-            items.pop();
-            next_offset = offset.checked_add(limit);
+        for row in rows {
+            if items.len() == limit as usize {
+                next_offset = offset.checked_add(limit);
+                break;
+            }
+            let (mut item, recipe) = row?;
+            if item.error.is_none() {
+                item.recipe = Some(from_compose(recipe.as_bytes())?.into());
+            }
+            items.push(item);
         }
         Ok(MetadataPage { items, next_offset })
     }
@@ -131,8 +154,8 @@ impl Catalog {
 
 pub(super) fn refresh_text_variant(conn: &Connection, variant: i64) -> Result<()> {
     conn.execute(
-        "INSERT OR REPLACE INTO variant_text(rowid, filename, tags, camera, lens)
-         SELECT id, filename, tags, camera, lens FROM variant_search_text WHERE id = ?1",
+        "INSERT OR REPLACE INTO variant_text(rowid, filename, tags, camera, lens, capture_date)
+         SELECT id, filename, tags, camera, lens, capture_date FROM variant_search_text WHERE id = ?1",
         [variant],
     )?;
     Ok(())
@@ -140,8 +163,8 @@ pub(super) fn refresh_text_variant(conn: &Connection, variant: i64) -> Result<()
 
 pub(super) fn refresh_text_asset(conn: &Connection, asset: i64) -> Result<()> {
     conn.execute(
-        "INSERT OR REPLACE INTO variant_text(rowid, filename, tags, camera, lens)
-         SELECT id, filename, tags, camera, lens FROM variant_search_text WHERE asset_id = ?1",
+        "INSERT OR REPLACE INTO variant_text(rowid, filename, tags, camera, lens, capture_date)
+         SELECT id, filename, tags, camera, lens, capture_date FROM variant_search_text WHERE asset_id = ?1",
         [asset],
     )?;
     Ok(())

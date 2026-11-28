@@ -77,6 +77,11 @@ internal fun PhotoGrid(
     val searchFocus = remember { FocusRequester() }
     val table = workspace.layout.photoTable
     val contentSearch = state.semantic.visible
+    val catalogue = state.catalogue
+    val catalogueScope = catalogue.scope
+    val metadataSearch = catalogueScope != null && !contentSearch
+    val filters = CatalogFilters(null, state.minimumRating, state.flagFilter, state.colorFilter, state.captureFilter,
+        catalogueScope?.album)
     var showFilters by remember { mutableStateOf(false) }
     Island(modifier.onPreviewKeyEvent {
         if (it.type == KeyEventType.KeyDown && it.key == Key.F && it.isCtrlPressed) {
@@ -95,28 +100,37 @@ internal fun PhotoGrid(
                     Action("Open folder…", chooseFolder, enabled = !state.catalogImporting)
                     Action("Catalogue", { state.showCatalog(!state.catalogExpanded) }, selected = state.catalogExpanded)
                 }
-                FolderSources(workspace, state.folder, { state.openFolder(it) }, Modifier.fillMaxWidth().weight(1f))
+                CatalogueSources(state, viewport)
+                FolderSources(workspace, state.folder.takeIf { catalogueScope == null },
+                    { state.openFolder(it) }, Modifier.fillMaxWidth().weight(1f))
             }
             Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Column(Modifier.weight(1f)) {
-                        Text(state.folder?.name ?: "Gallery", color = colors.onSurface,
+                        val title = catalogue.activeAlbum?.name
+                            ?: if (catalogueScope != null) "All catalogued photos" else state.folder?.name ?: "Gallery"
+                        Text(title, color = colors.onSurface,
                             style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        val total = if (contentSearch) state.semantic.photoResults.size else state.photos.size
-                        val unit = if (contentSearch) "result" else "photo"
-                        Detail(if (total == 1) "1 $unit" else "$total ${unit}s")
+                        val total = when {
+                            contentSearch -> state.semantic.photoResults.size
+                            metadataSearch -> catalogue.photos.size
+                            else -> state.photos.size
+                        }
+                        val unit = if (contentSearch || metadataSearch && catalogue.query.isNotBlank()) "result" else "photo"
+                        val count = if (total == 1) "1 $unit" else "$total ${unit}s"
+                        Detail(if (metadataSearch && catalogue.nextOffset != null) "$count loaded" else count)
                     }
-                    if (!contentSearch) GalleryViewMenu(workspace, viewport)
+                    if (catalogueScope == null && !contentSearch) GalleryViewMenu(workspace, viewport)
                 }
                 if (state.catalogExpanded) CatalogPanel(state, relinkCatalog, backupCatalog, restoreCatalog)
                 FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (contentSearch) SemanticQueryField(state.semantic, searchFocus, state::openSemanticPhoto)
+                    if (contentSearch) SemanticQueryField(state.semantic, searchFocus, state::openCataloguePhoto)
                     else PhotoSearch(state, searchFocus)
                     Action("Content search", { state.semantic.show(!contentSearch) }, selected = contentSearch)
-                    if (!contentSearch) SortPhotosMenu(state, viewport)
-                    val active = activeGalleryFilters(state, contentSearch)
+                    if (!contentSearch && catalogueScope == null) SortPhotosMenu(state, viewport)
+                    val active = activeGalleryFilters(state)
                     Action(if (active == 0) "Filters" else "Filters ($active)",
                         { showFilters = !showFilters }, selected = showFilters,
                         description = if (showFilters) "Hide gallery filters" else "Show gallery filters")
@@ -126,12 +140,13 @@ internal fun PhotoGrid(
                 val content = Modifier.weight(1f).fillMaxWidth()
                 when {
                     contentSearch -> SemanticResults(state, content)
+                    metadataSearch -> CatalogueResults(state, focus, content)
                     state.photos.isEmpty() -> Text(state.message ?: "Open a photo folder.", content,
                         color = colors.onSurfaceVariant)
                     table -> PhotoTable(state, focus, content)
                     else -> GalleryTiles(state, focus, content)
                 }
-                if (!contentSearch && !table) {
+                if (catalogueScope == null && !contentSearch && !table) {
                     state.selected?.let(state::metadataOf)?.let { metadata ->
                         val capture = listOfNotNull(metadata.settings.takeIf(String::isNotEmpty), metadata.captureLabel)
                             .joinToString(" · ")
@@ -145,8 +160,16 @@ internal fun PhotoGrid(
             }
         }
     }
-    LaunchedEffect(table, contentSearch) {
-        if (contentSearch) searchFocus.requestFocus()
+    LaunchedEffect(Unit) { catalogue.refreshAlbums() }
+    LaunchedEffect(metadataSearch) {
+        if (metadataSearch) state.semantic.refresh()
+        else catalogue.deactivate()
+    }
+    LaunchedEffect(metadataSearch, catalogue.query, filters, catalogue.revision, state.semantic.captureRevision) {
+        if (metadataSearch) catalogue.search(filters, state.semantic.captureRevision)
+    }
+    LaunchedEffect(table, contentSearch, catalogueScope) {
+        if (contentSearch || metadataSearch) searchFocus.requestFocus()
         else if (state.photos.isNotEmpty()) focus.requestFocus()
     }
 }
@@ -170,8 +193,9 @@ private fun GalleryViewMenu(workspace: WorkspaceUi, viewport: Container) {
     }
 }
 
-private fun activeGalleryFilters(state: EditorState, contentSearch: Boolean): Int {
-    val capture = if (contentSearch || state.catalogRoot != null) state.captureFilter else CaptureMetadata()
+private fun activeGalleryFilters(state: EditorState): Int {
+    val indexed = state.semantic.visible || state.catalogue.scope != null || state.catalogRoot != null
+    val capture = if (indexed) state.captureFilter else CaptureMetadata()
     return listOf(state.minimumRating > 0, state.flagFilter != FlagFilter.All, state.colorFilter != null,
         capture.date != null, capture.camera != null, capture.lens != null).count { it }
 }
@@ -187,12 +211,12 @@ private fun GalleryFilters(state: EditorState, viewport: Container) {
         RatingFilter(state, viewport)
         GridFlagFilter(state, viewport)
         ColorLabelsFilter(state, viewport)
-        if (search.visible || state.catalogRoot != null) {
-            val choices = if (search.visible && !search.currentFolderOnly) search.captureChoices
+        if (search.visible || state.catalogue.scope != null || state.catalogRoot != null) {
+            val choices = if (state.catalogue.scope != null || search.visible && !search.currentFolderOnly) search.captureChoices
                 else state.folderCaptureChoices
             CaptureFilters(state, viewport, choices)
         }
-        if (activeGalleryFilters(state, search.visible) > 0) {
+        if (activeGalleryFilters(state) > 0) {
             Action("Clear filters", state::clearGalleryFilters)
         }
     }
@@ -204,31 +228,47 @@ private fun GallerySelectionBar(state: EditorState, viewport: Container, showExp
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         val search = state.semantic
-        val selectedPhoto = if (search.visible) search.selected else state.selected
-        val count = if (search.visible) {
-            if (selectedPhoto == null) 0 else 1
-        } else state.marked.size.takeIf { it > 0 } ?: if (selectedPhoto == null) 0 else 1
-        val hidden = if (search.visible) 0 else state.marked.size - state.photos.count { it.id in state.marked }
+        val catalogue = state.catalogue
+        val crossFolder = search.visible || catalogue.scope != null
+        val pending = !search.visible && catalogue.scope != null && catalogue.loading && catalogue.nextOffset == null
+        val selectedPhoto = when {
+            search.visible -> search.selected.takeUnless { search.searching }
+            pending -> null
+            catalogue.scope != null -> catalogue.selected
+            else -> state.selected
+        }
+        val targets = when {
+            search.visible || pending -> listOfNotNull(selectedPhoto)
+            catalogue.scope != null -> catalogue.selection
+            else -> state.markedPhotos.ifEmpty { listOfNotNull(state.selected) }
+        }
+        val hidden = if (crossFolder) 0 else state.marked.size - state.photos.count { it.id in state.marked }
         FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Detail(if (hidden == 0) "$count selected" else "$count selected ($hidden hidden)")
-            if (search.visible) {
-                selectedPhoto?.let { Action("Find similar", { search.findSimilar(it.id) }) }
-            } else {
+            Detail(if (hidden == 0) "${targets.size} selected" else "${targets.size} selected ($hidden hidden)")
+            selectedPhoto?.takeIf { it.catalogVersion != null && it.available }?.let {
+                Action("Find similar", { search.findSimilar(it.id) })
+            }
+            if (!crossFolder) {
                 Action("Compare photos", state::beginCulling, enabled = state.canCullSelection,
                     description = "Compare two to six selected photos")
-                selectedPhoto?.takeIf { it.catalogVersion != null }?.let {
-                    Action("Find similar", { search.findSimilar(it.id) })
-                }
                 GalleryFlagMenu(state, viewport)
-                OrganizePhotosMenu(state, state.markedPhotos.ifEmpty { listOfNotNull(selectedPhoto) }, viewport)
+                OrganizePhotosMenu(state, targets, viewport)
                 EditMenu(state, viewport)
+            } else if (!search.visible) {
+                Action("Compare photos", state::beginCatalogueCulling,
+                    enabled = targets.size in 2..maxComparisonPhotos && targets.all(Photo::editable) && !state.catalogImporting,
+                    description = "Compare two to six selected photos")
+            }
+            AlbumSelectionMenu(catalogue, targets, viewport, state.catalogImporting)
+            if (!search.visible && catalogue.scope != null && catalogue.nextOffset != null) {
+                Action(if (catalogue.loading) "Loading…" else "Load more", catalogue::loadMore, enabled = !catalogue.loading)
             }
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Action("Open editor", {
-                if (search.visible) selectedPhoto?.let(state::openSemanticPhoto) else state.showLibrary(false)
-            }, enabled = selectedPhoto != null && !state.catalogImporting)
+                if (crossFolder) selectedPhoto?.let(state::openCataloguePhoto) else state.showLibrary(false)
+            }, enabled = selectedPhoto != null && (!crossFolder || selectedPhoto.available) && !state.catalogImporting)
             if (!search.visible) Action("Export…", showExport, enabled = state.canExport, primary = true)
         }
     }
@@ -312,7 +352,7 @@ private fun Modifier.galleryNavigation(state: EditorState, focus: FocusRequester
         true
     }.focusRequester(focus).focusable()
 
-private fun Modifier.captureSelectionModifiers(id: PhotoId, update: (Pair<Boolean, Boolean>) -> Unit): Modifier =
+internal fun Modifier.captureSelectionModifiers(id: PhotoId, update: (Pair<Boolean, Boolean>) -> Unit): Modifier =
     pointerInput(id) {
         awaitEachGesture {
             awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
@@ -417,12 +457,21 @@ private fun PhotoSearch(state: EditorState, focus: FocusRequester) {
     val colors = MaterialTheme.colorScheme
     val style = MaterialTheme.typography.bodySmall
     val shape = RoundedCornerShape(6.dp)
-    val catalogue = state.catalogRoot != null
+    val allPhotos = state.catalogue.scope != null
+    val catalogue = allPhotos || state.catalogRoot != null
+    val query = if (allPhotos) state.catalogue.query else state.photoSearch
     BasicTextField(
-        state.photoSearch, state::searchPhotos,
+        query, if (allPhotos) state.catalogue::type else state::searchPhotos,
         modifier = Modifier.width(210.dp).height(25.dp).clip(shape)
             .background(colors.surfaceVariant).border(1.dp, colors.outlineVariant, shape)
-            .focusRequester(focus).semantics {
+            .focusRequester(focus).onPreviewKeyEvent { event ->
+                val photo = state.catalogue.selected
+                if (allPhotos && photo?.available == true && !state.catalogue.loading &&
+                    event.type == KeyEventType.KeyDown && event.key == Key.Enter) {
+                    state.openCataloguePhoto(photo)
+                    true
+                } else false
+            }.semantics {
                 contentDescription = if (catalogue) "Search photos by filename, tag or EXIF"
                     else "Search photos by filename or tag"
             },
@@ -431,7 +480,7 @@ private fun PhotoSearch(state: EditorState, focus: FocusRequester) {
         cursorBrush = SolidColor(colors.primary),
         decorationBox = { field ->
             Box(Modifier.fillMaxSize().padding(horizontal = 8.dp), contentAlignment = Alignment.CenterStart) {
-                if (state.photoSearch.isEmpty()) {
+                if (query.isEmpty()) {
                     Text(if (catalogue) "Filename, tag, EXIF…" else "Find filename or tag",
                         color = colors.onSurfaceVariant, style = style)
                 }

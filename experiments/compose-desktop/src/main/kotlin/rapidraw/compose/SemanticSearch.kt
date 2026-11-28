@@ -36,11 +36,13 @@ internal data class ProviderStatus(
 
 internal data class SemanticConfiguration(val directory: Path?, val runtimeReady: Boolean, val provider: InferenceProvider)
 
-internal data class SemanticFilters(
+internal data class CatalogFilters(
     val folder: Path?, val rating: Int, val flags: FlagFilter, val label: PhotoColorLabel?, val capture: CaptureMetadata,
+    val album: Long? = null,
 ) {
     fun wire() = buildJsonObject {
         folder?.let { put("folder", it.toString()) }
+        album?.let { put("album", it) }
         put("minimum_rating", rating)
         when (flags) {
             FlagFilter.Picks -> put("flag", PhotoFlag.Pick.ordinal)
@@ -166,7 +168,7 @@ internal class SemanticSearch(private val catalogue: Catalog) : AutoCloseable {
     }
 
     @Synchronized
-    fun find(query: String, similar: PhotoId?, filters: SemanticFilters): List<Photo> {
+    fun find(query: String, similar: PhotoId?, filters: CatalogFilters): List<Photo> {
         val result = catalogue.semantic(if (similar == null) model() else null, if (similar == null) "text" else "similar") {
             if (similar == null) put("query", query)
             else put("path", similar.source.toString())

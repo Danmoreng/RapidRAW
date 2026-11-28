@@ -74,17 +74,20 @@ internal fun SemanticControls(state: EditorState, chooseModel: () -> Unit) {
     val status = search.status
     var showSettings by remember { mutableStateOf(false) }
     val showSetup = search.modelDirectory == null || search.downloadProgress != null
-    val folder = state.folder?.takeIf { search.currentFolderOnly && state.catalogRoot != null }
-    val scope = SemanticFilters(folder, state.minimumRating, state.flagFilter, state.colorFilter, state.captureFilter)
+    val library = state.catalogue.scope
+    val folder = state.folder?.takeIf { library == null && search.currentFolderOnly && state.catalogRoot != null }
+    val scope = CatalogFilters(folder, state.minimumRating, state.flagFilter, state.colorFilter, state.captureFilter, library?.album)
     val finishedCount = if (search.indexing) null else status?.indexed
     LaunchedEffect(search.query, search.similar, scope, search.modelDirectory, search.runtimeReady,
-        search.requestedProvider, finishedCount, search.captureRevision) {
+        search.requestedProvider, finishedCount, search.captureRevision, state.catalogue.revision) {
         search.request(scope)
     }
     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Action("Current folder", { search.limitToFolder(!search.currentFolderOnly) },
-                enabled = state.catalogRoot != null, selected = folder != null)
+            if (library == null) {
+                Action("Current folder", { search.limitToFolder(!search.currentFolderOnly) },
+                    enabled = state.catalogRoot != null, selected = folder != null)
+            }
             if (search.indexing) Action(if (search.pausingIndex) "Pausing…" else "Pause indexing", search::pause,
                 enabled = !search.pausingIndex)
             else if ((status?.pending ?: 0) > 0) {
@@ -182,8 +185,8 @@ internal fun SemanticResults(state: EditorState, modifier: Modifier) {
         items(search.photoResults, key = { it.id }) { photo ->
             Thumbnail(
                 state, photo, selected = search.selected?.id == photo.id, modifier = Modifier.height(130.dp),
-                onOpen = { state.openSemanticPhoto(photo) },
-                onSelect = { search.select(photo) },
+                onOpen = { if (!search.searching) state.openCataloguePhoto(photo) },
+                onSelect = { if (!search.searching) search.select(photo) },
             )
         }
     }

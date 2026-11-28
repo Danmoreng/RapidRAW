@@ -225,7 +225,7 @@ internal fun scanPhotos(folder: Path): List<Photo> {
     })
 }
 
-internal fun pairPhotoCompanions(photos: List<Photo>): List<Photo> {
+internal fun pairPhotoCompanions(photos: List<Photo>, include: PhotoId? = null): List<Photo> {
     val rawStems = photos.asSequence().filter { it.format == PhotoFormat.Raw }
         .map { it.path.nameWithoutExtension }.toSet()
     val companions = photos.asSequence().filter { it.format == PhotoFormat.Jpeg && it.available }
@@ -237,7 +237,7 @@ internal fun pairPhotoCompanions(photos: List<Photo>): List<Photo> {
         val first = variants.first()
         if (first.format == PhotoFormat.Raw) {
             variants.map { it.copy(raster = companions[path.nameWithoutExtension]) }
-        } else if (path in pairedJpegs && variants.size == 1 && !first.storedFromSidecar &&
+        } else if (path in pairedJpegs && variants.size == 1 && first.id != include && !first.storedFromSidecar &&
             first.storedRating == 0 && first.storedFlag == PhotoFlag.None && first.storedOrganization == PhotoOrganization()
         ) {
             emptyList()

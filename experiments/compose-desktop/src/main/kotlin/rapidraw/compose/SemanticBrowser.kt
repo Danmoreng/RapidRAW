@@ -64,6 +64,7 @@ internal class SemanticBrowser(private val search: SemanticSearch, private val w
     private var captureJob: Job? = null
     private var generation = 0
     private var chosenPhoto: PhotoId? = null
+    private var requestedScope: Pair<Path?, Long?>? = null
     @Volatile private var closed = false
 
     fun show(show: Boolean) {
@@ -246,9 +247,15 @@ internal class SemanticBrowser(private val search: SemanticSearch, private val w
         indexJob?.cancel()
     }
 
-    fun request(filters: SemanticFilters) {
+    fun request(filters: CatalogFilters) {
         queryJob?.cancel()
         val request = ++generation
+        val scope = filters.folder to filters.album
+        if (scope != requestedScope) {
+            requestedScope = scope
+            photoResults = emptyList()
+            selected = null
+        }
         val text = query.trim()
         val source = similar
         searchError = null

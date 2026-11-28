@@ -1,5 +1,6 @@
 package rapidraw.compose
 
+import com.sun.jna.Platform
 import java.nio.channels.FileChannel
 import java.nio.file.Files
 import java.nio.file.NoSuchFileException
@@ -31,6 +32,8 @@ internal class ExportNameTemplate private constructor(private val pattern: Strin
     companion object {
         const val DEFAULT = "{original_filename}"
         private val tokens = Regex("""\{([A-Za-z_]+)\}""")
+        private const val windowsReservedCharacters = """<>:"|?*"""
+        private val windowsDeviceName = Regex("(CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])", RegexOption.IGNORE_CASE)
         private val dates = mapOf("YYYY" to "uuuu", "MM" to "MM", "DD" to "dd", "hh" to "HH", "mm" to "mm", "ss" to "ss")
             .mapValues { (_, pattern) -> DateTimeFormatter.ofPattern(pattern, Locale.ROOT) }
         val tokenNames = listOf("original_filename", "original_filename_number", "sequence") + dates.keys
@@ -45,15 +48,23 @@ internal class ExportNameTemplate private constructor(private val pattern: Strin
 
         private fun forbidden(char: Char): Boolean = char == '/' || char == '\\' || Character.isISOControl(char)
 
-        private fun safeStem(text: String): String = buildString {
-            var bytes = 0
-            for (point in text.trim().codePoints().toArray()) {
-                val part = if (point <= Char.MAX_VALUE.code && forbidden(point.toChar())) "_" else Character.toString(point)
-                bytes += part.toByteArray().size
-                if (bytes > 220) break
-                append(part)
-            }
-        }.trim().trim('.')
+        private fun safeStem(text: String): String {
+            val windows = Platform.isWindows()
+            val stem = buildString {
+                var bytes = 0
+                for (point in text.trim().codePoints().toArray()) {
+                    val char = point.toChar()
+                    val replace = point <= Char.MAX_VALUE.code &&
+                        (forbidden(char) || windows && char in windowsReservedCharacters)
+                    val part = if (replace) "_" else Character.toString(point)
+                    bytes += part.toByteArray().size
+                    if (bytes > 220) break
+                    append(part)
+                }
+            }.trim().trim('.')
+            val baseName = stem.substringBefore('.').trimEnd()
+            return if (windows && windowsDeviceName.matches(baseName)) "_$stem" else stem
+        }
     }
 }
 

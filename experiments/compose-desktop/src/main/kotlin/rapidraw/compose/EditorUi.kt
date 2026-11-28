@@ -77,6 +77,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.input.key.Key
@@ -117,6 +118,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
+import com.sun.jna.Platform
 import java.awt.AWTEvent
 import java.awt.Container
 import java.awt.Cursor
@@ -1266,14 +1268,9 @@ internal fun EditorDropdown(
             }
         }
     }
-    // Keep hover updates inside a single popup surface of fixed bounds.
-    Popup(
-        popupPositionProvider = position,
-        onDismissRequest = onDismiss,
-        properties = PopupProperties(focusable = true),
-    ) {
+    val menu: @Composable () -> Unit = {
         val colors = MaterialTheme.colorScheme
-        val shape = RoundedCornerShape(6.dp)
+        val shape = if (Platform.isWindows()) RectangleShape else RoundedCornerShape(6.dp)
         val focus = LocalFocusManager.current
         val requester = remember { FocusRequester() }
         Column(
@@ -1292,6 +1289,16 @@ internal fun EditorDropdown(
             content = content,
         )
         LaunchedEffect(Unit) { requester.requestFocus() }
+    }
+    if (Platform.isWindows()) {
+        WindowsDropdownPopup(photoViewport, position, dismiss, menu)
+    } else {
+        Popup(
+            popupPositionProvider = position,
+            onDismissRequest = onDismiss,
+            properties = PopupProperties(focusable = true),
+            content = menu,
+        )
     }
 }
 

@@ -13,12 +13,13 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
 import kotlinx.serialization.json.put
 
-internal class AutomaticMasks : AutoCloseable {
+internal class AutomaticMasks(private val processing: ProcessingPreferences) : AutoCloseable {
     private val manifestText by lazy { nativeImages.segmentation_manifest() }
     private val manifest by lazy { Json.parseToJsonElement(manifestText).jsonObject }
     private val preferences = composeConfigDirectory.resolve("segmentation-model.properties")
     private var handle: Pointer? = null
     private var directory: Path? = null
+    private var activePreference: InferenceProvider? = null
 
     val runtimeReady: Boolean get() = onnxRuntimePath() != null
     val modelMegabytes: Long get() = manifest.getValue("files").jsonArray
@@ -77,18 +78,20 @@ internal class AutomaticMasks : AutoCloseable {
     }
 
     private fun open(models: Path): Pointer {
-        if (directory == models) handle?.let { return it }
+        val webGpuLibrary = onnxWebGpuPath()
+        val requested = processing.inference(webGpuLibrary)
+        if (directory == models && activePreference == requested) handle?.let { return it }
         close()
         val runtime = onnxRuntimePath() ?: error("The ONNX Runtime library for automatic masks is missing.")
-        val requested = InferenceProvider.fromWire(System.getenv("RAPIDRAW_MASK_PROVIDER")) ?: InferenceProvider.Auto
         val options = buildJsonObject {
             put("requested", requested.wireName)
-            onnxWebGpuPath()?.let { put("webgpu_library", it.toString()) }
+            webGpuLibrary?.let { put("webgpu_library", it.toString()) }
         }
         val model = nativeImages.segmentation_open(models.toString(), runtime.toString(), options.toString())
             ?: error(nativeImages.image_error()?.takeIf(String::isNotBlank) ?: "Could not open automatic mask models.")
         handle = model
         directory = models
+        activePreference = requested
         return model
     }
 
@@ -102,6 +105,7 @@ internal class AutomaticMasks : AutoCloseable {
         handle?.let(nativeImages::segmentation_close)
         handle = null
         directory = null
+        activePreference = null
     }
 }
 

@@ -104,8 +104,11 @@ internal object ExportPresets {
         val size = values.getProperty("longestEdge")?.toIntOrNull()
         val quality = values.getProperty("jpegQuality")?.toIntOrNull()
         val metadata = ExportMetadata.entries.firstOrNull { it.name == values.getProperty("metadata") }
-        val denoiseName = values.getProperty("denoise", DenoiseMethod.Off.name)
-        val denoise = DenoiseMethod.entries.firstOrNull { it.name == denoiseName }
+        val denoise = when (values.getProperty("denoise", "Off")) {
+            "Off" -> false
+            "Bm3dCpu", "Bm3dVulkan" -> true
+            else -> null
+        }
         val template = values.getProperty("filenameTemplate").orEmpty()
         require(format != null && size != null && size >= 0 && quality != null && quality in 1..100 &&
             metadata != null && denoise != null && ExportNameTemplate.parse(template) != null) { "Export preset is damaged." }
@@ -123,7 +126,7 @@ internal object ExportPresets {
             setProperty("jpegQuality", options.jpegQuality.toString())
             setProperty("filenameTemplate", options.filenameTemplate)
             setProperty("metadata", options.metadata.name)
-            setProperty("denoise", options.denoise.name)
+            setProperty("denoise", if (options.denoise) "Bm3dCpu" else "Off")
         }
         val temporary = Files.createTempFile(folder, ".export-", ".tmp")
         try {

@@ -11,7 +11,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -23,28 +22,22 @@ import kotlin.math.roundToInt
 @Composable
 internal fun Bm3dPanel(state: EditorState) {
     val current = state.edit.bm3d
-    var method by remember(current) {
-        mutableStateOf(current.method.takeIf { current.enabled } ?: DenoiseMethod.Bm3dVulkan)
-    }
     var strength by remember(current) {
         mutableFloatStateOf(if (current.enabled) current.strength else defaultBm3dStrength)
     }
     if (current.enabled) {
         val status = if (state.bm3dReady) "Applied" else "Saved"
-        Detail("$status · ${current.method.label} ${current.strength.roundToInt()}%")
+        Detail("$status · ${current.strength.roundToInt()}%")
+        if (state.bm3dUsedCpuFallback) Detail("Processed on CPU after a GPU failure.")
     }
     if (state.bm3dRunning) {
         Bm3dStatus(state)
         return
     }
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Action("Vulkan", { method = DenoiseMethod.Bm3dVulkan }, selected = method == DenoiseMethod.Bm3dVulkan)
-        Action("CPU", { method = DenoiseMethod.Bm3dCpu }, selected = method == DenoiseMethod.Bm3dCpu)
-    }
     EditSlider("Strength", strength, 1f..100f, SliderFormat.Percent, {}, defaultValue = defaultBm3dStrength) {
         strength = it.roundToInt().toFloat()
     }
-    val draft = Bm3dSettings(method, strength)
+    val draft = Bm3dSettings(strength)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Action("Apply to preview", { state.applyBm3d(draft) }, primary = true,
             enabled = state.canUseBm3d && (draft != current || !state.bm3dReady))
@@ -56,6 +49,7 @@ internal fun Bm3dPanel(state: EditorState) {
 internal fun Bm3dStatus(state: EditorState) {
     val label = when {
         state.bm3dCancelling -> "Cancelling…"
+        state.bm3dCpuFallback -> "BM3D on CPU · ${(state.bm3dProgress * 100).roundToInt()}%"
         state.bm3dProgress > 0f -> "BM3D ${(state.bm3dProgress * 100).roundToInt()}%"
         else -> "Preparing BM3D…"
     }

@@ -33,6 +33,16 @@ internal fun SettingsScreen(
         }
         Column(Modifier.widthIn(max = 750.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Island(Modifier.fillMaxWidth()) {
+                PanelTitle("Processing")
+                Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    for (mode in ProcessingMode.entries) {
+                        Action(mode.label, { state.selectProcessingMode(mode) }, selected = state.processing.mode == mode,
+                            enabled = !state.savingProcessingMode)
+                    }
+                }
+                Detail("Applies to BM3D, content search and automatic masks. GPU failures fall back to CPU.")
+            }
+            Island(Modifier.fillMaxWidth()) {
                 PanelTitle("Content search")
                 EmbeddingModelSettings(state.semantic, chooseModel)
             }
@@ -62,13 +72,6 @@ private fun EmbeddingModelSettings(search: SemanticBrowser, chooseModel: () -> U
         }
     }
     if (search.runtimeReady) {
-        Detail("Inference provider")
-        Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-            for (provider in search.providers) {
-                Action(provider.label, { search.chooseProvider(provider) }, selected = search.requestedProvider == provider,
-                    enabled = canChangeModel, description = "${provider.label} inference")
-            }
-        }
         search.actualProvider?.let { Detail(listOfNotNull(it.active.label, it.device).joinToString(" · ")) }
         search.actualProvider?.fallback?.let { Detail("CPU fallback · $it") }
     } else Detail("The ONNX Runtime library is unavailable.")

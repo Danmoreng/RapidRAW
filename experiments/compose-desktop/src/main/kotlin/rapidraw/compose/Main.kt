@@ -324,10 +324,13 @@ internal class EditorState(
     private val io = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(2))
     private val sidecarIo = Dispatchers.IO.limitedParallelism(1)
     private val maskIo = Dispatchers.IO.limitedParallelism(1)
-    private val automaticMasks = AutomaticMasks()
+    val processing = ProcessingPreferences()
+    var savingProcessingMode by mutableStateOf(false)
+        private set
+    private val automaticMasks = AutomaticMasks(processing)
     private val raw = RawRequest()
     private val catalog = Catalog()
-    val semantic = SemanticBrowser(SemanticSearch(catalog), io)
+    val semantic = SemanticBrowser(SemanticSearch(catalog, processing), io)
     val catalogue = CatalogueBrowser(catalog, io)
     private val editedThumbnails = EditedThumbnails()
     private val uneditedThumbnail = Edit()
@@ -348,8 +351,14 @@ internal class EditorState(
         private set
     var bm3dCancelling by mutableStateOf(false)
         private set
+    var bm3dCpuFallback by mutableStateOf(false)
+        private set
     private val bm3dTimer = Timer(100) {
-        bm3dWork?.let { bm3dProgress = maxOf(bm3dProgress, it.request.progress()) }
+        bm3dWork?.let {
+            val (progress, cpuFallback) = it.request.progress()
+            bm3dProgress = if (cpuFallback && !bm3dCpuFallback) progress else maxOf(bm3dProgress, progress)
+            bm3dCpuFallback = cpuFallback
+        }
     }
     private var folderGeneration = 0L
     private var imageGeneration = 0L
@@ -537,6 +546,7 @@ internal class EditorState(
     val canAdjust: Boolean get() = gpuError == null && (pixels != null || pattern) && !camera
     val bm3dRunning: Boolean get() = bm3dWork != null
     val bm3dReady: Boolean get() = activeBm3d() != null
+    val bm3dUsedCpuFallback: Boolean get() = activeBm3d()?.cpuFallback == true
     val canUseBm3d: Boolean get() = canAdjust && pixels?.supportsHealing() == true && session != null &&
         !libraryVisible && !settingsVisible && cullPhotos == null && !cropping && exportProgress == null
     val canZoom: Boolean get() = gpuError == null && pixels != null && !cropping
@@ -955,6 +965,22 @@ internal class EditorState(
         focusPhoto()
     }
 
+    fun selectProcessingMode(mode: ProcessingMode) {
+        if (savingProcessingMode || processing.mode == mode) return
+        savingProcessingMode = true
+        io.launch {
+            val result = runCatching { processing.save(mode) }
+            EventQueue.invokeLater {
+                if (closed) return@invokeLater
+                savingProcessingMode = false
+                result.onSuccess {
+                    processing.mode = mode
+                    semantic.processingChanged()
+                }.onFailure { notice = it.message ?: "Could not save the processing preference." }
+            }
+        }
+    }
+
     fun showSettings(show: Boolean) {
         if (show == settingsVisible || cropping || cullPhotos != null || photoFullscreen) return
         settingsVisible = show
@@ -1355,13 +1381,15 @@ internal class EditorState(
         val active = session ?: return
         val work = Bm3dWork(Bm3dRequest(), active.current.edit.bm3d)
         val generation = imageGeneration
+        val mode = processing.mode
         bm3dWork = work
         bm3dProgress = 0f
         bm3dCancelling = false
+        bm3dCpuFallback = false
         notice = null
         bm3dTimer.start()
         io.launch(bm3dWorker) {
-            val result = runCatching { work.request.compute(photo.path, settings, viewport.textureLimit) }
+            val result = runCatching { work.request.compute(photo.path, settings, viewport.textureLimit, mode) }
             EventQueue.invokeLater {
                 if (closed || bm3dWork !== work || generation != imageGeneration) {
                     result.getOrNull()?.release()
@@ -2203,7 +2231,7 @@ internal class EditorState(
         val photos = if (cullFromCatalogue || libraryVisible && catalogue.scope != null) selection
             else photoSort.order(selection, photoMetadata)
         val snapshots = photos.map { it to sessions[it.id]?.current }
-        val request = ExportRequest()
+        val request = ExportRequest(processing.mode)
         exportRequest = request
         exportOptions = options
         exportProgress = ExportProgress(0, snapshots.size)

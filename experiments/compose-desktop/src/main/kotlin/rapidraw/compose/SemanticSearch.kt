@@ -34,7 +34,7 @@ internal data class ProviderStatus(
     val requested: InferenceProvider, val active: InferenceProvider, val device: String?, val fallback: String?,
 )
 
-internal data class SemanticConfiguration(val directory: Path?, val runtimeReady: Boolean, val provider: InferenceProvider)
+internal data class SemanticConfiguration(val directory: Path?, val runtimeReady: Boolean)
 
 internal data class CatalogFilters(
     val folder: Path?, val rating: Int, val flags: FlagFilter, val label: PhotoColorLabel?, val capture: CaptureMetadata,
@@ -55,40 +55,21 @@ internal data class CatalogFilters(
     }
 }
 
-internal class SemanticSearch(private val catalogue: Catalog) : AutoCloseable {
+internal class SemanticSearch(private val catalogue: Catalog, private val processing: ProcessingPreferences) : AutoCloseable {
     fun captureChoices(): CaptureChoices = catalogue.captureChoices()
 
     fun backfillCapture(after: Long): Long? = catalogue.backfillCapture(after)
 
     private val preferences = composeConfigDirectory.resolve("embedding-model.properties")
-    private val providerPreferences = composeConfigDirectory.resolve("embedding-provider.properties")
     private var model: Pointer? = null
     private var activeDirectory: Path? = null
+    private var activePreference: InferenceProvider? = null
 
     val runtime: Path? get() = onnxRuntimePath()
 
     private val webGpuLibrary: Path? by lazy(::onnxWebGpuPath)
 
-    val providers: List<InferenceProvider> by lazy {
-        val gpu = if (Platform.isWindows() && webGpuLibrary == null) InferenceProvider.DirectMl else InferenceProvider.WebGpu
-        listOf(InferenceProvider.Auto, InferenceProvider.Cpu, gpu)
-    }
-
-    private fun configuredProvider(): InferenceProvider {
-        if (!Files.isRegularFile(providerPreferences)) return InferenceProvider.Auto
-        val values = Properties().apply { Files.newInputStream(providerPreferences).use(::load) }
-        return InferenceProvider.fromWire(values.getProperty("provider"))?.takeIf { it in providers } ?: InferenceProvider.Auto
-    }
-
-    fun configuration() = SemanticConfiguration(configuredDirectory(), runtime != null, configuredProvider())
-
-    @Synchronized
-    fun selectProvider(provider: InferenceProvider) {
-        writeProperties(providerPreferences, Properties().apply {
-            setProperty("provider", provider.wireName)
-        }, "RapidRAW inference provider")
-        close()
-    }
+    fun configuration() = SemanticConfiguration(configuredDirectory(), runtime != null)
 
     @Synchronized
     fun providerStatus(): ProviderStatus? {
@@ -128,17 +109,19 @@ internal class SemanticSearch(private val catalogue: Catalog) : AutoCloseable {
     private fun model(): Pointer {
         val directory = configuredDirectory() ?: error("Choose the EmbeddingGemma 2 model files to use content search.")
         val runtime = runtime ?: error("The offline ONNX Runtime library is missing.")
-        if (activeDirectory == directory) model?.let { return it }
+        val requested = processing.inference(webGpuLibrary)
+        if (activeDirectory == directory && activePreference == requested) model?.let { return it }
+        close()
         val options = buildJsonObject {
-            put("requested", configuredProvider().wireName)
+            put("requested", requested.wireName)
             webGpuLibrary?.let { put("webgpu_library", it.toString()) }
             environmentPath("RAPIDRAW_INFERENCE_PROFILE_DIR")?.let { put("profile_directory", it.toString()) }
             System.getenv("RAPIDRAW_INFERENCE_DEVICE_ID")?.toUIntOrNull()?.let { put("device_id", it.toLong()) }
         }
         val opened = nativeImages.semantic_model_open_v2(directory.toString(), runtime.toString(), options.toString())
             ?: error(nativeImages.image_error() ?: "Could not open the EmbeddingGemma 2 model.")
-        close()
         activeDirectory = directory
+        activePreference = requested
         model = opened
         return opened
     }
@@ -181,6 +164,7 @@ internal class SemanticSearch(private val catalogue: Catalog) : AutoCloseable {
         model?.let(nativeImages::semantic_model_close)
         model = null
         activeDirectory = null
+        activePreference = null
     }
 
     private fun readStatus(json: JsonObject): EmbeddingStatus = EmbeddingStatus(

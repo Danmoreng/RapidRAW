@@ -16,12 +16,12 @@ internal data class ExportOptions(
     val jpegQuality: Int = defaultJpegQuality,
     val filenameTemplate: String = ExportNameTemplate.DEFAULT,
     val metadata: ExportMetadata = ExportMetadata.None,
-    val denoise: DenoiseMethod = DenoiseMethod.Off,
+    val denoise: Boolean = false,
 )
 
 internal data class ExportProgress(val completed: Int, val total: Int, val current: String? = null)
 
-internal class ExportRequest : AutoCloseable {
+internal class ExportRequest(private val processingMode: ProcessingMode) : AutoCloseable {
     private val request = nativeImages.raw_request_create()
 
     @Volatile
@@ -35,9 +35,10 @@ internal class ExportRequest : AutoCloseable {
 
     fun write(source: Path, target: Path, recipe: Recipe, options: ExportOptions) {
         val settings = intArrayOf(
-            options.format.code, options.longestEdge, options.jpegQuality, options.metadata.code, options.denoise.code,
+            options.format.code, options.longestEdge, options.jpegQuality, options.metadata.code,
+            if (options.denoise) 1 else 0, if (processingMode == ProcessingMode.PreferGpu) 1 else 0,
         )
-        checkNative(nativeImages.export_photo_configured_v5(
+        checkNative(nativeImages.export_photo_configured_v6(
             source.toString(), target.toString(), recipe.edit.native(), Edit.NATIVE_LENGTH.toLong(),
             settings, localWork(recipe.healing, recipe.masks), request, Luts.handle,
         ), "Could not export ${source.fileName}.")

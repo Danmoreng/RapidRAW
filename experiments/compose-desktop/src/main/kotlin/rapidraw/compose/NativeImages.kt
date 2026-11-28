@@ -63,6 +63,7 @@ interface PreviewLibrary : Library {
     fun bm3d_request_create(): Pointer
     fun bm3d_request_cancel(request: Pointer)
     fun bm3d_request_progress(request: Pointer): Int
+    fun bm3d_request_cpu_fallback(request: Pointer): Int
     fun bm3d_request_destroy(request: Pointer)
     fun bm3d_preview(path: String, method: Int, strength: Float, previewLimit: Int, request: Pointer): Pointer?
     fun bm3d_frame_release(frame: Pointer)
@@ -110,7 +111,7 @@ interface PreviewLibrary : Library {
     fun preset_save(path: String, edit: FloatArray, editLength: Long, groups: Int): Int
     fun export_capture_time(source: String, timestamp: ByteArray): Int
     fun raw_photo_metadata_v2(source: String, timestamp: ByteArray, values: DoubleArray, camera: ByteArray): Int
-    fun export_photo_configured_v5(path: String, output: String, edit: FloatArray, editLength: Long,
+    fun export_photo_configured_v6(path: String, output: String, edit: FloatArray, editLength: Long,
         settings: IntArray, healing: String, request: Pointer, luts: Pointer): Int
     fun lut_store_create(directory: String): Pointer?
     fun lut_import(store: Pointer, path: String, id: ShortArray): Int

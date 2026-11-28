@@ -4,16 +4,10 @@ import com.sun.jna.Pointer
 import java.nio.file.Path
 import java.util.concurrent.atomic.AtomicInteger
 
-internal enum class DenoiseMethod(val label: String, val code: Int) {
-    Off("Off", 0),
-    Bm3dCpu("BM3D CPU", 1),
-    Bm3dVulkan("BM3D Vulkan", 2),
-}
-
 internal const val defaultBm3dStrength = 15f
 
-internal data class Bm3dSettings(val method: DenoiseMethod = DenoiseMethod.Off, val strength: Float = 0f) {
-    val enabled: Boolean get() = method != DenoiseMethod.Off
+internal data class Bm3dSettings(val strength: Float = 0f) {
+    val enabled: Boolean get() = strength > 0f
 }
 
 internal class Bm3dRequest {
@@ -28,17 +22,21 @@ internal class Bm3dRequest {
     }
 
     @Synchronized
-    fun progress(): Float = handle?.let { nativeImages.bm3d_request_progress(it) / 1000f } ?: 0f
+    fun progress(): Pair<Float, Boolean> = handle?.let {
+        val cpuFallback = nativeImages.bm3d_request_cpu_fallback(it) != 0
+        nativeImages.bm3d_request_progress(it) / 1000f to cpuFallback
+    } ?: (0f to false)
 
-    fun compute(path: Path, settings: Bm3dSettings, previewLimit: Int): DenoisedPreview {
+    fun compute(path: Path, settings: Bm3dSettings, previewLimit: Int, mode: ProcessingMode): DenoisedPreview {
         val request = synchronized(this) {
             check(!cancelled) { "BM3D cancelled." }
             nativeImages.bm3d_request_create().also { handle = it }
         }
         try {
-            val frame = nativeImages.bm3d_preview(path.toString(), settings.method.code, settings.strength, previewLimit, request)
+            val backend = if (mode == ProcessingMode.PreferGpu) 2 else 1
+            val frame = nativeImages.bm3d_preview(path.toString(), backend, settings.strength, previewLimit, request)
                 ?: error(nativeImages.image_error()?.takeIf { it.isNotBlank() } ?: "Could not denoise the photo.")
-            return DenoisedPreview(frame)
+            return DenoisedPreview(frame, nativeImages.bm3d_request_cpu_fallback(request) != 0)
         } finally {
             synchronized(this) {
                 handle = null
@@ -48,7 +46,7 @@ internal class Bm3dRequest {
     }
 }
 
-internal class DenoisedPreview(private val frame: Pointer) {
+internal class DenoisedPreview(private val frame: Pointer, val cpuFallback: Boolean) {
     private val refs = AtomicInteger(1)
 
     fun <T : Any> withFrame(use: (Pointer) -> T): T? {

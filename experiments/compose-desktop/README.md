@@ -25,7 +25,7 @@ gradle --no-daemon packagePortableWindows
 
 Extract `build\compose\portable\rapidraw-compose-windows-x64.zip` and open `RapidRAW-Compose.exe` inside it. The archive includes the Java runtime and the Rust DLL. The editor requires a Vulkan-capable Windows graphics driver. Settings are stored under `%LOCALAPPDATA%\RapidRAW Compose` and photo edits are stored alongside the photos. On the first run, open a folder containing a CR3, change exposure, resize the viewport, close and reopen the edit, and export a JPEG or TIFF.
 
-The archive also includes ONNX Runtime and the native WebGPU plugin when prepared as above. Select the EmbeddingGemma 2 model folder in the gallery to enable photo search. Auto uses WebGPU on the validated RTX 5080 Laptop GPU and CPU on other adapters. The explicit WebGPU setting allows testing another adapter, with CPU fallback on failure.
+The archive also includes ONNX Runtime and the native WebGPU plugin when prepared as above. Select the EmbeddingGemma 2 model folder in the gallery to enable photo search.
 
 The **Compose Windows Portable** workflow builds the same archive and checks the bundled native libraries on a Windows runner.
 
@@ -45,7 +45,9 @@ The RGB histogram samples the current edit in sRGB and stays visible above the s
 
 Double-click a slider's track or thumb to reset it to its default. Click the displayed value to type a number. **Enter** or moving focus applies it, and **Esc** cancels the input. Decimal values accept a point or comma. Tone and color tracks show the direction of the adjustment.
 
-Open **Detail → BM3D noise reduction**, choose **Vulkan** or **CPU**, and set **Strength** from 1% to 100%. **Apply to preview** processes the full-resolution source in the background. The right dock shows progress and **Cancel**. The editor reuses the filtered source for ordinary adjustments and shows the original source in **Before**. The applied settings are saved with the photo and restored when reopened. **Remove BM3D** removes the effect as an edit.
+Use **Settings → Processing** to select **Prefer GPU** or **CPU only** for BM3D, content search and automatic masks. The preference applies to new computations. GPU failures retry on CPU. The photo viewport and export renderer use Vulkan.
+
+Open **Detail → BM3D noise reduction** and set **Strength** from 1% to 100%. **Apply to preview** processes the full-resolution source in the background. The right dock shows progress and **Cancel**. The editor reuses the filtered source for ordinary adjustments and shows the original source in **Before**. The applied strength is saved with the photo and restored when reopened. **Remove BM3D** removes the effect as an edit.
 
 Use **White balance picker** on a developed RAW and click an area that should look neutral. This updates Temperature and Tint together. In **Curves**, RGB adjusts all three channels, and R, G and B adjust individual channels. Click the graph to add a point, drag to move it, or select an interior point and use **Remove point**. The **Color mixer** adjusts hue, saturation and luminance for each of eight overlapping color ranges. These adjustments are shared by the preview, histogram and export.
 
@@ -83,7 +85,7 @@ Use **Edits → Copy edits…** to pick adjustment groups, then **Paste edits…
 
 Choose **Export…** for the current photo or for the batch selection. Export supports tagged sRGB JPEG and 16-bit TIFF, a longest-edge limit, and JPEG quality. Give the settings a name with **Save preset…** and reopen them from **Presets**. Filename templates can use the original name, its trailing number, the batch sequence, and capture date or time. When capture time is missing, date tokens use the source file's modification time. EXIF is optional, with a separate choice that includes GPS. Export uses the current edits, including unsaved edits, and adds a suffix when the destination already exists. Cancelling leaves finished files in the destination.
 
-Export uses the photo's applied BM3D method and strength once on the full-resolution source, before rendering the other edits. **Export noise reduction** supplies a fallback for photos without editor BM3D. The fallback defaults to **Off** and runs at 15% when enabled. Vulkan runs block matching on the GPU. Both methods use RapidRAW's collaborative filter and detail recovery.
+Export uses the photo's applied BM3D strength on the full-resolution source before rendering the other edits. **Export noise reduction** can apply BM3D at 15% to photos without editor BM3D. The backend follows **Settings → Processing**. Vulkan runs block matching on the GPU. Both backends use RapidRAW's collaborative filter and detail recovery.
 
 For diagnostics, `gradle run --args=--test-pattern` opens the synthetic GPU target. Set `RAPIDRAW_COMPOSE_TRACE=1` to log texture uploads and presented frames. Set `RAPIDRAW_VULKAN_DIAGNOSTICS=1` to trace the start and completion of GPU uploads, surface acquisition, draw submission, presentation, and histogram calls. The last started operation can help locate a stalled call.
 

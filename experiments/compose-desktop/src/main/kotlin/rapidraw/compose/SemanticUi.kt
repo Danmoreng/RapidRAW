@@ -78,7 +78,7 @@ internal fun SemanticControls(state: EditorState, openSettings: () -> Unit) {
     val scope = CatalogFilters(folder, state.minimumRating, state.flagFilter, state.colorFilter, state.captureFilter, library?.album)
     val finishedCount = if (search.indexing) null else status?.indexed
     LaunchedEffect(search.query, search.similar, scope, search.modelDirectory, search.runtimeReady,
-        search.requestedProvider, finishedCount, search.captureRevision, state.catalogue.revision) {
+        state.processing.mode, finishedCount, search.captureRevision, state.catalogue.revision) {
         search.request(scope)
     }
     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {

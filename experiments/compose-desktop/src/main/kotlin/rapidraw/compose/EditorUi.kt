@@ -1261,9 +1261,8 @@ private fun ExportDialog(
                 }
                 Detail("Export noise reduction for photos without editor BM3D")
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    for (method in DenoiseMethod.entries) {
-                        Action(method.label, { options = options.copy(denoise = method) }, selected = options.denoise == method)
-                    }
+                    Action("Off", { options = options.copy(denoise = false) }, selected = !options.denoise)
+                    Action("BM3D", { options = options.copy(denoise = true) }, selected = options.denoise)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(

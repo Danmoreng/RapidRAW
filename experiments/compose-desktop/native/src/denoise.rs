@@ -1,10 +1,11 @@
 use std::{
     ffi::{c_char, c_int},
+    panic::{AssertUnwindSafe, catch_unwind},
     path::Path,
     ptr,
     sync::{
-        Arc,
-        atomic::{AtomicU32, Ordering},
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU32, Ordering},
         mpsc,
     },
     time::{Duration, Instant},
@@ -87,9 +88,10 @@ impl Bm3dSettings {
     pub fn apply(
         self,
         source: &mut ExportSource,
-        gpu: Option<(&wgpu::Device, &wgpu::Queue)>,
+        prefer_gpu: bool,
         check_cancel: impl Fn() -> Result<()> + Sync,
         progress: impl Fn(f32) + Sync,
+        on_fallback: impl Fn(),
     ) -> Result<()> {
         if self.is_off() {
             return Ok(());
@@ -103,51 +105,32 @@ impl Bm3dSettings {
             .collect();
         let mut original = Rgb32FImage::from_raw(source.width, source.height, rgb)
             .context("Invalid BM3D source dimensions.")?;
-        let matcher = if self.method == DenoiseMethod::Bm3dVulkan
-            && source.width.min(source.height) > bm3d::BLOCK_SIZE as u32
+        let intensity = self.strength / 100.0;
+        let mut used_gpu = false;
+        let gpu_result = if prefer_gpu && source.width.min(source.height) > bm3d::BLOCK_SIZE as u32
         {
-            let (device, queue) = gpu.context("Vulkan BM3D requires a hardware GPU.")?;
-            Some(VulkanMatcher::new(
-                device,
-                queue,
-                source.width,
-                source.height,
-            )?)
+            Some(
+                catch_unwind(AssertUnwindSafe(|| {
+                    filter_vulkan(&original, intensity, &check_cancel, &progress)
+                }))
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("Vulkan BM3D stopped unexpectedly."))),
+            )
         } else {
             None
         };
-        let mut pass = 0;
-        progress(0.06);
-        let mut filtered = bm3d::denoise_with_matcher(
-            &original,
-            self.strength / 100.0,
-            &|fraction| {
-                progress(if matcher.is_none() {
-                    0.06 + 0.86 * fraction
-                } else if fraction < 0.5 {
-                    0.20 + 0.56 * fraction
-                } else {
-                    0.64 + 0.56 * (fraction - 0.5)
-                })
-            },
-            |guide, _, _, threshold| {
-                matcher
-                    .as_ref()
-                    .map(|gpu| {
-                        let (start, end) = if pass == 0 {
-                            (0.06, 0.20)
-                        } else {
-                            (0.48, 0.64)
-                        };
-                        pass += 1;
-                        gpu.find_groups(guide, threshold, &check_cancel, |fraction| {
-                            progress(start + (end - start) * fraction);
-                        })
-                    })
-                    .transpose()
-            },
-            &check_cancel,
-        )?;
+        let mut filtered = match gpu_result {
+            Some(Ok(filtered)) => {
+                used_gpu = true;
+                filtered
+            }
+            Some(Err(error)) => {
+                check_cancel()?;
+                eprintln!("BM3D GPU fallback to CPU: {error:#}");
+                on_fallback();
+                filter(&original, intensity, None, &check_cancel, &progress)?
+            }
+            None => filter(&original, intensity, None, &check_cancel, &progress)?,
+        };
         check_cancel()?;
         progress(0.93);
         post::restore_source(&mut filtered, &original);
@@ -167,7 +150,7 @@ impl Bm3dSettings {
         if std::env::var_os("RAPIDRAW_COMPOSE_TRACE").is_some() {
             eprintln!(
                 "BM3D {} with transfers and detail recovery: {:.3}s",
-                if matcher.is_some() { "Vulkan" } else { "CPU" },
+                if used_gpu { "Vulkan" } else { "CPU" },
                 started.elapsed().as_secs_f64()
             );
         }
@@ -175,10 +158,102 @@ impl Bm3dSettings {
     }
 }
 
+fn filter(
+    original: &Rgb32FImage,
+    intensity: f32,
+    matcher: Option<&VulkanMatcher<'_>>,
+    check_cancel: &(impl Fn() -> Result<()> + Sync),
+    progress: &(impl Fn(f32) + Sync),
+) -> Result<Rgb32FImage> {
+    let mut pass = 0;
+    progress(0.06);
+    bm3d::denoise_with_matcher(
+        original,
+        intensity,
+        &|fraction| {
+            progress(if matcher.is_none() {
+                0.06 + 0.86 * fraction
+            } else if fraction < 0.5 {
+                0.20 + 0.56 * fraction
+            } else {
+                0.64 + 0.56 * (fraction - 0.5)
+            })
+        },
+        |guide, _, _, threshold| {
+            matcher
+                .as_ref()
+                .map(|gpu| {
+                    let (start, end) = if pass == 0 {
+                        (0.06, 0.20)
+                    } else {
+                        (0.48, 0.64)
+                    };
+                    pass += 1;
+                    gpu.find_groups(guide, threshold, check_cancel, |fraction| {
+                        progress(start + (end - start) * fraction);
+                    })
+                })
+                .transpose()
+        },
+        check_cancel,
+    )
+}
+
+fn filter_vulkan(
+    original: &Rgb32FImage,
+    intensity: f32,
+    check_cancel: &(impl Fn() -> Result<()> + Sync),
+    progress: &(impl Fn(f32) + Sync),
+) -> Result<Rgb32FImage> {
+    check_cancel()?;
+    let instance = vulkan_instance();
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::HighPerformance,
+        ..Default::default()
+    }))?;
+    let info = adapter.get_info();
+    ensure!(
+        info.device_type != wgpu::DeviceType::Cpu,
+        "No hardware Vulkan adapter is available for BM3D."
+    );
+    if std::env::var_os("RAPIDRAW_COMPOSE_TRACE").is_some() {
+        eprintln!("BM3D adapter: {} ({:?})", info.name, info.backend);
+    }
+    let limits = adapter.limits();
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        required_limits: wgpu::Limits {
+            max_buffer_size: limits.max_buffer_size,
+            ..wgpu::Limits::default().using_resolution(limits)
+        },
+        ..Default::default()
+    }))?;
+    let failure = Arc::new(Mutex::new(None::<String>));
+    let uncaptured = failure.clone();
+    device.on_uncaptured_error(Arc::new(move |error: wgpu::Error| {
+        *uncaptured.lock().unwrap() = Some(error.to_string());
+    }));
+    let lost = failure.clone();
+    device.set_device_lost_callback(move |_, message| {
+        *lost.lock().unwrap() = Some(message);
+    });
+    let check_gpu = || -> Result<()> {
+        check_cancel()?;
+        if let Some(message) = failure.lock().unwrap().as_ref() {
+            anyhow::bail!("Vulkan BM3D failed: {message}");
+        }
+        Ok(())
+    };
+    let matcher = VulkanMatcher::new(&device, &queue, original.width(), original.height())?;
+    let result = filter(original, intensity, Some(&matcher), &check_gpu, progress)?;
+    check_gpu()?;
+    Ok(result)
+}
+
 #[derive(Default)]
 pub(crate) struct DenoiseRequest {
     cancel: DecodeRequest,
     progress: AtomicU32,
+    cpu_fallback: AtomicBool,
 }
 
 impl DenoiseRequest {
@@ -211,6 +286,11 @@ unsafe extern "C" fn bm3d_request_progress(request: &DenoiseRequest) -> c_int {
 }
 
 #[unsafe(no_mangle)]
+unsafe extern "C" fn bm3d_request_cpu_fallback(request: &DenoiseRequest) -> c_int {
+    i32::from(request.cpu_fallback.load(Ordering::Acquire))
+}
+
+#[unsafe(no_mangle)]
 unsafe extern "C" fn bm3d_request_destroy(request: *mut DenoiseRequest) {
     drop(unsafe { Box::from_raw(request) });
 }
@@ -236,39 +316,19 @@ unsafe extern "C" fn bm3d_preview(
             preview_limit == 0 || source.width.max(source.height) <= preview_limit,
             "This photo exceeds the GPU texture size for a full-resolution BM3D preview."
         );
-        let gpu = if settings.method == DenoiseMethod::Bm3dVulkan {
-            let instance = vulkan_instance();
-            let adapter =
-                pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-                    power_preference: wgpu::PowerPreference::HighPerformance,
-                    ..Default::default()
-                }))?;
-            ensure!(
-                adapter.get_info().device_type != wgpu::DeviceType::Cpu,
-                "Vulkan BM3D requires a hardware GPU. Choose BM3D CPU."
-            );
-            let limits = adapter.limits();
-            let (device, queue) =
-                pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-                    required_limits: wgpu::Limits {
-                        max_buffer_size: limits.max_buffer_size,
-                        ..wgpu::Limits::default().using_resolution(limits)
-                    },
-                    ..Default::default()
-                }))?;
-            Some((instance, device, queue))
-        } else {
-            None
-        };
         settings.apply(
             &mut source,
-            gpu.as_ref().map(|(_, device, queue)| (device, queue)),
+            settings.method == DenoiseMethod::Bm3dVulkan,
             || request.check(),
             |fraction| {
                 request.progress.fetch_max(
                     (fraction.clamp(0.0, 1.0) * 1000.0) as u32,
                     Ordering::Relaxed,
                 );
+            },
+            || {
+                request.progress.store(0, Ordering::Relaxed);
+                request.cpu_fallback.store(true, Ordering::Release);
             },
         )?;
         let frame = DenoisedFrame {

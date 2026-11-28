@@ -14,8 +14,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.yield
 
 internal class SemanticBrowser(private val search: SemanticSearch, private val workers: CoroutineScope) : AutoCloseable {
-    val providers: List<InferenceProvider> get() = search.providers
-
     var visible by mutableStateOf(false)
         private set
     var query by mutableStateOf("")
@@ -33,8 +31,6 @@ internal class SemanticBrowser(private val search: SemanticSearch, private val w
     var modelDirectory by mutableStateOf<Path?>(null)
         private set
     var runtimeReady by mutableStateOf(false)
-        private set
-    var requestedProvider by mutableStateOf(InferenceProvider.Auto)
         private set
     var actualProvider by mutableStateOf<ProviderStatus?>(null)
         private set
@@ -134,7 +130,6 @@ internal class SemanticBrowser(private val search: SemanticSearch, private val w
                 current.onSuccess { (configuration, coverage) ->
                     modelDirectory = configuration.directory
                     runtimeReady = configuration.runtimeReady
-                    requestedProvider = configuration.provider
                     status = coverage
                 }.onFailure { setupError = it.message }
             }
@@ -168,9 +163,8 @@ internal class SemanticBrowser(private val search: SemanticSearch, private val w
         changeModel(search::clearDirectory)
     }
 
-    fun chooseProvider(provider: InferenceProvider) {
-        if (provider == requestedProvider) return
-        changeModel { search.selectProvider(provider) }
+    fun processingChanged() {
+        actualProvider = null
     }
 
     fun download() {
@@ -223,7 +217,6 @@ internal class SemanticBrowser(private val search: SemanticSearch, private val w
                 preparing = false
                 result.onSuccess {
                     modelDirectory = it.directory
-                    requestedProvider = it.provider
                     runtimeReady = it.runtimeReady
                     actualProvider = null
                 }.onFailure { setupError = it.message }

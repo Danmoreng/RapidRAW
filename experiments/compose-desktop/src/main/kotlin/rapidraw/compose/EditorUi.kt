@@ -174,6 +174,7 @@ internal fun EditorScreen(
                         !showExport && state.cullPhotos != null && key == Key.Escape -> state.endCulling()
                         state.cropping && key == Key.Escape -> state.cancelCrop()
                         state.healingBrush && key == Key.Escape -> state.finishHealing()
+                        (state.maskTool != null || state.selectedMask != null) && key == Key.Escape -> state.finishMasks()
                         state.pickingWhiteBalance && key == Key.Escape -> state.toggleWhiteBalancePicker()
                         state.cropping && key == Key.Enter -> state.applyCrop()
                         !showExport && state.comparison != Comparison.Off && key == Key.Escape -> state.selectComparison(Comparison.Off)
@@ -318,7 +319,7 @@ private fun EditorPanels(
                 val maxFilmstripHeight = (maxHeight * 0.45f)
                     .coerceIn(filmstripHeightRange.start.dp, filmstripHeightRange.endInclusive.dp)
                 Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    PreviewPanel(state, viewport, Modifier.weight(1f).fillMaxWidth(), showExport, fullscreen, toggleFullscreen)
+                    PreviewPanel(state, viewport, Modifier.weight(1f).fillMaxWidth(), showExport, fullscreen, toggleFullscreen, workspace::showMasks)
                     if (state.photos.isNotEmpty()) FilmstripDock(state, workspace, maxFilmstripHeight)
                 }
             }
@@ -517,7 +518,7 @@ internal fun RatingFilter(state: EditorState, photoViewport: Container) {
 @Composable
 private fun PreviewPanel(
     state: EditorState, viewport: NativeViewport, modifier: Modifier, showExport: () -> Unit,
-    fullscreen: Boolean, toggleFullscreen: () -> Unit,
+    fullscreen: Boolean, toggleFullscreen: () -> Unit, showMasks: () -> Unit,
 ) {
     Island(modifier, padding = 5.dp, spacing = 2.dp) {
         val photo = state.selected
@@ -549,6 +550,9 @@ private fun PreviewPanel(
             if (crop == null && (state.canZoom || state.canAdjust) && (state.session != null || state.canHeal || state.healingBrush)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     if (state.session != null) EditorIconButton(EditorIcon.Crop, "Crop", state::beginCrop, enabled = state.canAdjust)
+                    if (state.canMask) {
+                        EditorIconButton(EditorIcon.Mask, "Local masks", showMasks, selected = state.maskTool != null)
+                    }
                     if (state.canHeal || state.healingBrush) {
                         EditorIconButton(EditorIcon.Heal, if (state.healingBrush) "Finish healing" else "Healing brush",
                             if (state.healingBrush) state::finishHealing else state::beginHealing,
@@ -890,6 +894,9 @@ private fun AdjustmentPanel(
         }
 
         val scroll = rememberScrollState()
+        LaunchedEffect(workspace.masksRequest) {
+            if (workspace.masksRequest != 0) scroll.scrollTo(0)
+        }
         Box(Modifier.fillMaxWidth().weight(1f)) {
             Column(
                 Modifier.fillMaxSize().padding(end = 7.dp).verticalScroll(scroll),
@@ -898,6 +905,7 @@ private fun AdjustmentPanel(
                 val edit = state.edit
                 val developed = state.pixels as? DevelopedRaw
                 if (state.canAdjust) {
+                    if (state.canMask) ToolPanel(ToolSection.Masks, workspace) { LocalMasksPanel(state) }
                     ToolPanel(ToolSection.Basic, workspace) { BasicAdjustments(state, viewport.component, developed) }
                     if (!state.pattern) {
                         ColorTools(state, workspace, viewport.component)

@@ -9,7 +9,7 @@ use rayon::prelude::*;
 
 use crate::export::{fit_longest_edge, load_raster_source};
 use crate::export_metadata::is_cr3;
-use crate::healing::{HealingStroke, PreparedHealing, parse_healing};
+use crate::healing::{HealingStroke, PreparedHealing};
 use crate::lut::{SharedLuts, clone_luts};
 use crate::raw::{RawFrame, develop_file, ffi_result, ffi_string};
 use crate::recipe::Edit;
@@ -377,12 +377,14 @@ unsafe extern "C" fn thumbnail_renderer_render_v2(
         let edit = unsafe { Edit::read_wire(edit, edit_len)? };
         let _ready_lut = edit.lut.prepare(renderer.luts.as_ref())?;
         renderer.load(path, key, unsafe { frame.as_ref() })?;
-        let strokes = if healing.is_null() {
-            Vec::new()
+        let work = if healing.is_null() {
+            crate::masks::LocalWork::default()
         } else {
-            parse_healing(unsafe { ffi_string(healing)? })?
+            crate::masks::parse_work(unsafe { ffi_string(healing)? })?
         };
-        renderer.apply_healing(strokes)?;
+        renderer.apply_healing(work.healing)?;
+        let source = renderer.source.as_ref().context("The thumbnail source is missing.")?;
+        renderer.renderer.set_local_masks(&renderer.queue, &source.picture, work.masks, None);
         let size = renderer.render(edit, unsafe {
             std::slice::from_raw_parts_mut(pixels, pixel_len)
         })?;

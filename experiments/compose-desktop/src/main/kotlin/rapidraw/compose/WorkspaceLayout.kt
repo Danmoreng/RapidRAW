@@ -1,6 +1,7 @@
 package rapidraw.compose
 
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import java.nio.file.Files
@@ -8,7 +9,8 @@ import java.nio.file.Path
 import java.util.Properties
 
 internal enum class ToolSection(val label: String) {
-    Basic("Basic"), Monochrome("Black & white"), Curves("Curves"), Mixer("Color mixer"), Grading("Color grading"), Lut("LUT"), Detail("Detail"), Lens("Lens correction"), File("File");
+    Masks("Local masks"), Basic("Basic"), Monochrome("Black & white"), Curves("Curves"), Mixer("Color mixer"),
+    Grading("Color grading"), Lut("LUT"), Detail("Detail"), Lens("Lens correction"), File("File");
 
     companion object {
         val defaults = setOf(Basic, File)
@@ -108,6 +110,8 @@ internal data class WorkspaceLayout(
 internal class WorkspaceUi(initial: WorkspaceLayout) {
     var layout by mutableStateOf(initial)
         private set
+    var masksRequest by mutableIntStateOf(0)
+        private set
 
     fun update(transform: WorkspaceLayout.() -> WorkspaceLayout) {
         layout = layout.transform()
@@ -119,6 +123,11 @@ internal class WorkspaceUi(initial: WorkspaceLayout) {
 
     fun toggle(section: ToolSection) {
         update { copy(expanded = if (section in expanded) expanded - section else expanded + section) }
+    }
+
+    fun showMasks() {
+        update { copy(hiddenDocks = hiddenDocks - DockPanel.Adjustments, expanded = expanded + ToolSection.Masks) }
+        masksRequest++
     }
 
     fun toggleDock(panel: DockPanel) {

@@ -71,6 +71,9 @@ internal data class ViewportState(
     val pattern: Boolean = false,
     val edit: Edit = Edit(),
     val healing: HealingRecipe = HealingRecipe.Empty,
+    val masks: List<LocalMask> = emptyList(),
+    val maskOverlay: Int? = null,
+    val maskDrawing: MaskKind? = null,
     val brushRadius: Float? = null,
     val findingHealingSource: Boolean = false,
     val guides: Boolean = false,
@@ -107,12 +110,13 @@ internal class NativeViewport(
     private val onSplitChange: (Float) -> Unit,
     private val onWhiteBalance: (Float, Float, Edit) -> Unit,
     private val onHealingStroke: (FloatArray, Float, Edit) -> Unit,
+    private val onMaskStroke: (FloatArray, Edit) -> Unit,
     private val onHealingFailure: (String) -> Unit,
 ) {
     private data class Frame(
         val width: Int, val height: Int, val surfaceWidth: Int, val surfaceHeight: Int,
         val state: ViewportState, val queuedAt: Long, val brush: Point?,
-        val healing: HealingPatch?, val cullHealing: List<HealingPatch?>,
+        val healing: HealingPatch?, val cullHealing: List<HealingPatch?>, val maskGuide: HorizonLine?,
     )
     private data class Point(val x: Float, val y: Float) {
         fun along(axis: CompareAxis): Float = if (axis == CompareAxis.X) x else y
@@ -147,6 +151,7 @@ internal class NativeViewport(
     private data class CropDrag(val start: Point, val crop: Crop, val handle: CropHandle)
     private data class HistogramRequest(
         val image: PreviewImage, val edit: Edit, val comparison: Comparison, val healing: HealingPatch?,
+        val masks: List<LocalMask>,
     )
 
     private val pending = AtomicReference<Frame?>(null)
@@ -196,14 +201,15 @@ internal class NativeViewport(
         val pointer = object : MouseAdapter() {
             override fun mousePressed(event: MouseEvent) {
                 val brush = state.brushRadius != null
-                val pan = brush && event.button == MouseEvent.BUTTON2
+                val drawing = brush || state.maskDrawing != null
+                val pan = drawing && event.button == MouseEvent.BUTTON2
                 if ((!pan && event.button != MouseEvent.BUTTON1) || (state.image == null && state.cull == null)) return
                 onFocusPhoto()
-                if (brush && !pan) {
+                if (drawing && !pan) {
                     if (state.findingHealingSource) return
                     val cursor = brushPoint(event) ?: return
                     stroke = mutableListOf(cursor)
-                    setBrushCursor(cursor)
+                    if (brush) setBrushCursor(cursor)
                 } else if (state.pickingWhiteBalance) {
                     val uv = displayedPoint(event) ?: return
                     if (uv.x in 0f..1f && uv.y in 0f..1f) onWhiteBalance(uv.x, uv.y, state.edit)
@@ -237,9 +243,7 @@ internal class NativeViewport(
 
             override fun mouseDragged(event: MouseEvent) {
                 stroke?.let { points ->
-                    val cursor = brushPoint(event)
-                    if (cursor != null && points.size < maximumBrushPoints && cursor != points.last()) points += cursor
-                    setBrushCursor(cursor)
+                    trackStroke(points, event)
                     return
                 }
                 horizonStart?.let { start ->
@@ -301,16 +305,14 @@ internal class NativeViewport(
                 if (event.button == MouseEvent.BUTTON1) {
                     stroke?.let { points ->
                         stroke = null
-                        val cursor = brushPoint(event)
-                        if (cursor != null && points.size < maximumBrushPoints && cursor != points.last()) points += cursor
-                        setBrushCursor(cursor)
-                        val radius = state.brushRadius ?: return
+                        trackStroke(points, event)
                         val coordinates = FloatArray(points.size * 2)
                         for ((index, point) in points.withIndex()) {
                             coordinates[2 * index] = point.x
                             coordinates[2 * index + 1] = point.y
                         }
-                        onHealingStroke(coordinates, radius, state.edit)
+                        if (state.maskDrawing != null) onMaskStroke(coordinates, state.edit)
+                        else state.brushRadius?.let { onHealingStroke(coordinates, it, state.edit) }
                         return
                     }
                 }
@@ -543,6 +545,22 @@ internal class NativeViewport(
     private fun brushPoint(event: MouseEvent): Point? =
         displayedPoint(event)?.takeIf { it.x in 0f..1f && it.y in 0f..1f }
 
+    private fun trackStroke(points: MutableList<Point>, event: MouseEvent) {
+        val kind = state.maskDrawing
+        if (kind == MaskKind.Linear || kind == MaskKind.Radial) {
+            displayedPoint(event)?.let {
+                val end = Point(it.x.coerceIn(0f, 1f), it.y.coerceIn(0f, 1f))
+                if (points.size == 1) points += end else points[1] = end
+            }
+            publish()
+        } else {
+            val cursor = brushPoint(event)
+            val limit = if (kind == MaskKind.Brush) maximumMaskPoints else maximumBrushPoints
+            if (cursor != null && points.size < limit && cursor != points.last()) points += cursor
+            setBrushCursor(cursor)
+        }
+    }
+
     private fun setBrushCursor(point: Point?) {
         if (brushCursor == point) return
         brushCursor = point
@@ -594,7 +612,7 @@ internal class NativeViewport(
             state.drawingHorizon || state.drawingPerspective -> Cursor.CROSSHAIR_CURSOR
             state.cropping -> handle?.cursor ?: Cursor.DEFAULT_CURSOR
             state.pickingWhiteBalance -> Cursor.CROSSHAIR_CURSOR
-            state.brushRadius != null -> Cursor.CROSSHAIR_CURSOR
+            state.brushRadius != null || state.maskDrawing != null -> Cursor.CROSSHAIR_CURSOR
             draggingSplit || nearSplit -> if (state.comparison.axis == CompareAxis.Y) Cursor.N_RESIZE_CURSOR else Cursor.E_RESIZE_CURSOR
             state.transform.zoom > 0f -> Cursor.MOVE_CURSOR
             else -> Cursor.DEFAULT_CURSOR
@@ -614,7 +632,8 @@ internal class NativeViewport(
         if (viewport.image !== state.image || viewport.comparison != state.comparison || viewport.cropping ||
             viewport.pickingWhiteBalance || changedGroup) clickStart = null
         if (viewport.comparison != state.comparison || viewport.image !== state.image) draggingSplit = false
-        if (viewport.brushRadius == null || viewport.photo != state.photo || viewport.image !== state.image ||
+        if ((viewport.brushRadius == null && viewport.maskDrawing == null) || viewport.maskDrawing != state.maskDrawing ||
+            viewport.photo != state.photo || viewport.image !== state.image ||
             viewport.transform != state.transform || viewport.edit != state.edit) {
             stroke = null
             brushCursor = null
@@ -692,10 +711,12 @@ internal class NativeViewport(
         if (closing || !canvas.isShowing || canvas.width <= 0 || canvas.height <= 0) return
         if (component.width <= 0 || component.height <= 0) return
         val transform = canvas.graphicsConfiguration.defaultTransform
+        val guide = stroke?.takeIf { it.size >= 2 && state.maskDrawing in listOf(MaskKind.Linear, MaskKind.Radial) }
+            ?.let { HorizonLine(it.first().x, it.first().y, it.last().x, it.last().y) }
         pending.set(Frame(
             (component.width * transform.scaleX).roundToInt(), (component.height * transform.scaleY).roundToInt(),
             (canvas.width * transform.scaleX).roundToInt(), (canvas.height * transform.scaleY).roundToInt(),
-            state, System.nanoTime(), brushCursor, healing.patch, cullHealing.map { it.patch },
+            state, System.nanoTime(), brushCursor, healing.patch, cullHealing.map { it.patch }, guide,
         ))
         wake.trySend(Unit)
     }
@@ -754,10 +775,12 @@ internal class NativeViewport(
         try {
             var uploaded: PreviewImage? = null
             var healingUploaded: HealingPatch? = null
+            var masksUploaded: Pair<List<LocalMask>, Int?>? = null
             var cameraUploaded: PreviewPixels? = null
             var cullGeneration: Long? = null
             val cullUploaded = arrayOfNulls<PreviewImage>(maxComparisonPhotos)
             val cullHealingUploaded = arrayOfNulls<HealingPatch>(maxComparisonPhotos)
+            val cullMasksUploaded = arrayOfNulls<List<LocalMask>>(maxComparisonPhotos)
             var lastHistogram: HistogramRequest? = null
             var drawn: Frame? = null
             runBlocking {
@@ -766,6 +789,7 @@ internal class NativeViewport(
                     try {
                         for (sample in histogramRequests) {
                             if (cullGeneration != null || sample.image !== uploaded || sample.healing !== healingUploaded ||
+                                sample.masks != masksUploaded?.first ||
                                 (sample.comparison.camera && cameraUploaded == null)) continue
                             val counts = IntArray(PhotoHistogram.WORDS)
                             checkNative(nativeCall { nativeImages.preview_start_histogram_v3(preview, sample.edit.native(), Edit.NATIVE_LENGTH.toLong(),
@@ -779,7 +803,8 @@ internal class NativeViewport(
                             checkNative(status - 1, "Could not read the histogram.")
                             EventQueue.invokeLater {
                                 if (!closing && state.image === sample.image && state.edit == sample.edit &&
-                                    state.comparison == sample.comparison && healing.patch === sample.healing) {
+                                    state.comparison == sample.comparison && healing.patch === sample.healing &&
+                                    state.masks == sample.masks) {
                                     histogram = PhotoHistogram(counts)
                                 }
                             }
@@ -806,6 +831,7 @@ internal class NativeViewport(
                         }
                         uploaded = image
                         healingUploaded = null
+                        masksUploaded = null
                         cameraUploaded = null
                     }
                     val cull = request.state.cull
@@ -813,6 +839,7 @@ internal class NativeViewport(
                         if (cullGeneration != null) nativeCall { nativeImages.preview_clear_cull(preview) }
                         cullUploaded.fill(null)
                         cullHealingUploaded.fill(null)
+                        cullMasksUploaded.fill(null)
                         cullGeneration = cull?.generation
                     }
                     if (cull != null) for ((index, entry) in cull.previews.withIndex()) {
@@ -827,6 +854,7 @@ internal class NativeViewport(
                         }
                         cullUploaded[index] = source
                         cullHealingUploaded[index] = null
+                        cullMasksUploaded[index] = null
                     }
                     val camera = request.state.camera
                     if (camera != null && camera !== cameraUploaded) {
@@ -855,6 +883,10 @@ internal class NativeViewport(
                                 if (!uploadHealing(preview, index, patch)) continue@frames
                                 cullHealingUploaded[index] = patch
                             }
+                            if (entry.recipe.masks != cullMasksUploaded[index]) {
+                                uploadMasks(preview, index, entry.recipe.masks, null)
+                                cullMasksUploaded[index] = entry.recipe.masks
+                            }
                         }
                         drawCull(preview, frame, viewedCull, available)
                         drawn = frame
@@ -865,6 +897,11 @@ internal class NativeViewport(
                         if (!uploadHealing(preview, -1, frame.healing)) continue
                         healingUploaded = frame.healing
                     }
+                    val masks = view.masks to view.maskOverlay
+                    if (image != null && masks != masksUploaded) {
+                        uploadMasks(preview, -1, view.masks, view.maskOverlay)
+                        masksUploaded = masks
+                    }
                     val area = view.edit.crop.oriented(view.edit.quarterTurns).takeIf { view.cropping && !view.drawingPerspective }
                     val left = panes(view, available).first()
                     val geometry = placement(left.view, left.available)
@@ -873,7 +910,7 @@ internal class NativeViewport(
                         geometry?.let { splitBounds(view, it, available, axis) }
                     }
                     val split = bounds?.let { it.start + view.splitPosition * (it.endInclusive - it.start) } ?: -1f
-                    val horizon = view.horizon
+                    val horizon = frame.maskGuide ?: view.horizon
                     val brush = frame.brush
                     val brushRadius = if (brush != null && geometry != null && image != null && view.brushRadius != null)
                         min(image.width, image.height) * geometry.textureScale * view.brushRadius else 0f
@@ -888,11 +925,12 @@ internal class NativeViewport(
                         preview, frame.width, frame.height, frame.surfaceWidth, frame.surfaceHeight, view.displayedEdit.native(), Edit.NATIVE_LENGTH.toLong(), position,
                         image?.mode ?: if (view.pattern) 1 else 0,
                         (if (view.guides) 1 else 0) + (if (view.clipping) 2 else 0) +
-                            (if (view.drawingPerspective) 4 else 0) + (if (brushRadius > 0f) 8 else 0),
+                            (if (view.drawingPerspective) 4 else 0) + (if (brushRadius > 0f) 8 else 0) +
+                            (if (frame.maskGuide != null) 16 else 0),
                         view.comparison.code,
                     ) }, "Could not draw the Vulkan viewport.")
                     drawn = frame
-                    val sample = image?.let { HistogramRequest(it, view.edit, view.comparison, frame.healing) }
+                    val sample = image?.let { HistogramRequest(it, view.edit, view.comparison, frame.healing, view.masks) }
                     if (sample != null && sample != lastHistogram) histogramRequests.trySend(sample)
                     lastHistogram = sample
                     if (trace && view.edit.exposure != 0f && image is DevelopedRaw) {
@@ -904,5 +942,11 @@ internal class NativeViewport(
         } finally {
             nativeCall { nativeImages.preview_destroy(preview) }
         }
+    }
+
+    private fun uploadMasks(preview: Pointer, index: Int, masks: List<LocalMask>, overlay: Int?) {
+        checkNative(nativeCall {
+            nativeImages.preview_set_local_masks(preview, index, localWork(HealingRecipe.Empty, masks), overlay ?: -1)
+        }, "Could not update local masks in the Vulkan preview.")
     }
 }

@@ -19,7 +19,8 @@ use tiff::{
 use little_exif::ifd::ExifTagGroup;
 
 use crate::export_metadata::{ExportMetadata, is_cr3};
-use crate::healing::{HealingStroke, apply_healing, parse_healing};
+use crate::healing::apply_healing;
+use crate::masks::{LocalWork, parse_work};
 use crate::lut::{SharedLuts, clone_luts};
 use crate::raw::{DecodeRequest, develop_file, ffi_result, ffi_string};
 use crate::recipe::Edit;
@@ -126,7 +127,7 @@ fn export(
     destination: &Path,
     edit: Edit,
     options: Options,
-    healing: &[HealingStroke],
+    work: LocalWork,
     cancel: Option<(DecodeRequest, usize)>,
     luts: Option<SharedLuts>,
 ) -> Result<()> {
@@ -149,7 +150,7 @@ fn export(
         &mut source.rgba,
         source.width,
         source.height,
-        healing,
+        &work.healing,
         check_cancel,
     )
     .context("Could not apply the healing strokes.")?;
@@ -192,6 +193,7 @@ fn export(
     )?;
     picture.upload(&queue, bytemuck::cast_slice(&source.rgba));
     drop(source);
+    renderer.set_local_masks(&queue, &picture, work.masks, None);
     renderer.update(
         &queue,
         [width, height],
@@ -402,7 +404,7 @@ unsafe extern "C" fn export_photo_v2(
                 jpeg_quality: 94,
                 metadata: ExportMetadata::None,
             },
-            &[],
+            LocalWork::default(),
             None,
             None,
         )?;
@@ -512,10 +514,10 @@ fn configured_export(
             "Invalid export options."
         );
         let cancel = (!request.is_null()).then(|| (unsafe { Arc::clone(&*request) }, 0));
-        let healing = if healing.is_null() {
-            Vec::new()
+        let work = if healing.is_null() {
+            LocalWork::default()
         } else {
-            parse_healing(unsafe { ffi_string(healing)? })?
+            parse_work(unsafe { ffi_string(healing)? })?
         };
         export(
             Path::new(unsafe { ffi_string(source)? }),
@@ -527,7 +529,7 @@ fn configured_export(
                 jpeg_quality: jpeg_quality as u8,
                 metadata: ExportMetadata::from_code(metadata)?,
             },
-            &healing,
+            work,
             cancel,
             luts,
         )?;

@@ -33,6 +33,8 @@ struct Parameters {
     monochrome_controls: vec4f, // toning balance
     lut_min_strength: vec4f, // domain minimum and normalized strength
     lut_scale_mode: vec4f, // inverse domain range and scene-referred flag
+    local_options: vec4f, // mask count, 1-based overlay layer
+    local_layers: array<vec4f, 16>, // tone and color settings in pairs
 }
 
 @group(0) @binding(0) var<uniform> settings: Parameters;
@@ -42,6 +44,7 @@ struct Parameters {
 const HISTOGRAM_BINS: u32 = 128u;
 const HISTOGRAM_SIDE: u32 = 128u;
 @group(1) @binding(0) var creative_lut: texture_3d<f32>;
+@group(1) @binding(1) var local_masks: texture_2d_array<f32>;
 @group(2) @binding(0) var<storage, read_write> histogram: array<atomic<u32>, 387>;
 
 struct VertexOutput {
@@ -301,10 +304,7 @@ fn finish_color(linear_srgb: vec3f) -> vec3f {
     return color;
 }
 
-fn edited_pixel(uv: vec2f) -> vec4f {
-    if settings.flags.x == 1.0 {
-        return vec4f(test_pattern(uv) * exp2(settings.tone.x), 1.0);
-    }
+fn photo_source_uv(uv: vec2f) -> vec2f {
     let crop_uv = mix(settings.crop.xy, settings.crop.zw, unrotated_uv(uv));
     let offset = (crop_uv - 0.5) * settings.image;
     let angle = radians(settings.view.w);
@@ -314,11 +314,60 @@ fn edited_pixel(uv: vec2f) -> vec4f {
     if settings.perspective_inverse[2].w > 0.0 {
         let coord = vec3f(centered, 1.0);
         let depth = dot(settings.perspective_inverse[2].xyz, coord);
-        if abs(depth) < 1e-6 { return vec4f(0.0); }
+        if abs(depth) < 1e-6 { return vec2f(-1.0); }
         centered = vec2f(dot(settings.perspective_inverse[0].xyz, coord),
                          dot(settings.perspective_inverse[1].xyz, coord)) / depth;
     }
-    let source_uv = centered + 0.5;
+    return centered + 0.5;
+}
+
+fn mask_source_uv(uv: vec2f) -> vec2f {
+    if (u32(settings.lens_scales.x) & 1u) == 0u {
+        return uv;
+    }
+    var offset = (uv * settings.image - 0.5 - settings.image * 0.5) / settings.lens_red.w;
+    offset *= lens_distortion_factor(length(offset) * settings.lens_scales.y, settings.lens_distortion);
+    return (settings.image * 0.5 + offset + 0.5) / settings.image;
+}
+
+fn mask_influence(source_uv: vec2f, index: u32) -> f32 {
+    if any(source_uv < vec2f(0.0)) || any(source_uv > vec2f(1.0)) {
+        return 0.0;
+    }
+    let size = vec2f(textureDimensions(local_masks));
+    let uv = (source_uv * (size - 1.0) + 0.5) / size;
+    let mask = textureSampleLevel(local_masks, photo_sampler, uv, i32(index), 0.0).r;
+    return select(mask, 1.0 - mask, settings.local_layers[index * 2u + 1u].z > 0.0);
+}
+
+fn local_adjustments(input: vec3f, uv: vec2f) -> vec3f {
+    if settings.local_options.x == 0.0 {
+        return input;
+    }
+    let source = mask_source_uv(uv);
+    var color = input;
+    for (var index = 0u; index < u32(settings.local_options.x); index += 1u) {
+        let tone = settings.local_layers[index * 2u];
+        let options = settings.local_layers[index * 2u + 1u];
+        if options.y == 0.0 || (all(tone == vec4f(0.0)) && options.x == 0.0) { continue; }
+        let influence = mask_influence(source, index) * options.y;
+        if influence <= 0.0 { continue; }
+        let level = log2(max(dot(color, LUMA_COEFF), 0.00001) / 0.18);
+        let contrast = 0.6 * tone.y * clamp(level, -6.0, 4.0);
+        let highlights = 1.5 * tone.z * smoothstep(0.0, 4.0, level);
+        let shadows = 1.5 * tone.w * smoothstep(0.0, 5.0, -level);
+        color *= exp2((tone.x + contrast + highlights + shadows) * influence);
+        let gray = vec3f(dot(color, LUMA_COEFF));
+        color = gray + (color - gray) * (1.0 + options.x * influence);
+    }
+    return color;
+}
+
+fn edited_pixel(uv: vec2f) -> vec4f {
+    if settings.flags.x == 1.0 {
+        return vec4f(test_pattern(uv) * exp2(settings.tone.x), 1.0);
+    }
+    let source_uv = photo_source_uv(uv);
     if any(source_uv < vec2f(0.0)) || any(source_uv > vec2f(1.0)) {
         return vec4f(0.0);
     }
@@ -329,7 +378,7 @@ fn edited_pixel(uv: vec2f) -> vec4f {
     let raw = settings.flags.x == 3.0;
     let working = working_color(source.rgb, raw);
     let present = apply_local_contrast(adjust_detail(working, source_uv, raw), source_uv, raw);
-    var adjusted = adjust_linear(apply_haze(present, source_uv, raw));
+    var adjusted = local_adjustments(adjust_linear(apply_haze(present, source_uv, raw)), source_uv);
     if settings.monochrome_weights.w > 0.0 {
         let low = settings.monochrome_mix[0];
         let high = settings.monochrome_mix[1];
@@ -445,6 +494,10 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4f {
             color = vec3f(1.0, 0.035, 0.025);
         }
     }
+    if settings.local_options.y > 0.0 && pixel.a > 0.0 {
+        let coverage = mask_influence(mask_source_uv(photo_source_uv(uv)), u32(settings.local_options.y) - 1u);
+        color = mix(color, vec3f(0.95, 0.028, 0.025), coverage * 0.48);
+    }
     if settings.draft_crop.z > settings.draft_crop.x && settings.draft_crop.w > settings.draft_crop.y {
         color = crop_overlay(uv, extent, color);
         let line = (settings.horizon.zw - settings.horizon.xy) * extent;
@@ -476,6 +529,14 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4f {
         }
     }
     let displayed = display_color(color);
+    if settings.local_options.z > 0.0 {
+        let line = (settings.horizon.zw - settings.horizon.xy) * extent;
+        let local = (uv - settings.horizon.xy) * extent;
+        let along = dot(local, line) / max(dot(line, line), 1.0);
+        if along >= 0.0 && along <= 1.0 && length(local - along * line) < 1.5 {
+            return vec4f(0.97, 0.70, 0.22, 1.0);
+        }
+    }
     if settings.detail_options.w > 0.0 {
         let edge = abs(length((uv - settings.horizon.xy) * extent) - settings.horizon.z);
         if edge < 0.8 { return vec4f(0.92, 0.92, 0.92, 1.0); }

@@ -208,6 +208,7 @@ internal data class Recipe(
     val flag: PhotoFlag = PhotoFlag.None,
     val organization: PhotoOrganization = PhotoOrganization(),
     val healing: HealingRecipe = HealingRecipe.Empty,
+    val masks: List<LocalMask> = emptyList(),
 )
 
 @JvmInline
@@ -245,9 +246,11 @@ internal class EditSession(initial: SavedRecipe, private val onCommit: () -> Uni
         catalogVersion = version
     }
 
-    fun preview(edit: Edit) {
+    fun preview(edit: Edit) = previewRecipe(current.copy(edit = edit))
+
+    fun previewRecipe(recipe: Recipe) {
         if (gesture == null) gesture = current
-        current = current.copy(edit = edit)
+        current = recipe
     }
 
     fun finish() {
@@ -291,6 +294,7 @@ private fun describeChange(before: Recipe, after: Recipe): String {
     val a = before.edit
     val b = after.edit
     val changes = mutableListOf<String>()
+    if (before.masks != after.masks) changes += "Local adjustments"
     fun number(label: String, old: Float, new: Float, precision: Int = 0) {
         if (old != new) changes += "$label ${String.format(Locale.ROOT, "%+.${precision}f", new)}"
     }

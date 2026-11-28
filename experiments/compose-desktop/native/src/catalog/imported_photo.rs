@@ -10,7 +10,7 @@ use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 
 use crate::sidecar::{
-    CURRENT_RECIPE_VERSION, ColorLabel, Flag, Sidecar, clean_tags, from_compose, from_legacy,
+    ColorLabel, Flag, Sidecar, catalogue_recipe_version, clean_tags, from_compose, from_legacy,
 };
 use crate::xmp_fields::{extract_xmp_label, extract_xmp_rating, extract_xmp_tags};
 
@@ -278,7 +278,7 @@ fn import_variant(
             .filter(|tag| tag.accepted)
             .map(|tag| tag.label.as_str()),
     );
-    recipe.version = CURRENT_RECIPE_VERSION;
+    recipe.version = catalogue_recipe_version(&recipe.masks);
     ImportedVariant {
         copy_number,
         legacy_key,

@@ -10,7 +10,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::color_edits::{curves_default, mixer_default};
-use crate::healing::{HealingStroke, parse_healing};
+use crate::healing::HealingStroke;
+use crate::masks::{self, LocalMask, LocalWork};
 use crate::raw::{ffi_result, ffi_string};
 use crate::recipe::Edit;
 
@@ -25,6 +26,8 @@ pub(crate) struct Sidecar {
     pub organization: Organization,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub healing: Vec<HealingStroke>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub masks: Vec<LocalMask>,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -107,7 +110,10 @@ const HEALING_VERSION: u32 = 11;
 const GRADING_VERSION: u32 = 12;
 const MONOCHROME_VERSION: u32 = 13;
 const LUT_VERSION: u32 = 14;
-pub(crate) const CURRENT_RECIPE_VERSION: u32 = LUT_VERSION;
+const MASK_VERSION: u32 = 15;
+pub(crate) fn catalogue_recipe_version(masks: &[LocalMask]) -> u32 {
+    if masks.is_empty() { LUT_VERSION } else { MASK_VERSION }
+}
 
 impl Default for Sidecar {
     fn default() -> Self {
@@ -118,6 +124,7 @@ impl Default for Sidecar {
             flag: None,
             organization: Organization::default(),
             healing: Vec::new(),
+            masks: Vec::new(),
         }
     }
 }
@@ -140,7 +147,8 @@ pub(crate) fn from_compose(bytes: &[u8]) -> Result<Sidecar> {
     let mut sidecar: Sidecar =
         serde_json::from_slice(bytes).context("Compose sidecar is damaged.")?;
     ensure!(
-        (BASE_VERSION..=LUT_VERSION).contains(&sidecar.version)
+        (BASE_VERSION..=MASK_VERSION).contains(&sidecar.version)
+            && (sidecar.version >= MASK_VERSION || sidecar.masks.is_empty())
             && (sidecar.version >= LUT_VERSION || sidecar.edit.lut.is_default())
             && (sidecar.version >= MONOCHROME_VERSION || sidecar.edit.monochrome.is_default())
             && (sidecar.version >= GRADING_VERSION || sidecar.edit.color_grading.is_default())
@@ -163,6 +171,7 @@ pub(crate) fn from_compose(bytes: &[u8]) -> Result<Sidecar> {
     for stroke in &sidecar.healing {
         stroke.validate()?;
     }
+    masks::validate(&sidecar.masks)?;
     sidecar.organization.tags = clean_tags(sidecar.organization.tags.iter().map(String::as_str));
     Ok(sidecar)
 }
@@ -209,6 +218,7 @@ pub(crate) fn from_legacy(bytes: &[u8]) -> Result<Sidecar> {
             tags: clean_tags(tags.filter_map(|tag| tag.strip_prefix("user:"))),
         },
         healing: Vec::new(),
+        masks: Vec::new(),
     })
 }
 
@@ -240,7 +250,7 @@ fn save(
     rating: u8,
     flag: Option<Flag>,
     organization: Option<Organization>,
-    healing: Option<Vec<HealingStroke>>,
+    work: Option<(LocalWork, bool)>,
 ) -> Result<()> {
     let destination = compose_sidecar(source, copy);
     let existing = if create {
@@ -268,13 +278,19 @@ fn save(
             edit.lut = sidecar.edit.lut;
         }
     }
-    let (base_organization, base_healing) = existing
-        .map(|sidecar| (sidecar.organization, sidecar.healing))
+    let (base_organization, base_work) = existing
+        .map(|sidecar| (sidecar.organization, LocalWork { healing: sidecar.healing, masks: sidecar.masks }))
         .unwrap_or_default();
     let organization = organization.unwrap_or(base_organization);
-    let healing = healing.unwrap_or(base_healing);
+    let LocalWork { healing, masks } = match work {
+        Some((work, true)) => work,
+        Some((work, false)) => LocalWork { healing: work.healing, masks: base_work.masks },
+        None => base_work,
+    };
     let sidecar = Sidecar {
-        version: if !edit.lut.is_default() {
+        version: if !masks.is_empty() {
+            MASK_VERSION
+        } else if !edit.lut.is_default() {
             LUT_VERSION
         } else if !edit.monochrome.is_default() {
             MONOCHROME_VERSION
@@ -308,6 +324,7 @@ fn save(
         flag,
         organization,
         healing,
+        masks,
     };
     write_json(&destination, &sidecar, !create).context("Could not save the Compose sidecar.")
 }
@@ -415,6 +432,21 @@ unsafe extern "C" fn sidecar_load_for_photo_v4(
     healing: *mut *mut c_char,
     has_saved_recipe: *mut c_int,
 ) -> c_int {
+    unsafe { load_wire(source, copy, edit, edit_length, metadata, tags, healing, has_saved_recipe, false) }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn sidecar_load_for_photo_v5(
+    source: *const c_char, copy: u32, edit: *mut f32, edit_length: usize, metadata: *mut [c_int; 3],
+    tags: *mut *mut c_char, work: *mut *mut c_char, has_saved_recipe: *mut c_int,
+) -> c_int {
+    unsafe { load_wire(source, copy, edit, edit_length, metadata, tags, work, has_saved_recipe, true) }
+}
+
+unsafe fn load_wire(
+    source: *const c_char, copy: u32, edit: *mut f32, edit_length: usize, metadata: *mut [c_int; 3],
+    tags: *mut *mut c_char, healing: *mut *mut c_char, has_saved_recipe: *mut c_int, full_work: bool,
+) -> c_int {
     ffi_result(1, || {
         ensure!(
             !edit.is_null()
@@ -427,7 +459,11 @@ unsafe extern "C" fn sidecar_load_for_photo_v4(
         let tag_string = (!sidecar.organization.tags.is_empty())
             .then(|| CString::new(sidecar.organization.tags.join("\n")))
             .transpose()?;
-        let healing_string = if !healing.is_null() && !sidecar.healing.is_empty() {
+        let healing_string = if !healing.is_null() && full_work {
+            Some(CString::new(serde_json::to_string(&LocalWork {
+                healing: sidecar.healing, masks: sidecar.masks,
+            })?)?)
+        } else if !healing.is_null() && !sidecar.healing.is_empty() {
             Some(CString::new(serde_json::to_string(&sidecar.healing)?)?)
         } else {
             None
@@ -551,9 +587,13 @@ unsafe extern "C" fn sidecar_save_for_photo_v3(
             color_label: ColorLabel::from_code(color_label)?,
             tags: clean_tags(unsafe { ffi_string(tags)? }.lines()),
         };
-        let healing = (!healing.is_null())
-            .then(|| parse_healing(unsafe { ffi_string(healing)? }))
-            .transpose()?;
+        let work = if healing.is_null() {
+            None
+        } else {
+            let json = unsafe { ffi_string(healing)? };
+            let replace_masks = !json.trim_start().starts_with('[');
+            Some((masks::parse_work(json)?, replace_masks))
+        };
         unsafe {
             save_wire(
                 source,
@@ -564,7 +604,7 @@ unsafe extern "C" fn sidecar_save_for_photo_v3(
                 rating,
                 flag,
                 Some(organization),
-                healing,
+                work,
             )
         }?;
         Ok(0)
@@ -580,7 +620,7 @@ unsafe fn save_wire(
     rating: c_int,
     flag: c_int,
     organization: Option<Organization>,
-    healing: Option<Vec<HealingStroke>>,
+    work: Option<(LocalWork, bool)>,
 ) -> Result<()> {
     ensure!(
         !edit.is_null()
@@ -605,6 +645,6 @@ unsafe fn save_wire(
         rating as u8,
         flag,
         organization,
-        healing,
+        work,
     )
 }

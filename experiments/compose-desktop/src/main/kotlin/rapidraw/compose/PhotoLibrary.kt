@@ -81,6 +81,7 @@ internal data class Photo(
     val storedEdit: Edit? = null,
     val storedFromSidecar: Boolean = false,
     val storedHealing: HealingRecipe = HealingRecipe.Empty,
+    val storedMasks: List<LocalMask> = emptyList(),
     val storedOrganization: PhotoOrganization = PhotoOrganization(),
     val catalogVersion: CatalogVersion? = null,
     val available: Boolean = true,
@@ -107,6 +108,7 @@ internal data class Photo(
         storedEdit = saved?.recipe?.edit,
         storedFromSidecar = saved?.exists != false,
         storedHealing = saved?.recipe?.healing ?: HealingRecipe.Empty,
+        storedMasks = saved?.recipe?.masks.orEmpty(),
         storedOrganization = saved?.recipe?.organization ?: PhotoOrganization(),
     )
 }

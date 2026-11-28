@@ -24,6 +24,7 @@ import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.swing.AbstractAction
@@ -95,6 +96,7 @@ private fun openEditor(initialFolder: Path?, layout: WorkspaceLayout, pattern: B
         onViewChange = { state.changeView(it) },
         onWhiteBalance = { u, v, displayed -> state.pickWhiteBalance(u, v, displayed) },
         onHealingStroke = { points, radius, displayed -> state.paintHealingStroke(points, radius, displayed) },
+        onMaskStroke = { points, displayed -> state.paintMask(points, displayed) },
         onHealingFailure = { state.showNotice(it) },
     )
     state = EditorState(viewport, pattern, defaults)
@@ -407,6 +409,21 @@ internal class EditorState(
         private set
     var brushRadius by mutableFloatStateOf(0.014f)
         private set
+    var selectedMask by mutableStateOf<Int?>(null)
+        private set
+    var maskTool by mutableStateOf<MaskKind?>(null)
+        private set
+    var showMaskOverlay by mutableStateOf(false)
+        private set
+    var maskRadius by mutableFloatStateOf(0.035f)
+        private set
+    var maskFeather by mutableFloatStateOf(0.55f)
+        private set
+    var eraseMask by mutableStateOf(false)
+        private set
+    val localMasks: List<LocalMask> get() = session?.current?.masks.orEmpty()
+    val canMask: Boolean get() = canAdjust && pixels?.supportsHealing() == true && session != null &&
+        !cropping && !applyingEdits && cullPhotos == null
     private var healingJob by mutableStateOf<Job?>(null)
     private var healingRequest = 0L
     val findingHealingSource get() = healingJob != null
@@ -496,6 +513,7 @@ internal class EditorState(
         ++lutRequest
         presetPreview = null
         exitHealing()
+        stopMasks()
         raw.update(generation)
         previewJob?.cancel()
         cameraJob?.cancel()
@@ -796,7 +814,10 @@ internal class EditorState(
             else cameraDefaults.initialEdit(photo.format, metadataOf(photo)?.camera)
         if (edit == null) return null
         val healing = committed?.healing ?: photo.storedHealing
-        return ThumbnailEdits(edit, healing).takeUnless { edit == uneditedThumbnail && healing == HealingRecipe.Empty }
+        val masks = committed?.masks ?: photo.storedMasks
+        return ThumbnailEdits(edit, healing, masks).takeUnless {
+            edit == uneditedThumbnail && healing == HealingRecipe.Empty && masks.isEmpty()
+        }
     }
 
     suspend fun loadEditedThumbnail(photo: Photo, edit: ThumbnailEdits): ImageBitmap? {
@@ -830,6 +851,7 @@ internal class EditorState(
         if (show == libraryVisible || cropping || cullPhotos != null || (!show && catalogImporting)) return
         if (show) {
             exitHealing()
+            stopMasks()
             session?.finish()
         }
         libraryVisible = show
@@ -1190,6 +1212,7 @@ internal class EditorState(
     fun toggleWhiteBalancePicker() {
         if (!canPickWhiteBalance) return
         exitHealing()
+        stopMasks()
         pickingWhiteBalance = !pickingWhiteBalance
         if (pickingWhiteBalance) comparison = Comparison.Off
         refreshViewport()
@@ -1198,10 +1221,130 @@ internal class EditorState(
     fun beginHealing() {
         if (!canHeal || healingBrush) return
         session?.finish()
+        stopMasks()
         comparison = Comparison.Off
         pickingWhiteBalance = false
         healingBrush = true
         notice = null
+        refreshViewport()
+    }
+
+    fun startMask(kind: MaskKind, target: Int? = null) {
+        if (!canMask || target == null && localMasks.size >= maximumLocalMasks ||
+            target != null && localMasks.getOrNull(target)?.shape?.kind != kind) return
+        session?.finish()
+        exitHealing()
+        pickingWhiteBalance = false
+        comparison = Comparison.Off
+        selectedMask = target
+        maskTool = kind
+        eraseMask = false
+        showMaskOverlay = true
+        refreshViewport()
+    }
+
+    fun selectMask(index: Int) {
+        if (!canMask || index !in localMasks.indices) return
+        session?.finish()
+        exitHealing()
+        pickingWhiteBalance = false
+        comparison = Comparison.Off
+        selectedMask = index
+        maskTool = null
+        showMaskOverlay = true
+        refreshViewport()
+    }
+
+    private fun stopMasks() {
+        selectedMask = null
+        maskTool = null
+        showMaskOverlay = false
+        eraseMask = false
+    }
+
+    fun finishMasks() {
+        session?.finish()
+        stopMasks()
+        refreshViewport()
+    }
+
+    fun toggleMaskOverlay() {
+        showMaskOverlay = !showMaskOverlay
+        refreshViewport()
+    }
+
+    fun resizeMaskBrush(value: Float) {
+        maskRadius = value.coerceIn(0.003f, 0.20f)
+        refreshViewport()
+    }
+
+    fun changeMaskBrushFeather(value: Float) {
+        maskFeather = value.coerceIn(0f, 1f)
+    }
+
+    fun toggleMaskEraser() {
+        eraseMask = !eraseMask
+    }
+
+    fun updateMask(preview: Boolean = false, update: (LocalMask) -> LocalMask) {
+        val active = session ?: return
+        val index = selectedMask ?: return
+        val mask = localMasks.getOrNull(index) ?: return
+        val layers = localMasks.toMutableList().apply { this[index] = update(mask) }
+        val recipe = active.current.copy(masks = layers)
+        if (preview) {
+            active.previewRecipe(recipe)
+        } else {
+            active.replace(recipe, "Update local mask")
+        }
+        refreshViewport()
+    }
+
+    fun removeMask() {
+        val active = session ?: return
+        val index = selectedMask ?: return
+        if (index !in localMasks.indices) return
+        active.replace(active.current.copy(masks = localMasks.filterIndexed { i, _ -> i != index }), "Remove local mask")
+        stopMasks()
+        refreshViewport()
+    }
+
+    fun paintMask(points: FloatArray, displayed: Edit) {
+        val kind = maskTool ?: return
+        if (!canMask) return
+        val image = pixels ?: return
+        val active = session ?: return
+        val mapped = runCatching { mapMaskPoints(image, displayed, points) }.getOrElse {
+            notice = it.message ?: "Could not add the mask geometry."
+            return
+        }
+        if (mapped.isEmpty()) return
+        val layers = localMasks.toMutableList()
+        val index = selectedMask
+        val previous = index?.let { layers.getOrNull(it) }
+        val shape = if (kind == MaskKind.Brush) {
+            val old = (previous?.shape as? MaskShape.Brush)?.strokes.orEmpty()
+            val pointCount = layers.sumOf { (it.shape as? MaskShape.Brush)?.strokes.orEmpty().sumOf { stroke -> stroke.points.size } }
+            if (old.size >= maximumMaskStrokes || mapped.size + pointCount > maximumLocalMaskPoints) {
+                notice = "This photo has reached its brush mask limit."
+                return
+            }
+            MaskShape.Brush(old + MaskStroke(mapped, maskRadius, maskFeather, eraseMask))
+        } else {
+            val start = mapped.first()
+            val end = mapped.last()
+            if (kotlin.math.hypot(end.x - start.x, end.y - start.y) < 0.004f) return
+            MaskShape.Gradient(kind, start, end, (previous?.shape as? MaskShape.Gradient)?.feather ?: 0.5f)
+        }
+        if (index == null) {
+            if (layers.size >= maximumLocalMasks) return
+            selectedMask = layers.size
+            layers += LocalMask(shape)
+        } else {
+            layers[index] = (previous ?: return).copy(shape = shape)
+        }
+        if (kind != MaskKind.Brush) maskTool = null
+        active.replace(active.current.copy(masks = layers), if (index == null) "Add ${kind.label.lowercase(Locale.ROOT)}" else "Draw local mask")
         refreshViewport()
     }
 
@@ -1331,9 +1474,11 @@ internal class EditorState(
     fun reset() {
         if (cropping) return
         cancelHealingAnalysis()
+        stopMasks()
         if (comparison == Comparison.Before) comparison = Comparison.Off
         if (pattern) patternExposure = 0f
-        session?.let { it.replace(it.current.copy(edit = Edit(rawProfile = edit.rawProfile), healing = HealingRecipe.Empty), "Reset adjustments") }
+        session?.let { it.replace(it.current.copy(edit = Edit(rawProfile = edit.rawProfile), healing = HealingRecipe.Empty,
+            masks = emptyList()), "Reset adjustments") }
         refreshViewport()
     }
 
@@ -1350,8 +1495,11 @@ internal class EditorState(
         update(active)
         val after = active.current
         if (before == after) return
+        if (before.masks != after.masks) stopMasks()
         cancelHealingAnalysis()
-        if ((before.edit != after.edit || before.healing != after.healing) && comparison == Comparison.Before) comparison = Comparison.Off
+        if ((before.edit != after.edit || before.healing != after.healing || before.masks != after.masks) &&
+            comparison == Comparison.Before
+        ) comparison = Comparison.Off
         if (before.edit.crop != after.edit.crop || before.edit.quarterTurns != after.edit.quarterTurns ||
             before.edit.perspective != after.edit.perspective) {
             viewTransform = PreviewTransform()
@@ -1722,6 +1870,7 @@ internal class EditorState(
         if (!canCompare || (view.camera && !hasCameraComparison) || comparison == view) return
         if (view != Comparison.Off && !view.camera) lastBeforeComparison = view
         exitHealing()
+        stopMasks()
         comparison = view
         pickingWhiteBalance = false
         refreshViewport()
@@ -1753,6 +1902,7 @@ internal class EditorState(
     fun beginCrop() {
         if (!canAdjust || session == null || cropping || applyingEdits) return
         exitHealing()
+        stopMasks()
         pickingWhiteBalance = false
         comparison = Comparison.Off
         val edit = edit
@@ -2035,7 +2185,10 @@ internal class EditorState(
             pattern = pattern,
             edit = active,
             healing = session?.current?.healing ?: HealingRecipe.Empty,
-            brushRadius = brushRadius.takeIf { healingBrush },
+            masks = localMasks,
+            maskOverlay = selectedMask?.takeIf { showMaskOverlay && !shownComparison.camera && shownComparison == Comparison.Off },
+            maskDrawing = maskTool,
+            brushRadius = if (maskTool == MaskKind.Brush) maskRadius else brushRadius.takeIf { healingBrush },
             findingHealingSource = findingHealingSource,
             guides = guides,
             clipping = clipping,

@@ -16,7 +16,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 
-internal data class ThumbnailEdits(val edit: Edit, val healing: HealingRecipe)
+internal data class ThumbnailEdits(val edit: Edit, val healing: HealingRecipe, val masks: List<LocalMask>)
 
 internal class EditedThumbnails {
     private val job = SupervisorJob()
@@ -67,6 +67,7 @@ internal class EditedThumbnails {
         for (value in values) recipe.putFloat(value)
         digest.update(recipe.array())
         if (edits.healing != HealingRecipe.Empty) digest.update(edits.healing.json.toByteArray(Charsets.UTF_8))
+        if (edits.masks.isNotEmpty()) digest.update(edits.masks.wireMasks().toString().toByteArray(Charsets.UTF_8))
         val key = HexFormat.of().formatHex(digest.digest())
 
         memory[key]?.let { return it }
@@ -82,7 +83,7 @@ internal class EditedThumbnails {
         val size = IntArray(2)
         fun render(frame: Pointer?) = nativeImages.thumbnail_renderer_render_v2(
             context, id.source.toString(), sourceKey, frame, values, values.size.toLong(),
-            edits.healing.json, bytes, bytes.size.toLong(), size,
+            localWork(edits.healing, edits.masks), bytes, bytes.size.toLong(), size,
         )
         val status = activeRaw?.takeIf { it.sourceStamp == stamp }?.withFrame(::render) ?: render(null)
         checkNative(status, "Could not render the edited thumbnail.")

@@ -9,9 +9,10 @@ use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
 use crate::healing::HealingStroke;
+use crate::masks::{self, LocalMask};
 use crate::recipe::Edit;
 use crate::sidecar::{
-    CURRENT_RECIPE_VERSION, ColorLabel, Flag, Organization, Sidecar, clean_tags, from_compose,
+    ColorLabel, Flag, Organization, Sidecar, catalogue_recipe_version, clean_tags, from_compose,
 };
 
 use super::{
@@ -34,6 +35,8 @@ pub(super) struct RecipeData {
     color_label: i32,
     tags: Vec<String>,
     healing: Vec<HealingStroke>,
+    #[serde(default)]
+    masks: Vec<LocalMask>,
 }
 
 impl TryFrom<RecipeData> for Sidecar {
@@ -54,8 +57,9 @@ impl TryFrom<RecipeData> for Sidecar {
         for stroke in &data.healing {
             stroke.validate()?;
         }
+        masks::validate(&data.masks)?;
         Ok(Self {
-            version: CURRENT_RECIPE_VERSION,
+            version: catalogue_recipe_version(&data.masks),
             edit: Edit::from_values(values)?,
             rating: data.rating,
             flag,
@@ -64,6 +68,7 @@ impl TryFrom<RecipeData> for Sidecar {
                 tags: clean_tags(data.tags.iter().map(String::as_str)),
             },
             healing: data.healing,
+            masks: data.masks,
         })
     }
 }
@@ -77,6 +82,7 @@ impl From<Sidecar> for RecipeData {
             color_label: color_code(sidecar.organization.color_label),
             tags: sidecar.organization.tags,
             healing: sidecar.healing,
+            masks: sidecar.masks,
         }
     }
 }

@@ -1,4 +1,4 @@
-use std::ffi::{c_int, c_void};
+use std::ffi::{c_char, c_int, c_void};
 use std::ptr;
 use std::slice;
 use std::sync::{
@@ -24,6 +24,7 @@ mod clone_heal;
 #[path = "../../../../src-tauri/src/adjustments/guided_perspective_math.rs"]
 mod guided_perspective_math;
 mod healing;
+mod masks;
 mod histogram;
 mod lens;
 mod lut;
@@ -742,6 +743,26 @@ unsafe extern "C" fn preview_apply_healing(
 }
 
 #[unsafe(no_mangle)]
+unsafe extern "C" fn preview_set_local_masks(
+    preview: *mut Preview, cull_index: c_int, json: *const c_char, overlay: c_int,
+) -> c_int {
+    ffi_result(1, || {
+        let preview = unsafe { preview.as_ref() }.context("The viewport is unavailable.")?;
+        preview.check_device()?;
+        let layers = masks::parse_work(unsafe { raw::ffi_string(json)? })?.masks;
+        let (renderer, picture) = if cull_index == -1 {
+            (&preview.renderer, &preview.picture)
+        } else {
+            let pane = preview.cull.get(cull_index as usize).and_then(Option::as_ref)
+                .context("The comparison source is unavailable.")?;
+            (&pane.renderer, &pane.picture)
+        };
+        renderer.set_local_masks(&preview.queue, picture, layers, usize::try_from(overlay).ok());
+        Ok(0)
+    })
+}
+
+#[unsafe(no_mangle)]
 unsafe extern "C" fn preview_draw_cull(
     preview: *mut Preview,
     extent: *const [u32; 4],
@@ -862,6 +883,7 @@ unsafe extern "C" fn preview_draw_v4(
             clipping: view_flags & 2 != 0,
             drawing_perspective: view_flags & 4 != 0,
             brush: view_flags & 8 != 0,
+            mask_guide: view_flags & 16 != 0,
             split: (wipe && split >= 1.0 && split < limit as f32).then_some(split as u32),
             split_horizontal: horizontal,
             ..Default::default()
@@ -923,6 +945,7 @@ unsafe extern "C" fn preview_start_histogram_v3(
             edit,
             Viewing {
                 geometry: Some([preview.picture.extent.width, preview.picture.extent.height]),
+                silence_masks: compare == Compare::Before || mode == 5,
                 ..Default::default()
             },
             mode,

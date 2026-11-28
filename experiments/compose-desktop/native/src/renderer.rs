@@ -9,6 +9,7 @@ use crate::healing::PreparedHealing;
 use crate::lens::LensWarp;
 use crate::lens_profile::LensProfile;
 use crate::lut::{ColorLut, LutAsset, LutDomain, LutId, SharedLuts};
+use crate::masks::{LocalMask, MAX_MASKS};
 use crate::recipe::Edit;
 use crate::render::color_grading::grade_components;
 use crate::render::color_space::{
@@ -50,6 +51,8 @@ pub(crate) struct Viewing {
     pub focused: bool,
     pub drawing_perspective: bool,
     pub brush: bool,
+    pub silence_masks: bool,
+    pub mask_guide: bool,
 }
 
 pub(crate) fn photo_shader(device: &wgpu::Device) -> wgpu::ShaderModule {
@@ -122,6 +125,38 @@ pub(crate) struct Renderer {
     lut: RefCell<GpuLut>,
     missing_lut: Cell<Option<LutId>>,
     empty_lut: wgpu::TextureView,
+    masks: RefCell<GpuMasks>,
+}
+
+struct GpuMasks {
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    layers: Vec<LocalMask>,
+    overlay: Option<usize>,
+}
+
+impl GpuMasks {
+    fn new(device: &wgpu::Device, size: wgpu::Extent3d) -> Self {
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Local adjustment masks"),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::R8Unorm,
+            usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            ..Default::default()
+        });
+        Self { texture, view, layers: Vec::new(), overlay: None }
+    }
+
+    fn empty(device: &wgpu::Device) -> Self {
+        Self::new(device, wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 })
+    }
 }
 
 struct GpuLut {
@@ -143,14 +178,15 @@ fn create_lut_texture(device: &wgpu::Device, edge: u32) -> wgpu::Texture {
     })
 }
 
-fn lut_group(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, texture: &wgpu::TextureView) -> wgpu::BindGroup {
+fn lut_group(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, texture: &wgpu::TextureView,
+    masks: &wgpu::TextureView) -> wgpu::BindGroup {
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("Creative photo LUT"),
         layout,
-        entries: &[wgpu::BindGroupEntry {
-            binding: 0,
-            resource: wgpu::BindingResource::TextureView(texture),
-        }],
+        entries: &[
+            wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(texture) },
+            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(masks) },
+        ],
     })
 }
 
@@ -181,7 +217,8 @@ const GRADING_START: usize = GUIDE_KINDS_START + 4;
 const GRADING_CONTROLS: usize = GRADING_START + 16;
 const MONOCHROME_START: usize = GRADING_CONTROLS + 4;
 const LUT_START: usize = MONOCHROME_START + crate::monochrome::Monochrome::GPU_WORDS;
-const PARAMETER_WORDS: usize = LUT_START + 8;
+const LOCAL_START: usize = LUT_START + 8;
+const PARAMETER_WORDS: usize = LOCAL_START + 4 + MAX_MASKS * 8;
 
 impl Renderer {
     fn parameter_buffer(device: &wgpu::Device) -> wgpu::Buffer {
@@ -201,17 +238,19 @@ impl Renderer {
     ) -> Self {
         let pipeline = pipeline(device, format, fragment);
         let empty_lut = create_lut_texture(device, 1).create_view(&Default::default());
+        let masks = GpuMasks::empty(device);
         Self {
             device: device.clone(),
             missing_lut: Cell::new(None),
             lut: RefCell::new(GpuLut {
                 asset: None,
-                bindings: lut_group(device, &pipeline.get_bind_group_layout(1), &empty_lut),
+                bindings: lut_group(device, &pipeline.get_bind_group_layout(1), &empty_lut, &masks.view),
                 texture: empty_lut.clone(),
             }),
             pipeline,
             luts,
             empty_lut,
+            masks: RefCell::new(masks),
             parameters: Self::parameter_buffer(device),
             sampler: device.create_sampler(&wgpu::SamplerDescriptor {
                 mag_filter: wgpu::FilterMode::Linear,
@@ -222,6 +261,7 @@ impl Renderer {
     }
 
     pub fn with_separate_parameters(&self, device: &wgpu::Device) -> Self {
+        let masks = GpuMasks::empty(device);
         Self {
             device: device.clone(),
             pipeline: self.pipeline.clone(),
@@ -232,9 +272,10 @@ impl Renderer {
             missing_lut: Cell::new(None),
             lut: RefCell::new(GpuLut {
                 asset: None,
-                bindings: lut_group(device, &self.pipeline.get_bind_group_layout(1), &self.empty_lut),
+                bindings: lut_group(device, &self.pipeline.get_bind_group_layout(1), &self.empty_lut, &masks.view),
                 texture: self.empty_lut.clone(),
             }),
+            masks: RefCell::new(masks),
         }
     }
 
@@ -279,14 +320,49 @@ impl Renderer {
         let domain = asset.domain;
         *current = GpuLut {
             asset: Some((id, asset)),
-            bindings: lut_group(&self.device, &self.pipeline.get_bind_group_layout(1), &view),
+            bindings: lut_group(&self.device, &self.pipeline.get_bind_group_layout(1), &view, &self.masks.borrow().view),
             texture: view,
         };
         Some(domain)
     }
 
     pub fn histogram_lut_group(&self, layout: &wgpu::BindGroupLayout) -> wgpu::BindGroup {
-        lut_group(&self.device, layout, &self.lut.borrow().texture)
+        lut_group(&self.device, layout, &self.lut.borrow().texture, &self.masks.borrow().view)
+    }
+
+    pub fn set_local_masks(&self, queue: &wgpu::Queue, picture: &Picture, layers: Vec<LocalMask>, overlay: Option<usize>) {
+        let mut state = self.masks.borrow_mut();
+        if !layers.is_empty() {
+            let [width, height] = [picture.extent.width, picture.extent.height];
+            let longest = width.max(height);
+            let edge = longest.min(1536);
+            let scale = |size| (u64::from(size) * u64::from(edge)).div_ceil(u64::from(longest)) as u32;
+            let size = wgpu::Extent3d { width: scale(width), height: scale(height), depth_or_array_layers: MAX_MASKS as u32 };
+            if state.texture.size() != size {
+                *state = GpuMasks::new(&self.device, size);
+                let mut lut = self.lut.borrow_mut();
+                lut.bindings = lut_group(&self.device, &self.pipeline.get_bind_group_layout(1), &lut.texture, &state.view);
+            }
+            for (index, mask) in layers.iter().enumerate() {
+                if state.layers.get(index).is_some_and(|previous| previous.shape == mask.shape) {
+                    continue;
+                }
+                let mask = mask.shape.rasterize([size.width, size.height]);
+                queue.write_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &state.texture,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d { x: 0, y: 0, z: index as u32 },
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    mask.as_raw(),
+                    wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(size.width), rows_per_image: Some(size.height) },
+                    wgpu::Extent3d { depth_or_array_layers: 1, ..size },
+                );
+            }
+        }
+        state.overlay = overlay.filter(|index| *index < layers.len());
+        state.layers = layers;
     }
 
     pub fn bind_picture(
@@ -578,6 +654,18 @@ impl Renderer {
             values[LUT_START + 3] = edit.lut.intensity / 100.0;
             values[LUT_START + 4..LUT_START + 7].copy_from_slice(&domain.inverse_range);
             values[LUT_START + 7] = f32::from(u8::from(edit.lut.scene_referred));
+        }
+        let masks = self.masks.borrow();
+        values[LOCAL_START] = if viewing.silence_masks { 0.0 } else { masks.layers.len() as f32 };
+        values[LOCAL_START + 1] = masks.overlay.map_or(0.0, |index| (index + 1) as f32);
+        values[LOCAL_START + 2] = f32::from(u8::from(viewing.mask_guide));
+        for (index, layer) in masks.layers.iter().enumerate() {
+            let start = LOCAL_START + 4 + index * 8;
+            values[start..start + 8].copy_from_slice(&[
+                layer.exposure, layer.contrast, layer.highlights, layer.shadows,
+                layer.saturation, if layer.enabled { layer.opacity } else { 0.0 },
+                f32::from(u8::from(layer.inverted)), 0.0,
+            ]);
         }
         queue.write_buffer(&self.parameters, 0, bytemuck::cast_slice(&values));
     }

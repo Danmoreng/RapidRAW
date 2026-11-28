@@ -8,6 +8,8 @@ import com.sun.jna.ptr.PointerByReference
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 
 interface PreviewLibrary : Library {
     fun preview_create_v2(window: Pointer, clipWindow: Pointer, luts: Pointer): Pointer?
@@ -18,6 +20,9 @@ interface PreviewLibrary : Library {
     fun preview_upload_cull_raster(preview: Pointer, index: Int, width: Int, height: Int, rgba: ByteArray, length: Int): Int
     fun preview_clear_cull(preview: Pointer)
     fun preview_apply_healing(preview: Pointer, cullIndex: Int, patch: Pointer?): Int
+    fun preview_set_local_masks(preview: Pointer, cullIndex: Int, work: String, overlay: Int): Int
+    fun local_mask_map_points(frame: Pointer?, width: Int, height: Int, edit: FloatArray, editLength: Long,
+        points: FloatArray, count: Long): Int
     fun preview_draw_cull(preview: Pointer, extent: IntArray, count: Int, rectangles: IntArray, modes: IntArray,
         edits: FloatArray, editLength: Long, transforms: FloatArray, focused: Int): Int
     fun preview_draw_v4(preview: Pointer, width: Int, height: Int, surfaceWidth: Int, surfaceHeight: Int,
@@ -63,7 +68,7 @@ interface PreviewLibrary : Library {
     fun heal_prepare_raw(raw: Pointer, recipe: String): Pointer?
     fun heal_prepare_raster(rgba: ByteArray, length: Long, width: Int, height: Int, recipe: String): Pointer?
     fun heal_release_patch(patch: Pointer)
-    fun sidecar_load_for_photo_v4(
+    fun sidecar_load_for_photo_v5(
         path: String, copy: Int, edit: FloatArray, editLength: Long, metadata: IntArray, tags: PointerByReference,
         healing: PointerByReference, hasSavedRecipe: IntByReference,
     ): Int
@@ -219,7 +224,7 @@ internal fun loadSavedRecipe(photo: PhotoId): SavedRecipe {
     val healingBuffer = PointerByReference()
     val hasSavedRecipe = IntByReference()
     checkNative(
-        nativeImages.sidecar_load_for_photo_v4(
+        nativeImages.sidecar_load_for_photo_v5(
             photo.source.toString(), photo.copy, edit, edit.size.toLong(), metadata, tagBuffer, healingBuffer,
             hasSavedRecipe,
         ),
@@ -229,9 +234,11 @@ internal fun loadSavedRecipe(photo: PhotoId): SavedRecipe {
     val healingPointer = healingBuffer.value
     try {
         val tags = tagPointer?.getString(0, "UTF-8")?.split('\n').orEmpty()
-        val healing = healingPointer?.getString(0, "UTF-8")?.let(::HealingRecipe) ?: HealingRecipe.Empty
+        val work = healingPointer?.getString(0, "UTF-8")?.let { Json.parseToJsonElement(it).jsonObject }
+        val healing = work?.get("healing")?.toString()?.let(::HealingRecipe) ?: HealingRecipe.Empty
         val organization = PhotoOrganization(PhotoColorLabel.entries[metadata[2]], tags)
-        val recipe = Recipe(Edit.fromNative(edit), metadata[0], PhotoFlag.entries[metadata[1]], organization, healing)
+        val recipe = Recipe(Edit.fromNative(edit), metadata[0], PhotoFlag.entries[metadata[1]], organization, healing,
+            readLocalMasks(work?.get("masks")))
         return SavedRecipe(recipe, hasSavedRecipe.value != 0)
     } finally {
         tagPointer?.let(nativeImages::sidecar_free_tags)
@@ -245,7 +252,7 @@ internal fun saveRecipe(photo: PhotoId, recipe: Recipe, create: Boolean = false)
             photo.source.toString(), photo.copy, if (create) 1 else 0, recipe.edit.native(),
             Edit.NATIVE_LENGTH.toLong(), recipe.rating, recipe.flag.ordinal, recipe.organization.color.ordinal,
             recipe.organization.tags.joinToString("\n", postfix = "\u0000").encodeToByteArray(),
-            recipe.healing.json,
+            localWork(recipe.healing, recipe.masks),
         ),
         "Could not save sidecar.",
     )

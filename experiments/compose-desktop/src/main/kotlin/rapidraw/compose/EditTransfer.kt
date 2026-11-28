@@ -60,6 +60,8 @@ internal data class EditSelection(val edit: Edit, val groups: Set<AdjustmentGrou
             lensCorrections = if (raw) edit.lensCorrections else target.lensCorrections,
             chromaticAberrationRedCyan = edit.chromaticAberrationRedCyan,
             chromaticAberrationBlueYellow = edit.chromaticAberrationBlueYellow,
+            defringePurple = edit.defringePurple,
+            defringeGreen = edit.defringeGreen,
         )
         return result
     }

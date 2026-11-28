@@ -978,6 +978,16 @@ private fun AdjustmentPanel(
                                 state.changeEdit(state.edit.copy(chromaticAberrationBlueYellow = it))
                             }
                         }
+                        ToolPanel(ToolSection.Defringe, workspace) {
+                            EditSlider("Purple fringing", edit.defringePurple, 0f..100f,
+                                edit.defringePurple.roundToInt().toString(), state::finishEdit, trackStart = 0f) {
+                                state.changeEdit(state.edit.copy(defringePurple = it))
+                            }
+                            EditSlider("Green fringing", edit.defringeGreen, 0f..100f,
+                                edit.defringeGreen.roundToInt().toString(), state::finishEdit, trackStart = 0f) {
+                                state.changeEdit(state.edit.copy(defringeGreen = it))
+                            }
+                        }
                     }
                 } else {
                     Detail(if (state.camera) "Camera JPEG reference" else "Select a photo to adjust the preview.")

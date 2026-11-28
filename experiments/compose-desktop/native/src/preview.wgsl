@@ -36,7 +36,7 @@ struct Parameters {
     local_options: vec4f, // mask count, 1-based overlay layer
     local_layers: array<vec4f, 16>, // tone and color settings in pairs
     local_ranges: array<vec4f, 16>, // color and luminance sample UV, tolerance, enabled
-    manual_ca: vec4f, // manual red/cyan and blue/yellow radial shifts
+    chromatic_correction: vec4f, // red/cyan and blue/yellow shifts, purple and green defringe strengths
 }
 
 @group(0) @binding(0) var<uniform> settings: Parameters;
@@ -132,7 +132,7 @@ fn sample_profile_source(uv: vec2f) -> vec4f {
 
 fn sample_source(uv: vec2f) -> vec4f {
     let pixel = sample_profile_source(uv);
-    let shifts = settings.manual_ca.xy;
+    let shifts = settings.chromatic_correction.xy;
     if all(shifts == vec2f(0.0)) || settings.flags.x == 5.0 || pixel.a <= 0.0 {
         return pixel;
     }
@@ -150,6 +150,87 @@ fn sample_source(uv: vec2f) -> vec4f {
         rgb.b = select(blue.b, (WORKING_TO_SRGB * blue.rgb).b, raw);
     }
     return vec4f(select(rgb, SRGB_TO_WORKING * rgb, raw), pixel.a);
+}
+
+fn fringe_chroma(linear_srgb: vec3f) -> vec2f {
+    let rgb = sqrt(max(linear_srgb, vec3f(0.0)));
+    let normal = rgb / max(rgb.r + rgb.g + rgb.b, 0.025);
+    let imbalance = abs(normal.r - normal.b);
+    let opponent = (normal.r + normal.b) * 0.5 - normal.g;
+    // Blue and red alone are outside the purple band. Keep cyan and yellow
+    // outside the green band by also accounting for the red/blue imbalance.
+    return max(vec2f(opponent - 0.54 * imbalance, -opponent - 0.45 * imbalance), vec2f(0.0));
+}
+
+fn defringe(source: vec4f, uv: vec2f, raw: bool) -> vec3f {
+    let original = working_color(source.rgb, raw);
+    let strength = settings.chromatic_correction.zw;
+    if all(strength == vec2f(0.0)) || source.a <= 0.0 {
+        return original;
+    }
+    let rgb = select(source.rgb, WORKING_TO_SRGB * source.rgb, raw);
+    let chroma = fringe_chroma(rgb);
+    if all(strength * chroma <= vec2f(0.0)) {
+        return original;
+    }
+    let luma = dot(rgb, SRGB_LUMA_COEFF);
+    if luma <= 0.0001 {
+        return original;
+    }
+    let level = sqrt(luma);
+    let baseline = exp2(0.5 * settings.balance.w);
+    if level * baseline < 0.035 {
+        return original;
+    }
+    let texel = 1.0 / vec2f(textureDimensions(photo));
+    let radius = max(5.0 / settings.image, texel);
+    let axes = array(vec2f(radius.x, 0.0), vec2f(0.0, radius.y));
+    var best_weight = 0.0;
+    var replacement = rgb;
+    for (var axis = 0u; axis < 2u; axis += 1u) {
+        let offset = axes[axis];
+        if any(uv - offset < 0.5 * texel) || any(uv + offset > 1.0 - 0.5 * texel) {
+            continue;
+        }
+        let left = sample_source(uv - offset);
+        let right = sample_source(uv + offset);
+        if min(left.a, right.a) < 0.99 {
+            continue;
+        }
+        let a = select(left.rgb, WORKING_TO_SRGB * left.rgb, raw);
+        let b = select(right.rgb, WORKING_TO_SRGB * right.rgb, raw);
+        let a_y = dot(a, SRGB_LUMA_COEFF);
+        let b_y = dot(b, SRGB_LUMA_COEFF);
+        let a_level = sqrt(max(a_y, 0.0));
+        let b_level = sqrt(max(b_y, 0.0));
+        let high = max(level, max(a_level, b_level));
+        let low = min(level, min(a_level, b_level));
+        let edge = smoothstep(0.11, 0.38, (high - low) / max(high, 0.025));
+        let excess = chroma - max(fringe_chroma(a), fringe_chroma(b));
+        let isolation = smoothstep(vec2f(0.006), vec2f(0.050), excess);
+        let gated = isolation * strength * edge * smoothstep(0.09, 0.22, high * baseline);
+        let weight = max(gated.x, gated.y);
+        if weight > best_weight && a_y + b_y > 0.0001 {
+            let reference = a + b;
+            let rgb_root = sqrt(max(reference, vec3f(0.0)));
+            let peak = max(rgb_root.r, max(rgb_root.g, rgb_root.b));
+            let floor = min(rgb_root.r, min(rgb_root.g, rgb_root.b));
+            // A saturated reference can be a real colored edge, such as a lamp.
+            let confidence = 1.0 - smoothstep(0.47, 0.82, (peak - floor) / max(peak, 0.025));
+            let supported_weight = weight * confidence;
+            if supported_weight <= best_weight {
+                continue;
+            }
+            // Recover local colour at the center pixel's original luminance.
+            // Choose the direction with the clearest local chroma peak.
+            replacement = reference * (luma / (a_y + b_y));
+            best_weight = supported_weight;
+        }
+    }
+    if best_weight == 0.0 {
+        return original;
+    }
+    return SRGB_TO_WORKING * mix(rgb, replacement, best_weight);
 }
 
 fn adjust_detail(working: vec3f, uv: vec2f, raw: bool) -> vec3f {
@@ -440,7 +521,7 @@ fn edited_pixel(uv: vec2f) -> vec4f {
         return source;
     }
     let raw = settings.flags.x == 3.0;
-    let working = working_color(source.rgb, raw);
+    let working = defringe(source, source_uv, raw);
     let present = apply_local_contrast(adjust_detail(working, source_uv, raw), source_uv, raw);
     var adjusted = local_adjustments(adjust_linear(apply_haze(present, source_uv, raw)), source_uv);
     if settings.monochrome_weights.w > 0.0 {

@@ -100,6 +100,8 @@ internal data class Edit(
     val lut: ColorLut = ColorLut(),
     val chromaticAberrationRedCyan: Float = 0f,
     val chromaticAberrationBlueYellow: Float = 0f,
+    val defringePurple: Float = 0f,
+    val defringeGreen: Float = 0f,
 ) {
     val turnsSideways: Boolean get() = quarterTurns % 2 == 1
 
@@ -150,6 +152,8 @@ internal data class Edit(
         lut.writeNative(values, LUT_OFFSET)
         values[CHROMATIC_ABERRATION_OFFSET] = chromaticAberrationRedCyan
         values[CHROMATIC_ABERRATION_OFFSET + 1] = chromaticAberrationBlueYellow
+        values[DEFRINGE_OFFSET] = defringePurple
+        values[DEFRINGE_OFFSET + 1] = defringeGreen
         return values
     }
 
@@ -166,7 +170,8 @@ internal data class Edit(
         private const val MONOCHROME_OFFSET = GRADING_CONTROLS + 2
         private const val LUT_OFFSET = MONOCHROME_OFFSET + monochromeWords
         private const val CHROMATIC_ABERRATION_OFFSET = LUT_OFFSET + lutWords
-        const val NATIVE_LENGTH = CHROMATIC_ABERRATION_OFFSET + 2
+        private const val DEFRINGE_OFFSET = CHROMATIC_ABERRATION_OFFSET + 2
+        const val NATIVE_LENGTH = DEFRINGE_OFFSET + 2
 
         fun fromNative(v: FloatArray): Edit = Edit(
             v[0], v[1], v[2], v[3], v[4], v[5], v[6], Crop(v[7], v[8], v[9], v[10]),
@@ -205,6 +210,8 @@ internal data class Edit(
             lut = readColorLut(v, LUT_OFFSET),
             chromaticAberrationRedCyan = v.getOrElse(CHROMATIC_ABERRATION_OFFSET) { 0f },
             chromaticAberrationBlueYellow = v.getOrElse(CHROMATIC_ABERRATION_OFFSET + 1) { 0f },
+            defringePurple = v.getOrElse(DEFRINGE_OFFSET) { 0f },
+            defringeGreen = v.getOrElse(DEFRINGE_OFFSET + 1) { 0f },
         )
     }
 }

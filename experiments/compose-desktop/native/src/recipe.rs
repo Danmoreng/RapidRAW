@@ -133,6 +133,10 @@ pub(crate) struct Edit {
     pub chromatic_aberration_red_cyan: f32,
     #[serde(skip_serializing_if = "is_zero")]
     pub chromatic_aberration_blue_yellow: f32,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub defringe_purple: f32,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub defringe_green: f32,
 }
 
 fn is_zero(value: &f32) -> bool {
@@ -183,6 +187,8 @@ impl Default for Edit {
             lut: ColorLut::default(),
             chromatic_aberration_red_cyan: 0.0,
             chromatic_aberration_blue_yellow: 0.0,
+            defringe_purple: 0.0,
+            defringe_green: 0.0,
         }
     }
 }
@@ -199,7 +205,8 @@ impl Edit {
     pub const MONOCHROME_OFFSET: usize = Self::GRADING_OFFSET + ColorGrading::WORDS;
     pub const LUT_OFFSET: usize = Self::MONOCHROME_OFFSET + Monochrome::WORDS;
     pub const CHROMATIC_ABERRATION_OFFSET: usize = Self::LUT_OFFSET + ColorLut::WORDS;
-    pub const LENGTH: usize = Self::CHROMATIC_ABERRATION_OFFSET + 2;
+    pub const DEFRINGE_OFFSET: usize = Self::CHROMATIC_ABERRATION_OFFSET + 2;
+    pub const LENGTH: usize = Self::DEFRINGE_OFFSET + 2;
     const DEFAULT_SHARPENING_THRESHOLD: f32 = 15.0;
 
     pub fn accepts_length(length: usize) -> bool {
@@ -211,6 +218,7 @@ impl Edit {
                 | Self::MONOCHROME_OFFSET
                 | Self::LUT_OFFSET
                 | Self::CHROMATIC_ABERRATION_OFFSET
+                | Self::DEFRINGE_OFFSET
                 | Self::LENGTH
         )
     }
@@ -241,6 +249,10 @@ impl Edit {
 
     pub fn has_manual_ca(self) -> bool {
         self.chromatic_aberration_red_cyan != 0.0 || self.chromatic_aberration_blue_yellow != 0.0
+    }
+
+    pub fn has_defringe(self) -> bool {
+        self.defringe_purple != 0.0 || self.defringe_green != 0.0
     }
 
     pub fn output_size(self, source_width: u32, source_height: u32) -> (u32, u32) {
@@ -304,10 +316,11 @@ impl Edit {
         values[Self::GRADING_OFFSET..Self::MONOCHROME_OFFSET].copy_from_slice(&self.color_grading.wire());
         values[Self::MONOCHROME_OFFSET..Self::LUT_OFFSET].copy_from_slice(&self.monochrome.wire());
         values[Self::LUT_OFFSET..Self::CHROMATIC_ABERRATION_OFFSET].copy_from_slice(&self.lut.wire());
-        values[Self::CHROMATIC_ABERRATION_OFFSET..].copy_from_slice(&[
+        values[Self::CHROMATIC_ABERRATION_OFFSET..Self::DEFRINGE_OFFSET].copy_from_slice(&[
             self.chromatic_aberration_red_cyan,
             self.chromatic_aberration_blue_yellow,
         ]);
+        values[Self::DEFRINGE_OFFSET..].copy_from_slice(&[self.defringe_purple, self.defringe_green]);
         values
     }
 
@@ -422,6 +435,8 @@ impl Edit {
             lut: ColorLut::from_wire(&values[Self::LUT_OFFSET..Self::CHROMATIC_ABERRATION_OFFSET])?,
             chromatic_aberration_red_cyan: values[Self::CHROMATIC_ABERRATION_OFFSET].clamp(-100.0, 100.0),
             chromatic_aberration_blue_yellow: values[Self::CHROMATIC_ABERRATION_OFFSET + 1].clamp(-100.0, 100.0),
+            defringe_purple: values[Self::DEFRINGE_OFFSET].clamp(0.0, 100.0),
+            defringe_green: values[Self::DEFRINGE_OFFSET + 1].clamp(0.0, 100.0),
         })
     }
 }

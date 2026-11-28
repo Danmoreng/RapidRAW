@@ -104,10 +104,12 @@ internal object ExportPresets {
         val size = values.getProperty("longestEdge")?.toIntOrNull()
         val quality = values.getProperty("jpegQuality")?.toIntOrNull()
         val metadata = ExportMetadata.entries.firstOrNull { it.name == values.getProperty("metadata") }
+        val denoiseName = values.getProperty("denoise", ExportDenoise.Off.name)
+        val denoise = ExportDenoise.entries.firstOrNull { it.name == denoiseName }
         val template = values.getProperty("filenameTemplate").orEmpty()
         require(format != null && size != null && size >= 0 && quality != null && quality in 1..100 &&
-            metadata != null && ExportNameTemplate.parse(template) != null) { "Export preset is damaged." }
-        return ExportOptions(format, size, quality, template, metadata)
+            metadata != null && denoise != null && ExportNameTemplate.parse(template) != null) { "Export preset is damaged." }
+        return ExportOptions(format, size, quality, template, metadata, denoise)
     }
 
     fun save(name: String, options: ExportOptions) {
@@ -121,6 +123,7 @@ internal object ExportPresets {
             setProperty("jpegQuality", options.jpegQuality.toString())
             setProperty("filenameTemplate", options.filenameTemplate)
             setProperty("metadata", options.metadata.name)
+            setProperty("denoise", options.denoise.name)
         }
         val temporary = Files.createTempFile(folder, ".export-", ".tmp")
         try {

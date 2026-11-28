@@ -18,6 +18,7 @@ use tiff::{
 
 use little_exif::ifd::ExifTagGroup;
 
+use crate::export_denoise::ExportDenoise;
 use crate::export_metadata::{ExportMetadata, is_cr3};
 use crate::healing::apply_healing;
 use crate::masks::{LocalWork, parse_work};
@@ -108,6 +109,7 @@ struct Options {
     longest_edge: u32,
     jpeg_quality: u8,
     metadata: ExportMetadata,
+    denoise: ExportDenoise,
 }
 
 pub(crate) fn fit_longest_edge(width: u32, height: u32, edge: u32) -> (u32, u32) {
@@ -146,20 +148,22 @@ fn export(
     let source_path = source;
     let mut source =
         load_source(source_path, cancel.clone()).context("Could not load the export source.")?;
-    apply_healing(
-        &mut source.rgba,
-        source.width,
-        source.height,
-        &work.healing,
-        check_cancel,
-    )
-    .context("Could not apply the healing strokes.")?;
     let (width, height) = edit.output_size(source.width, source.height);
     let instance = vulkan_instance();
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::HighPerformance,
         ..Default::default()
     }))?;
+    if options.denoise == ExportDenoise::Bm3dVulkan {
+        let info = adapter.get_info();
+        ensure!(
+            info.device_type != wgpu::DeviceType::Cpu,
+            "Vulkan BM3D requires a hardware GPU. Choose BM3D CPU to export with this adapter."
+        );
+        if std::env::var_os("RAPIDRAW_COMPOSE_TRACE").is_some() {
+            eprintln!("BM3D adapter: {} ({:?})", info.name, info.backend);
+        }
+    }
     ensure!(
         adapter
             .features()
@@ -182,6 +186,15 @@ fn export(
         },
         ..Default::default()
     }))?;
+    options.denoise.apply(&mut source, &device, &queue, check_cancel)?;
+    apply_healing(
+        &mut source.rgba,
+        source.width,
+        source.height,
+        &work.healing,
+        check_cancel,
+    )
+    .context("Could not apply the healing strokes.")?;
     let renderer = Renderer::new(&device, wgpu::TextureFormat::Rgba32Float, "export_main", luts);
     let mut picture = renderer.picture(
         &device,
@@ -403,6 +416,7 @@ unsafe extern "C" fn export_photo_v2(
                 longest_edge: 0,
                 jpeg_quality: 94,
                 metadata: ExportMetadata::None,
+                denoise: ExportDenoise::Off,
             },
             LocalWork::default(),
             None,
@@ -422,7 +436,7 @@ unsafe extern "C" fn export_photo_configured(
     request: *const DecodeRequest,
 ) -> c_int {
     let settings =
-        unsafe { settings.as_ref() }.map(|&[format, edge, quality]| [format, edge, quality, 0]);
+        unsafe { settings.as_ref() }.map(|&[format, edge, quality]| [format, edge, quality, 0, 0]);
     configured_export(
         source,
         destination,
@@ -449,7 +463,7 @@ unsafe extern "C" fn export_photo_configured_v2(
         destination,
         edit,
         edit_length,
-        unsafe { settings.as_ref().copied() },
+        unsafe { settings.as_ref() }.map(|&[format, edge, quality, metadata]| [format, edge, quality, metadata, 0]),
         std::ptr::null(),
         request,
         None,
@@ -485,10 +499,27 @@ unsafe extern "C" fn export_photo_configured_v4(
         destination,
         edit,
         edit_length,
-        unsafe { settings.as_ref().copied() },
+        unsafe { settings.as_ref() }.map(|&[format, edge, quality, metadata]| [format, edge, quality, metadata, 0]),
         healing,
         request,
         unsafe { clone_luts(luts) },
+    )
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn export_photo_configured_v5(
+    source: *const c_char,
+    destination: *const c_char,
+    edit: *const f32,
+    edit_length: usize,
+    settings: *const [c_int; 5],
+    healing: *const c_char,
+    request: *const DecodeRequest,
+    luts: *const SharedLuts,
+) -> c_int {
+    configured_export(
+        source, destination, edit, edit_length,
+        unsafe { settings.as_ref().copied() }, healing, request, unsafe { clone_luts(luts) },
     )
 }
 
@@ -497,7 +528,7 @@ fn configured_export(
     destination: *const c_char,
     edit: *const f32,
     edit_length: usize,
-    settings: Option<[c_int; 4]>,
+    settings: Option<[c_int; 5]>,
     healing: *const c_char,
     request: *const DecodeRequest,
     luts: Option<SharedLuts>,
@@ -507,7 +538,7 @@ fn configured_export(
             !edit.is_null() && Edit::accepts_length(edit_length),
             "Invalid export parameters."
         );
-        let [format, longest_edge, jpeg_quality, metadata] =
+        let [format, longest_edge, jpeg_quality, metadata, denoise] =
             settings.context("Invalid export options.")?;
         ensure!(
             (0..=1).contains(&format) && longest_edge >= 0 && (1..=100).contains(&jpeg_quality),
@@ -528,6 +559,7 @@ fn configured_export(
                 longest_edge: longest_edge as u32,
                 jpeg_quality: jpeg_quality as u8,
                 metadata: ExportMetadata::from_code(metadata)?,
+                denoise: ExportDenoise::from_code(denoise)?,
             },
             work,
             cancel,

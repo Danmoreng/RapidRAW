@@ -15,6 +15,7 @@ mod color_edits;
 #[allow(dead_code)]
 mod decode;
 mod export;
+mod export_denoise;
 mod export_metadata;
 mod global_adjustments;
 #[allow(dead_code)]

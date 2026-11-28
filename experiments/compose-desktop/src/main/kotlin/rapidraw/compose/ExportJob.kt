@@ -8,12 +8,19 @@ internal enum class ExportMetadata(val label: String, val code: Int) {
     ExifAndGps("EXIF and GPS", 2),
 }
 
+internal enum class ExportDenoise(val label: String, val code: Int) {
+    Off("Off", 0),
+    Bm3dCpu("BM3D CPU", 1),
+    Bm3dVulkan("BM3D Vulkan", 2),
+}
+
 internal data class ExportOptions(
     val format: ExportFormat = ExportFormat.Jpeg,
     val longestEdge: Int = 0,
     val jpegQuality: Int = 94,
     val filenameTemplate: String = ExportNameTemplate.DEFAULT,
     val metadata: ExportMetadata = ExportMetadata.None,
+    val denoise: ExportDenoise = ExportDenoise.Off,
 )
 
 internal data class ExportProgress(val completed: Int, val total: Int, val current: String? = null)
@@ -31,8 +38,10 @@ internal class ExportRequest : AutoCloseable {
     }
 
     fun write(source: Path, target: Path, recipe: Recipe, options: ExportOptions) {
-        val settings = intArrayOf(options.format.code, options.longestEdge, options.jpegQuality, options.metadata.code)
-        checkNative(nativeImages.export_photo_configured_v4(
+        val settings = intArrayOf(
+            options.format.code, options.longestEdge, options.jpegQuality, options.metadata.code, options.denoise.code,
+        )
+        checkNative(nativeImages.export_photo_configured_v5(
             source.toString(), target.toString(), recipe.edit.native(), Edit.NATIVE_LENGTH.toLong(),
             settings, localWork(recipe.healing, recipe.masks), request, Luts.handle,
         ), "Could not export ${source.fileName}.")

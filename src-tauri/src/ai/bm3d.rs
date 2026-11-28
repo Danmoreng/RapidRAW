@@ -10,12 +10,15 @@ struct ProgressReporter<'a> {
     on_progress: &'a (dyn Fn(f32) + Sync),
 }
 
-const BLOCK_SIZE: usize = 8;
+pub(crate) const BLOCK_SIZE: usize = 8;
 const BLOCK_AREA: usize = 64;
-const MAX_GROUP_SIZE: usize = 16;
-const STRIDE: usize = 6;
-const SEARCH_WINDOW: usize = 19;
+pub(crate) const MAX_GROUP_SIZE: usize = 16;
+pub(crate) const STRIDE: usize = 6;
+pub(crate) const SEARCH_WINDOW: usize = 19;
 const FIXED_POINT_SCALE: f32 = 100_000.0;
+
+// Each group stores packed linear coordinates plus one, with zero marking unused slots.
+pub(crate) type MatchGroup = [u32; MAX_GROUP_SIZE];
 
 #[derive(Clone, Copy)]
 struct Bm3dParams {
@@ -42,6 +45,23 @@ pub fn denoise(
     intensity: f32,
     on_progress: &(dyn Fn(f32) + Sync),
 ) -> Rgb32FImage {
+    denoise_with_matcher(
+        rgb_img,
+        intensity,
+        on_progress,
+        |_, _, _, _| Ok::<_, std::convert::Infallible>(None),
+        || Ok(()),
+    )
+    .unwrap_or_else(|never| match never {})
+}
+
+pub(crate) fn denoise_with_matcher<E: Send>(
+    rgb_img: &Rgb32FImage,
+    intensity: f32,
+    on_progress: &(dyn Fn(f32) + Sync),
+    mut find_groups: impl FnMut(&[Vec<f32>], u32, u32, f32) -> Result<Option<Vec<MatchGroup>>, E>,
+    check_cancel: impl Fn() -> Result<(), E> + Sync,
+) -> Result<Rgb32FImage, E> {
     let (width, height) = rgb_img.dimensions();
     let params = Bm3dParams::from_intensity(intensity);
     let dct_tables = Arc::new(DctTables::new());
@@ -61,8 +81,30 @@ pub fn denoise(
         total_work: total_work_units,
         on_progress,
     };
-    let mut denoised_channels =
-        bm3d_process_joint(&channels, width, height, &params, &dct_tables, &progress);
+    let mut pass = |guide: &[Vec<f32>], first| {
+        check_cancel()?;
+        let threshold = if first {
+            params.max_dist_hard
+        } else {
+            params.max_dist_hard * 0.5
+        };
+        let groups = find_groups(guide, width, height, threshold)?;
+        run_bm3d_step_joint(
+            &channels,
+            guide,
+            width,
+            height,
+            &params,
+            first,
+            &dct_tables,
+            &progress,
+            groups.as_deref(),
+            &check_cancel,
+        )
+    };
+    let basic_estimate = pass(&channels, true)?;
+    let mut denoised_channels = pass(&basic_estimate, false)?;
+    check_cancel()?;
 
     {
         let blurred_y = gaussian_blur_1ch(&original_y, width as usize, height as usize, 3.0);
@@ -80,7 +122,7 @@ pub fn denoise(
         &denoised_channels[2],
     );
 
-    merge_channels(&[r, g, b], width, height)
+    Ok(merge_channels(&[r, g, b], width, height))
 }
 
 fn rgb_to_ycbcr(r: &[f32], g: &[f32], b: &[f32]) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
@@ -115,39 +157,8 @@ fn ycbcr_to_rgb(y: &[f32], cb: &[f32], cr: &[f32]) -> (Vec<f32>, Vec<f32>, Vec<f
     (r, g, b)
 }
 
-fn bm3d_process_joint(
-    noisy_channels: &[Vec<f32>],
-    width: u32,
-    height: u32,
-    params: &Bm3dParams,
-    tables: &DctTables,
-    progress: &ProgressReporter,
-) -> Vec<Vec<f32>> {
-    let basic_estimate = run_bm3d_step_joint(
-        noisy_channels,
-        noisy_channels,
-        width,
-        height,
-        params,
-        true,
-        tables,
-        progress,
-    );
-
-    run_bm3d_step_joint(
-        noisy_channels,
-        &basic_estimate,
-        width,
-        height,
-        params,
-        false,
-        tables,
-        progress,
-    )
-}
-
 #[allow(clippy::too_many_arguments)]
-fn run_bm3d_step_joint(
+fn run_bm3d_step_joint<E: Send>(
     noisy: &[Vec<f32>],
     guide: &[Vec<f32>],
     width: u32,
@@ -156,7 +167,9 @@ fn run_bm3d_step_joint(
     is_step_1: bool,
     tables: &DctTables,
     progress: &ProgressReporter,
-) -> Vec<Vec<f32>> {
+    groups: Option<&[MatchGroup]>,
+    check_cancel: &(impl Fn() -> Result<(), E> + Sync),
+) -> Result<Vec<Vec<f32>>, E> {
     let w = width as usize;
     let h = height as usize;
     let count = w * h;
@@ -176,74 +189,91 @@ fn run_bm3d_step_joint(
         }
     }
 
-    ref_patches.par_iter().for_each(|&(rx, ry)| {
-        let c = progress.counter.fetch_add(1, AtomicOrdering::Relaxed);
-        if c.is_multiple_of(200) {
-            (progress.on_progress)(c as f32 / progress.total_work as f32);
-        }
-
-        let mut group_locs_buf = [(0, 0); MAX_GROUP_SIZE];
-        let group_size =
-            block_matching_joint(guide, w, h, rx, ry, is_step_1, params, &mut group_locs_buf);
-        let group_locs = &group_locs_buf[0..group_size];
-
-        for ch in 0..num_channels {
-            let guide_ch = &guide[ch];
-            let noisy_ch = &noisy[ch];
-
-            let ch_sigma = if ch == 0 {
-                params.sigma
-            } else {
-                params.sigma * params.chroma_sigma_scale
-            };
-
-            let mut guide_stack = build_3d_group(guide_ch, w, group_locs);
-            let mut noisy_stack = if is_step_1 {
-                guide_stack.clone()
-            } else {
-                build_3d_group(noisy_ch, w, group_locs)
-            };
-
-            transform_3d(&mut guide_stack, group_size, tables);
-            if !is_step_1 {
-                transform_3d(&mut noisy_stack, group_size, tables);
+    ref_patches
+        .par_iter()
+        .enumerate()
+        .try_for_each(|(index, &(rx, ry))| {
+            if index.is_multiple_of(128) {
+                check_cancel()?;
+            }
+            let c = progress.counter.fetch_add(1, AtomicOrdering::Relaxed);
+            if c.is_multiple_of(200) {
+                (progress.on_progress)(c as f32 / progress.total_work as f32);
             }
 
-            let weight;
-            if is_step_1 {
-                let threshold = params.hard_th_lambda * ch_sigma;
-                let nonzero = hard_threshold(&mut guide_stack, threshold);
-                weight = if nonzero > 0 {
-                    1.0 / (nonzero as f32)
+            let mut group_locs_buf = [(0, 0); MAX_GROUP_SIZE];
+            let group_size = if let Some(groups) = groups {
+                let group = &groups[index];
+                let count = group.iter().take_while(|&&location| location != 0).count();
+                let size = prev_power_of_two(count);
+                for (&location, result) in group[..size].iter().zip(&mut group_locs_buf) {
+                    let offset = location as usize - 1;
+                    *result = (offset % w, offset / w);
+                }
+                size
+            } else {
+                block_matching_joint(guide, w, h, rx, ry, is_step_1, params, &mut group_locs_buf)
+            };
+            let group_locs = &group_locs_buf[0..group_size];
+
+            for ch in 0..num_channels {
+                let guide_ch = &guide[ch];
+                let noisy_ch = &noisy[ch];
+
+                let ch_sigma = if ch == 0 {
+                    params.sigma
                 } else {
-                    1.0
+                    params.sigma * params.chroma_sigma_scale
                 };
-                noisy_stack = guide_stack;
-            } else {
-                weight = wiener_filter(&mut noisy_stack, &guide_stack, ch_sigma);
-            }
 
-            inverse_transform_3d(&mut noisy_stack, group_size, tables);
+                let mut guide_stack = build_3d_group(guide_ch, w, group_locs);
+                let mut noisy_stack = if is_step_1 {
+                    guide_stack.clone()
+                } else {
+                    build_3d_group(noisy_ch, w, group_locs)
+                };
 
-            let num_acc = &numerators[ch];
-            let den_acc = &denominators[ch];
+                transform_3d(&mut guide_stack, group_size, tables);
+                if !is_step_1 {
+                    transform_3d(&mut noisy_stack, group_size, tables);
+                }
 
-            for (k, &(lx, ly)) in group_locs.iter().enumerate() {
-                let patch_offset = k * BLOCK_AREA;
-                for dy in 0..BLOCK_SIZE {
-                    let row_global = (ly + dy) * w + lx;
-                    let row_patch = dy * BLOCK_SIZE;
-                    for dx in 0..BLOCK_SIZE {
-                        let idx = row_global + dx;
-                        let val = noisy_stack[patch_offset + row_patch + dx];
-                        let w_val = tables.kaiser[row_patch + dx] * weight;
-                        num_acc.add(idx, val * w_val);
-                        den_acc.add(idx, w_val);
+                let weight;
+                if is_step_1 {
+                    let threshold = params.hard_th_lambda * ch_sigma;
+                    let nonzero = hard_threshold(&mut guide_stack, threshold);
+                    weight = if nonzero > 0 {
+                        1.0 / (nonzero as f32)
+                    } else {
+                        1.0
+                    };
+                    noisy_stack = guide_stack;
+                } else {
+                    weight = wiener_filter(&mut noisy_stack, &guide_stack, ch_sigma);
+                }
+
+                inverse_transform_3d(&mut noisy_stack, group_size, tables);
+
+                let num_acc = &numerators[ch];
+                let den_acc = &denominators[ch];
+
+                for (k, &(lx, ly)) in group_locs.iter().enumerate() {
+                    let patch_offset = k * BLOCK_AREA;
+                    for dy in 0..BLOCK_SIZE {
+                        let row_global = (ly + dy) * w + lx;
+                        let row_patch = dy * BLOCK_SIZE;
+                        for dx in 0..BLOCK_SIZE {
+                            let idx = row_global + dx;
+                            let val = noisy_stack[patch_offset + row_patch + dx];
+                            let w_val = tables.kaiser[row_patch + dx] * weight;
+                            num_acc.add(idx, val * w_val);
+                            den_acc.add(idx, w_val);
+                        }
                     }
                 }
             }
-        }
-    });
+            Ok(())
+        })?;
 
     let mut results = Vec::new();
     for ch in 0..num_channels {
@@ -257,7 +287,7 @@ fn run_bm3d_step_joint(
             .collect();
         results.push(final_ch);
     }
-    results
+    Ok(results)
 }
 
 fn hard_threshold(stack: &mut [f32], th: f32) -> usize {

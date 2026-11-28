@@ -1186,6 +1186,12 @@ private fun ExportDialog(
                         options = options.copy(jpegQuality = it.roundToInt())
                     }
                 }
+                Detail("Export noise reduction")
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    for (method in ExportDenoise.entries) {
+                        Action(method.label, { options = options.copy(denoise = method) }, selected = options.denoise == method)
+                    }
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(
                         options.filenameTemplate, { options = options.copy(filenameTemplate = it) },

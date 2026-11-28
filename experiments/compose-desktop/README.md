@@ -77,6 +77,8 @@ Use **Edits → Copy edits…** to pick adjustment groups, then **Paste edits…
 
 Choose **Export…** for the current photo or for the batch selection. Export supports tagged sRGB JPEG and 16-bit TIFF, a longest-edge limit, and JPEG quality. Give the settings a name with **Save preset…** and reopen them from **Presets**. Filename templates can use the original name, its trailing number, the batch sequence, and capture date or time. When capture time is missing, date tokens use the source file's modification time. EXIF is optional, with a separate choice that includes GPS. Export uses the current edits, including unsaved edits, and adds a suffix when the destination already exists. Cancelling leaves finished files in the destination.
 
+Under **Export noise reduction**, select **BM3D Vulkan** to use the Vulkan GPU for block matching or **BM3D CPU** to use the CPU matcher. Both use RapidRAW's collaborative filtering and detail recovery. The default is **Off**, including when opening an older export preset. BM3D is applied to the full-resolution source during export.
+
 For diagnostics, `gradle run --args=--test-pattern` opens the synthetic GPU target. Set `RAPIDRAW_COMPOSE_TRACE=1` to log texture uploads and presented frames. Set `RAPIDRAW_VULKAN_DIAGNOSTICS=1` to trace the start and completion of GPU uploads, surface acquisition, draw submission, presentation, and histogram calls. The last started operation can help locate a stalled call.
 
 ## Surface and lifecycle

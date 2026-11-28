@@ -45,6 +45,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.yield
@@ -280,6 +281,8 @@ internal class EditorState(
 ) {
     private val io = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(2))
     private val sidecarIo = Dispatchers.IO.limitedParallelism(1)
+    private val maskIo = Dispatchers.IO.limitedParallelism(1)
+    private val automaticMasks = AutomaticMasks()
     private val raw = RawRequest()
     private val catalog = Catalog()
     val semantic = SemanticBrowser(SemanticSearch(catalog), io)
@@ -413,6 +416,24 @@ internal class EditorState(
         private set
     var maskTool by mutableStateOf<MaskKind?>(null)
         private set
+    var maskCombine by mutableStateOf<MaskCombine?>(null)
+        private set
+    private var maskJob by mutableStateOf<Job?>(null)
+    private var maskPreparationJob by mutableStateOf<Job?>(null)
+    private var maskIdleJob: Job? = null
+    val preparingMask get() = maskPreparationJob != null
+    private var maskRequest = 0L
+    var automaticMaskWork by mutableStateOf<MaskKind?>(null)
+        private set
+    var automaticMaskStatus by mutableStateOf<String?>(null)
+        private set
+    private var maskDownloadJob: Job? = null
+    var maskDownloadProgress by mutableStateOf<ModelDownloadProgress?>(null)
+        private set
+    var maskModels by mutableStateOf(automaticMasks.configuredDirectory())
+        private set
+    val maskRuntimeReady get() = automaticMasks.runtimeReady
+    val maskModelMegabytes get() = automaticMasks.modelMegabytes
     var showMaskOverlay by mutableStateOf(false)
         private set
     var maskRadius by mutableFloatStateOf(0.035f)
@@ -1231,35 +1252,52 @@ internal class EditorState(
 
     fun startMask(kind: MaskKind, target: Int? = null) {
         if (!canMask || target == null && localMasks.size >= maximumLocalMasks ||
-            target != null && localMasks.getOrNull(target)?.shape?.kind != kind) return
+            target != null && localMasks.getOrNull(target)?.shape?.kind != kind ||
+            kind.automatic && (maskModels == null || !maskRuntimeReady)) return
+        cancelAutomaticMask()
         session?.finish()
         exitHealing()
         pickingWhiteBalance = false
         comparison = Comparison.Off
         selectedMask = target
         maskTool = kind
+        maskCombine = null
         eraseMask = false
         showMaskOverlay = true
+        automaticMaskStatus = null
+        when (kind) {
+            MaskKind.Subject -> prepareSubjectMask()
+            MaskKind.Foreground -> {
+                maskTool = null
+                runAutomaticMask(kind, FloatArray(4))
+            }
+            else -> Unit
+        }
         refreshViewport()
     }
 
     fun selectMask(index: Int) {
         if (!canMask || index !in localMasks.indices) return
+        cancelAutomaticMask()
         session?.finish()
         exitHealing()
         pickingWhiteBalance = false
         comparison = Comparison.Off
         selectedMask = index
         maskTool = null
+        maskCombine = null
         showMaskOverlay = true
         refreshViewport()
     }
 
     private fun stopMasks() {
+        cancelAutomaticMask()
         selectedMask = null
         maskTool = null
+        maskCombine = null
         showMaskOverlay = false
         eraseMask = false
+        automaticMaskStatus = null
     }
 
     fun finishMasks() {
@@ -1284,6 +1322,153 @@ internal class EditorState(
 
     fun toggleMaskEraser() {
         eraseMask = !eraseMask
+    }
+
+    fun startMaskRefinement(operation: MaskCombine) {
+        val mask = selectedMask?.let(localMasks::getOrNull) ?: return
+        if (!canMask || mask.refinements.size >= maximumMaskRefinements) return
+        cancelAutomaticMask()
+        session?.finish()
+        maskTool = MaskKind.Brush
+        maskCombine = operation
+        eraseMask = false
+        showMaskOverlay = true
+        refreshViewport()
+    }
+
+    fun downloadMaskModels() {
+        if (maskDownloadJob != null || !maskRuntimeReady) return
+        automaticMaskStatus = null
+        maskDownloadProgress = ModelDownloadProgress(0, 0)
+        maskDownloadJob = io.launch(maskIo) {
+            var installed: Path? = null
+            var failure: String? = null
+            try {
+                installed = automaticMasks.download { progress ->
+                    EventQueue.invokeLater { if (!closed) maskDownloadProgress = progress }
+                }
+            } catch (_: CancellationException) {
+                // Downloads resume from the verified staging directory.
+            } catch (error: Exception) {
+                failure = error.message ?: "Could not download automatic mask models."
+            } finally {
+                EventQueue.invokeLater {
+                    if (!closed) {
+                        installed?.let { maskModels = it }
+                        automaticMaskStatus = failure
+                        maskDownloadProgress = null
+                        maskDownloadJob = null
+                    }
+                }
+            }
+        }
+    }
+
+    fun pauseMaskDownload() {
+        maskDownloadJob?.cancel()
+    }
+
+    fun cancelAutomaticMask() {
+        ++maskRequest
+        val hadWork = maskJob != null || maskPreparationJob != null
+        maskJob?.cancel()
+        maskJob = null
+        maskPreparationJob?.cancel()
+        maskPreparationJob = null
+        automaticMaskWork = null
+        if (hadWork) releaseMaskSessionsWhenIdle()
+    }
+
+    private fun prepareSubjectMask() {
+        val models = maskModels ?: return
+        val photo = selected ?: return
+        val image = pixels ?: return
+        val request = maskRequest
+        maskIdleJob?.cancel()
+        maskPreparationJob = io.launch(maskIo) {
+            val error = try {
+                currentCoroutineContext().ensureActive()
+                automaticMasks.prepareSubject(models, photo.path, image)
+                null
+            } catch (_: CancellationException) {
+                return@launch
+            } catch (failure: Exception) {
+                failure
+            }
+            EventQueue.invokeLater {
+                releaseMaskSessionsWhenIdle()
+                if (closed || request != maskRequest) return@invokeLater
+                maskPreparationJob = null
+                error?.let { reportMaskFailure(it) }
+            }
+        }
+    }
+
+    private fun reportMaskFailure(error: Exception) {
+        automaticMaskStatus = error.message ?: "Could not calculate the mask."
+        if (error.message?.startsWith("Checksum failed") == true) maskModels = null
+    }
+
+    private fun releaseMaskSessionsWhenIdle() {
+        if (closed) return
+        maskIdleJob?.cancel()
+        maskIdleJob = io.launch(maskIo) {
+            delay(15_000)
+            automaticMasks.releaseSessions()
+        }
+    }
+
+    private fun runAutomaticMask(kind: MaskKind, points: FloatArray) {
+        val models = maskModels ?: return
+        val photo = selected ?: return
+        val image = pixels ?: return
+        val active = session ?: return
+        val replace = selectedMask
+        val request = ++maskRequest
+        val generation = imageGeneration
+        maskIdleJob?.cancel()
+        automaticMaskStatus = null
+        automaticMaskWork = kind
+        maskJob = io.launch(maskIo) {
+            val result = try {
+                currentCoroutineContext().ensureActive()
+                Result.success(automaticMasks.select(models, photo.path, image, kind, points))
+            } catch (_: CancellationException) {
+                return@launch
+            } catch (error: Exception) {
+                Result.failure(error)
+            }
+            EventQueue.invokeLater {
+                releaseMaskSessionsWhenIdle()
+                if (closed || request != maskRequest || generation != imageGeneration ||
+                    active !== session || selected?.id != photo.id) return@invokeLater
+                automaticMaskWork = null
+                maskJob = null
+                maskPreparationJob = null
+                if (!canMask) return@invokeLater
+                result.onSuccess { selection ->
+                    val layers = active.current.masks.toMutableList()
+                    if (replace == null) {
+                        if (layers.size >= maximumLocalMasks) return@onSuccess
+                        selectedMask = layers.size
+                        layers += LocalMask(selection.shape)
+                    } else {
+                        val previous = layers.getOrNull(replace) ?: return@onSuccess
+                        layers[replace] = previous.copy(shape = selection.shape)
+                    }
+                    active.replace(active.current.copy(masks = layers), "Select ${kind.label.lowercase(Locale.ROOT)}")
+                    automaticMaskStatus = selection.provider.label + if (selection.fallback != null) " fallback" else ""
+                    showMaskOverlay = true
+                    refreshViewport()
+                }.onFailure { error ->
+                    if (error is Exception) reportMaskFailure(error)
+                    if (kind == MaskKind.Subject) {
+                        maskTool = kind
+                        refreshViewport()
+                    }
+                }
+            }
+        }
     }
 
     fun updateMask(preview: Boolean = false, update: (LocalMask) -> LocalMask) {
@@ -1314,18 +1499,46 @@ internal class EditorState(
         if (!canMask) return
         val image = pixels ?: return
         val active = session ?: return
-        val mapped = runCatching { mapMaskPoints(image, displayed, points) }.getOrElse {
+        val input = if (kind == MaskKind.Subject && points.size == 4) {
+            val (x1, y1, x2, y2) = points
+            floatArrayOf(x1, y1, x2, y2, x1, y2, x2, y1)
+        } else points
+        val mapped = runCatching { mapMaskPoints(image, displayed, input) }.getOrElse {
             notice = it.message ?: "Could not add the mask geometry."
             return
         }
         if (mapped.isEmpty()) return
+        if (kind == MaskKind.Subject) {
+            maskTool = null
+            val first = mapped.first()
+            val start = if (mapped.size == 1) first else MaskPoint(mapped.minOf { it.x }, mapped.minOf { it.y })
+            val end = if (mapped.size == 1) first else MaskPoint(mapped.maxOf { it.x }, mapped.maxOf { it.y })
+            runAutomaticMask(kind, floatArrayOf(start.x, start.y, end.x, end.y))
+            refreshViewport()
+            return
+        }
         val layers = localMasks.toMutableList()
         val index = selectedMask
         val previous = index?.let { layers.getOrNull(it) }
+        if (kind == MaskKind.Brush && mapped.size + layers.sumOf(LocalMask::pointCount) > maximumLocalMaskPoints) {
+            notice = "This photo has reached its brush mask limit."
+            return
+        }
+        maskCombine?.let { operation ->
+            if (index == null || previous == null || previous.refinements.size >= maximumMaskRefinements) return
+            val part = MaskRefinement(operation, MaskStroke(mapped, maskRadius, maskFeather, false))
+            layers[index] = previous.copy(refinements = previous.refinements + part)
+            active.replace(active.current.copy(masks = layers), "${operation.label} mask brush")
+            if (operation == MaskCombine.Intersect || layers[index].refinements.size >= maximumMaskRefinements) {
+                maskTool = null
+                maskCombine = null
+            }
+            refreshViewport()
+            return
+        }
         val shape = if (kind == MaskKind.Brush) {
             val old = (previous?.shape as? MaskShape.Brush)?.strokes.orEmpty()
-            val pointCount = layers.sumOf { (it.shape as? MaskShape.Brush)?.strokes.orEmpty().sumOf { stroke -> stroke.points.size } }
-            if (old.size >= maximumMaskStrokes || mapped.size + pointCount > maximumLocalMaskPoints) {
+            if (old.size >= maximumMaskStrokes) {
                 notice = "This photo has reached its brush mask limit."
                 return
             }
@@ -2216,6 +2429,7 @@ internal class EditorState(
         exportRequest?.cancel()
         invalidateImage()
         io.cancel()
+        thread(name = "close-automatic-masks", isDaemon = true) { automaticMasks.close() }
         editedThumbnails.close()
         releaseCullImages()
         pixels?.dispose()

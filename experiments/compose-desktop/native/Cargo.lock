@@ -1790,6 +1790,7 @@ name = "rapidraw-compose-preview"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64",
  "blake3",
  "bytemuck",
  "chrono",
@@ -1802,6 +1803,7 @@ dependencies = [
  "log",
  "lsdetect",
  "moxcms",
+ "ndarray",
  "ort",
  "pollster",
  "quick-xml 0.41.0",

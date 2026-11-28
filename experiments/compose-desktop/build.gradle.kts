@@ -36,6 +36,8 @@ val buildPreview = tasks.register<Exec>("buildPreview") {
     inputs.files(
         upstream.file("src/masks/shapes.rs"),
         upstream.file("src/masks/morphology.rs"),
+        upstream.file("src/ai/segmentation.rs"),
+        upstream.file("src/ai/guided_filter.rs"),
         upstream.file("src/adjustments/lens_profile.rs"),
         upstream.file("src/adjustments/guided_perspective_math.rs"),
         upstream.file("src/adjustments/line_math.rs"),

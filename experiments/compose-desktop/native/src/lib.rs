@@ -46,6 +46,7 @@ mod recipe;
 mod render;
 mod renderer;
 mod semantic;
+mod segmentation;
 mod sidecar;
 mod source_coordinates;
 mod straighten;
@@ -757,7 +758,20 @@ unsafe extern "C" fn preview_set_local_masks(
                 .context("The comparison source is unavailable.")?;
             (&pane.renderer, &pane.picture)
         };
-        renderer.set_local_masks(&preview.queue, picture, layers, usize::try_from(overlay).ok());
+        renderer.set_local_masks(&preview.queue, picture, layers, usize::try_from(overlay).ok())?;
+        Ok(0)
+    })
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn preview_set_local_parameters(
+    preview: *mut Preview, parameters: *const [f32; 8], count: usize, overlay: c_int,
+) -> c_int {
+    ffi_result(1, || {
+        let preview = unsafe { preview.as_ref() }.context("The viewport is unavailable.")?;
+        ensure!(count > 0 && count <= masks::MAX_MASKS && !parameters.is_null(), "Invalid local parameters.");
+        let parameters = unsafe { std::slice::from_raw_parts(parameters, count) };
+        preview.renderer.set_local_parameters(parameters, usize::try_from(overlay).ok())?;
         Ok(0)
     })
 }
@@ -883,7 +897,7 @@ unsafe extern "C" fn preview_draw_v4(
             clipping: view_flags & 2 != 0,
             drawing_perspective: view_flags & 4 != 0,
             brush: view_flags & 8 != 0,
-            mask_guide: view_flags & 16 != 0,
+            mask_guide: if view_flags & 32 != 0 { 2 } else { u8::from(view_flags & 16 != 0) },
             split: (wipe && split >= 1.0 && split < limit as f32).then_some(split as u32),
             split_horizontal: horizontal,
             ..Default::default()

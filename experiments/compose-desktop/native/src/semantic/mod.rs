@@ -20,9 +20,9 @@ use crate::{
     thumbnail::ThumbnailRenderer,
 };
 
-mod assets;
+pub(crate) mod assets;
 mod image;
-mod provider;
+pub(crate) mod provider;
 #[cfg(test)]
 mod tests;
 

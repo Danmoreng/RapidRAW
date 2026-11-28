@@ -31,7 +31,7 @@ struct Runtime {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum Preference {
+pub(crate) enum Preference {
     #[default]
     Auto,
     Cpu,
@@ -41,7 +41,7 @@ pub(super) enum Preference {
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
-pub(super) struct Options {
+pub(crate) struct Options {
     pub requested: Preference,
     webgpu_library: Option<PathBuf>,
     device_id: Option<u32>,
@@ -57,8 +57,8 @@ impl Options {
     }
 }
 
-#[derive(Serialize)]
-pub(super) struct Status {
+#[derive(Clone, Serialize)]
+pub(crate) struct Status {
     pub requested: Preference,
     pub active: Preference,
     pub device: Option<String>,
@@ -83,12 +83,14 @@ impl Drop for Sessions {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Provider {
     environment: Environment,
     profile_directory: Option<PathBuf>,
     pub status: Status,
 }
 
+#[derive(Clone)]
 enum DeviceChoice {
     Cpu,
     WebGpu {
@@ -99,12 +101,65 @@ enum DeviceChoice {
     DirectMl(Option<i32>),
 }
 
+#[derive(Default)]
+struct WebGpuSessionOptions<'a> {
+    cpu_nodes: Option<&'a str>,
+    segmentation: bool,
+}
+
+impl DeviceChoice {
+    fn preference(&self) -> Preference {
+        match self {
+            Self::Cpu => Preference::Cpu,
+            Self::WebGpu { .. } => Preference::WebGpu,
+            #[cfg(windows)]
+            Self::DirectMl(_) => Preference::DirectMl,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct InferenceContext {
+    provider: Provider,
+    device: DeviceChoice,
+}
+
+impl InferenceContext {
+    pub(crate) fn open(runtime: &Path, options: Options) -> Result<Self> {
+        let mut provider = Provider::new(runtime, &options)?;
+        let device = match provider.choose(options) {
+            Ok((device, name)) => {
+                provider.status.active = device.preference();
+                provider.status.device = (!name.is_empty()).then_some(name);
+                device
+            }
+            Err(error) => {
+                provider.status.fallback = Some(format!("{error:#}"));
+                DeviceChoice::Cpu
+            }
+        };
+        Ok(Self { provider, device })
+    }
+
+    pub(crate) fn status(&self) -> &Status {
+        &self.provider.status
+    }
+
+    pub(crate) fn session(&self, path: &Path, model: &str, cpu_nodes: Option<&str>) -> Result<Session> {
+        let run = PROFILING_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        self.provider.session(path, model, &self.device, run, WebGpuSessionOptions { cpu_nodes, segmentation: true })
+    }
+
+    pub(crate) fn fall_back(&mut self, failure: &anyhow::Error) {
+        self.device = DeviceChoice::Cpu;
+        self.provider.status.active = Preference::Cpu;
+        self.provider.status.device = None;
+        self.provider.status.fallback = Some(format!("{failure:#}"));
+    }
+}
+
 impl Provider {
-    pub fn activate(
-        runtime: &Path,
-        options: Options,
-        assets: &ModelAssets,
-    ) -> Result<(Self, Sessions)> {
+    fn new(runtime: &Path, options: &Options) -> Result<Self> {
         let environment = environment(runtime)?;
         let profile_directory = options
             .profile_directory
@@ -115,7 +170,7 @@ impl Provider {
                 Ok(path.canonicalize()?)
             })
             .transpose()?;
-        let mut provider = Self {
+        Ok(Self {
             environment,
             profile_directory,
             status: Status {
@@ -124,17 +179,20 @@ impl Provider {
                 device: None,
                 fallback: None,
             },
-        };
+        })
+    }
+
+    pub fn activate(
+        runtime: &Path,
+        options: Options,
+        assets: &ModelAssets,
+    ) -> Result<(Self, Sessions)> {
+        let mut provider = Self::new(runtime, &options)?;
         let sessions = match provider.choose(options) {
             Ok((DeviceChoice::Cpu, _)) => provider.cpu(assets)?,
             Ok((gpu, name)) => match provider.sessions(assets, &gpu) {
                 Ok(sessions) => {
-                    provider.status.active = match gpu {
-                        DeviceChoice::WebGpu { .. } => Preference::WebGpu,
-                        #[cfg(windows)]
-                        DeviceChoice::DirectMl(_) => Preference::DirectMl,
-                        DeviceChoice::Cpu => unreachable!(),
-                    };
+                    provider.status.active = gpu.preference();
                     provider.status.device = Some(name);
                     sessions
                 }
@@ -235,10 +293,10 @@ impl Provider {
     fn sessions(&self, assets: &ModelAssets, device: &DeviceChoice) -> Result<Sessions> {
         let run = PROFILING_SEQUENCE.fetch_add(1, Ordering::Relaxed);
         let text = self
-            .session(&assets.text, "text", device, run)
+            .session(&assets.text, "text", device, run, WebGpuSessionOptions::default())
             .context("Could not open the text ONNX graph.")?;
         let vision = self
-            .session(&assets.vision, "vision", device, run)
+            .session(&assets.vision, "vision", device, run, WebGpuSessionOptions::default())
             .context("Could not open the vision ONNX graph.")?;
         Ok(Sessions {
             text,
@@ -253,6 +311,7 @@ impl Provider {
         graph: &str,
         device: &DeviceChoice,
         run: u64,
+        webgpu: WebGpuSessionOptions<'_>,
     ) -> Result<Session> {
         let mut builder = Session::builder(&self.environment)?
             .with_intra_threads(4)
@@ -286,7 +345,13 @@ impl Provider {
                             && vendor_id(&hardware) == *vendor
                     })
                     .context("The WebGPU adapter disappeared.")?;
-                let options = [(format!("{WEBGPU_EP}.enableGraphCapture"), "0".to_owned())];
+                let mut options = vec![(format!("{WEBGPU_EP}.enableGraphCapture"), "0".to_owned())];
+                if let Some(nodes) = webgpu.cpu_nodes {
+                    options.push((format!("{WEBGPU_EP}.forceCpuNodeNames"), nodes.to_owned()));
+                }
+                if webgpu.segmentation {
+                    options.push((format!("{WEBGPU_EP}.storageBufferCacheMode"), "disabled".to_owned()));
+                }
                 builder
                     .with_devices([device], Some(&options))
                     .map_err(session_error)?
@@ -338,7 +403,7 @@ fn environment(runtime: &Path) -> Result<Environment> {
     }
     let environment = ort::init_from(&path)
         .context("Could not load the ONNX Runtime library.")?
-        .with_name("RapidRAW semantic search")
+        .with_name("RapidRAW")
         .with_telemetry(false)
         .build()?;
     *state = Some(Runtime {

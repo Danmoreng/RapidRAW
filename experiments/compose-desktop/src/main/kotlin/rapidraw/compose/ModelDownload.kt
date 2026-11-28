@@ -25,8 +25,14 @@ internal data class ModelDownloadProgress(val downloaded: Long, val total: Long)
 
 private data class ModelFile(val relative: String, val bytes: Long, val checksum: String)
 
-internal suspend fun downloadEmbeddingModel(progress: (ModelDownloadProgress) -> Unit): Path {
-    val manifest = Json.parseToJsonElement(nativeImages.semantic_model_manifest()).jsonObject
+internal suspend fun downloadEmbeddingModel(progress: (ModelDownloadProgress) -> Unit): Path =
+    downloadPinnedModel("embeddinggemma2", nativeImages.semantic_model_manifest(),
+        nativeImages::semantic_verify_assets, progress)
+
+internal suspend fun downloadPinnedModel(
+    name: String, pinnedManifest: String, verify: (String) -> Int, progress: (ModelDownloadProgress) -> Unit,
+): Path {
+    val manifest = Json.parseToJsonElement(pinnedManifest).jsonObject
     val repository = manifest.getValue("repository").jsonPrimitive.content
     val revision = manifest.getValue("revision").jsonPrimitive.content
     val files = manifest.getValue("files").jsonArray.map { entry ->
@@ -35,12 +41,12 @@ internal suspend fun downloadEmbeddingModel(progress: (ModelDownloadProgress) ->
             file.getValue("sha256").jsonPrimitive.content)
     }
     val root = Files.createDirectories(composeConfigDirectory.resolve("models"))
-    val version = "embeddinggemma2-${revision.take(12)}"
+    val version = "$name-${revision.take(12)}"
     val final = root.resolve(version)
     FileChannel.open(root.resolve("$version.lock"), StandardOpenOption.CREATE, StandardOpenOption.WRITE).use { channel ->
         val lock = channel.tryLock() ?: error("Another RapidRAW window is downloading the model.")
         lock.use {
-            if (Files.isDirectory(final) && nativeImages.semantic_verify_assets(final.toString()) == 0) return final
+            if (Files.isDirectory(final) && verify(final.toString()) == 0) return final
             val staging = Files.createDirectories(root.resolve("$version.partial"))
             val client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(15))
                 .followRedirects(HttpClient.Redirect.NORMAL).build()
@@ -65,7 +71,7 @@ internal suspend fun downloadEmbeddingModel(progress: (ModelDownloadProgress) ->
                 progress(ModelDownloadProgress(completed, total))
             }
             currentCoroutineContext().ensureActive()
-            checkNative(nativeImages.semantic_verify_assets(staging.toString()), "Could not verify the complete model.")
+            checkNative(verify(staging.toString()), "Could not verify the complete model.")
             val destination = if (Files.exists(final)) root.resolve("$version-${UUID.randomUUID().toString().take(8)}") else final
             return Files.move(staging, destination, StandardCopyOption.ATOMIC_MOVE)
         }

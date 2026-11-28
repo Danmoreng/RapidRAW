@@ -195,16 +195,20 @@ impl ThumbnailRenderer {
     }
 
     pub(crate) fn semantic_base(&mut self, path: &Path) -> Result<image::RgbImage> {
+        self.inference_base(path, None)
+    }
+
+    pub(crate) fn inference_base(&mut self, path: &Path, frame: Option<&RawFrame>) -> Result<image::RgbImage> {
         self.source = None;
         let result = (|| {
-            self.load(path, "", None)?;
+            self.load(path, "", frame)?;
             let mut rgba = vec![0; (SOURCE_EDGE * SOURCE_EDGE * 4) as usize];
             let [width, height] = self.render_at_size(Edit::default(), SOURCE_EDGE, &mut rgba)?;
             let pixels = rgba[..(width * height * 4) as usize]
                 .chunks_exact(4)
                 .flat_map(|pixel| [pixel[0], pixel[1], pixel[2]])
                 .collect();
-            image::RgbImage::from_raw(width, height, pixels).context("Invalid RAW embedding preview.")
+            image::RgbImage::from_raw(width, height, pixels).context("Invalid photo preview for inference.")
         })();
         self.source = None;
         result
@@ -384,7 +388,7 @@ unsafe extern "C" fn thumbnail_renderer_render_v2(
         };
         renderer.apply_healing(work.healing)?;
         let source = renderer.source.as_ref().context("The thumbnail source is missing.")?;
-        renderer.renderer.set_local_masks(&renderer.queue, &source.picture, work.masks, None);
+        renderer.renderer.set_local_masks(&renderer.queue, &source.picture, work.masks, None)?;
         let size = renderer.render(edit, unsafe {
             std::slice::from_raw_parts_mut(pixels, pixel_len)
         })?;

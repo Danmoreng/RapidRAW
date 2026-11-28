@@ -193,7 +193,7 @@ fn export(
     )?;
     picture.upload(&queue, bytemuck::cast_slice(&source.rgba));
     drop(source);
-    renderer.set_local_masks(&queue, &picture, work.masks, None);
+    renderer.set_local_masks(&queue, &picture, work.masks, None)?;
     renderer.update(
         &queue,
         [width, height],

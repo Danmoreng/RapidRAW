@@ -529,7 +529,16 @@ fn fragment_main(input: VertexOutput) -> @location(0) vec4f {
         }
     }
     let displayed = display_color(color);
-    if settings.local_options.z > 0.0 {
+    if settings.local_options.z == 2.0 {
+        let top_left = min(settings.horizon.xy, settings.horizon.zw) * extent;
+        let bottom_right = max(settings.horizon.xy, settings.horizon.zw) * extent;
+        let p = uv * extent;
+        let in_box = all(p >= top_left - 2.0) && all(p <= bottom_right + 2.0);
+        let edges = min(abs(p - top_left), abs(p - bottom_right));
+        if in_box && min(edges.x, edges.y) < 1.5 {
+            return vec4f(0.97, 0.70, 0.22, 1.0);
+        }
+    } else if settings.local_options.z == 1.0 {
         let line = (settings.horizon.zw - settings.horizon.xy) * extent;
         let local = (uv - settings.horizon.xy) * extent;
         let along = dot(local, line) / max(dot(line, line), 1.0);

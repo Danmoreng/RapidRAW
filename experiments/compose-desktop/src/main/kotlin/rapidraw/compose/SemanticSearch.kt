@@ -65,21 +65,9 @@ internal class SemanticSearch(private val catalogue: Catalog) : AutoCloseable {
     private var model: Pointer? = null
     private var activeDirectory: Path? = null
 
-    val runtime: Path?
-        get() {
-            val name = if (Platform.isWindows()) "onnxruntime.dll" else "libonnxruntime.so"
-            val configured = System.getenv("RAPIDRAW_ONNX_RUNTIME")?.takeIf { it.isNotBlank() }
-                ?.let { Path.of(it).toAbsolutePath().normalize() }
-            val bundled = System.getProperty("compose.application.resources.dir")?.let { Path.of(it, "native", name) }
-            return (configured ?: bundled)?.takeIf(Files::isRegularFile)
-        }
+    val runtime: Path? get() = onnxRuntimePath()
 
-    private val webGpuLibrary: Path? by lazy {
-        val name = if (Platform.isWindows()) "onnxruntime_providers_webgpu.dll" else "libonnxruntime_providers_webgpu.so"
-        environmentPath("RAPIDRAW_ONNX_WEBGPU") ?: System.getProperty("compose.application.resources.dir")?.let { resources ->
-            Path.of(resources, "native", name).takeIf(Files::isRegularFile)
-        }
-    }
+    private val webGpuLibrary: Path? by lazy(::onnxWebGpuPath)
 
     val providers: List<InferenceProvider> by lazy {
         val gpu = if (Platform.isWindows() && webGpuLibrary == null) InferenceProvider.DirectMl else InferenceProvider.WebGpu
@@ -203,6 +191,18 @@ internal class SemanticSearch(private val catalogue: Catalog) : AutoCloseable {
 
 private fun environmentPath(key: String): Path? =
     System.getenv(key)?.takeIf(String::isNotBlank)?.let { Path.of(it).toAbsolutePath().normalize() }
+
+internal fun onnxRuntimePath(): Path? {
+    val name = if (Platform.isWindows()) "onnxruntime.dll" else "libonnxruntime.so"
+    val bundled = System.getProperty("compose.application.resources.dir")?.let { Path.of(it, "native", name) }
+    return (environmentPath("RAPIDRAW_ONNX_RUNTIME") ?: bundled)?.takeIf(Files::isRegularFile)
+}
+
+internal fun onnxWebGpuPath(): Path? {
+    val name = if (Platform.isWindows()) "onnxruntime_providers_webgpu.dll" else "libonnxruntime_providers_webgpu.so"
+    return environmentPath("RAPIDRAW_ONNX_WEBGPU") ?: System.getProperty("compose.application.resources.dir")
+        ?.let { Path.of(it, "native", name).takeIf(Files::isRegularFile) }
+}
 
 private fun JsonObject.optionalText(key: String) = this[key]?.jsonPrimitive?.contentOrNull
 private fun JsonObject.number(key: String) = getValue(key).jsonPrimitive.int

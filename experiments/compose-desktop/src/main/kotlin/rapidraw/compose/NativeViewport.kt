@@ -547,7 +547,7 @@ internal class NativeViewport(
 
     private fun trackStroke(points: MutableList<Point>, event: MouseEvent) {
         val kind = state.maskDrawing
-        if (kind == MaskKind.Linear || kind == MaskKind.Radial) {
+        if (kind?.dragGuide == true) {
             displayedPoint(event)?.let {
                 val end = Point(it.x.coerceIn(0f, 1f), it.y.coerceIn(0f, 1f))
                 if (points.size == 1) points += end else points[1] = end
@@ -711,7 +711,7 @@ internal class NativeViewport(
         if (closing || !canvas.isShowing || canvas.width <= 0 || canvas.height <= 0) return
         if (component.width <= 0 || component.height <= 0) return
         val transform = canvas.graphicsConfiguration.defaultTransform
-        val guide = stroke?.takeIf { it.size >= 2 && state.maskDrawing in listOf(MaskKind.Linear, MaskKind.Radial) }
+        val guide = stroke?.takeIf { it.size >= 2 && state.maskDrawing?.dragGuide == true }
             ?.let { HorizonLine(it.first().x, it.first().y, it.last().x, it.last().y) }
         pending.set(Frame(
             (component.width * transform.scaleX).roundToInt(), (component.height * transform.scaleY).roundToInt(),
@@ -899,7 +899,18 @@ internal class NativeViewport(
                     }
                     val masks = view.masks to view.maskOverlay
                     if (image != null && masks != masksUploaded) {
-                        uploadMasks(preview, -1, view.masks, view.maskOverlay)
+                        val previous = masksUploaded?.first
+                        if (view.masks.isNotEmpty() && previous?.size == view.masks.size &&
+                            view.masks.indices.all { view.masks[it].sharesGeometry(previous[it]) }
+                        ) {
+                            val values = FloatArray(view.masks.size * 8)
+                            view.masks.forEachIndexed { index, mask -> mask.writeParameters(values, index * 8) }
+                            checkNative(nativeCall {
+                                nativeImages.preview_set_local_parameters(preview, values, view.masks.size.toLong(), view.maskOverlay ?: -1)
+                            }, "Could not update local mask controls.")
+                        } else {
+                            uploadMasks(preview, -1, view.masks, view.maskOverlay)
+                        }
                         masksUploaded = masks
                     }
                     val area = view.edit.crop.oriented(view.edit.quarterTurns).takeIf { view.cropping && !view.drawingPerspective }
@@ -926,7 +937,7 @@ internal class NativeViewport(
                         image?.mode ?: if (view.pattern) 1 else 0,
                         (if (view.guides) 1 else 0) + (if (view.clipping) 2 else 0) +
                             (if (view.drawingPerspective) 4 else 0) + (if (brushRadius > 0f) 8 else 0) +
-                            (if (frame.maskGuide != null) 16 else 0),
+                            (if (frame.maskGuide == null) 0 else if (view.maskDrawing == MaskKind.Subject) 32 else 16),
                         view.comparison.code,
                     ) }, "Could not draw the Vulkan viewport.")
                     drawn = frame

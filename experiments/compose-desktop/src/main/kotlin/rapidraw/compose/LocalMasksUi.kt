@@ -20,11 +20,32 @@ internal fun LocalMasksPanel(state: EditorState) {
                 MaskKind.Brush -> "+ Brush"
                 MaskKind.Linear -> "+ Linear"
                 MaskKind.Radial -> "+ Radial"
+                MaskKind.Subject -> "+ Subject"
+                MaskKind.Foreground -> "+ Foreground"
             }
-            Action(label, { state.startMask(kind) }, enabled = state.localMasks.size < maximumLocalMasks,
+            val available = !kind.automatic || state.maskModels != null && state.maskRuntimeReady
+            Action(label, { state.startMask(kind) }, enabled = state.localMasks.size < maximumLocalMasks && available,
                 selected = index == null && tool == kind, description = "New ${kind.label.lowercase(Locale.ROOT)}")
         }
     }
+    if (state.maskModels == null) {
+        val progress = state.maskDownloadProgress
+        when {
+            !state.maskRuntimeReady -> MaskMessage("Automatic masks need ONNX Runtime.")
+            progress != null -> {
+                MaskMessage(if (progress.total == 0L) "Preparing model download…"
+                    else "Downloading models · ${progress.downloaded / 1_000_000} / ${progress.total / 1_000_000} MB")
+                Action("Pause download", state::pauseMaskDownload)
+            }
+            else -> Action("Download models · ${state.maskModelMegabytes} MB", state::downloadMaskModels)
+        }
+    }
+    state.automaticMaskWork?.let { pending ->
+        MaskMessage("Selecting ${pending.label.lowercase(Locale.ROOT)}…")
+        Action("Cancel", state::cancelAutomaticMask)
+    }
+    if (state.preparingMask && state.automaticMaskWork == null) MaskMessage("Preparing subject selection…")
+    state.automaticMaskStatus?.let { MaskMessage(it) }
     if (state.localMasks.isNotEmpty()) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             state.localMasks.forEachIndexed { id, layer ->
@@ -34,14 +55,21 @@ internal fun LocalMasksPanel(state: EditorState) {
         }
     }
     if (tool != null) {
-        Text(when (tool) {
-            MaskKind.Brush -> "Paint over the area to adjust."
+        MaskMessage(when (tool) {
+            MaskKind.Brush -> when (state.maskCombine) {
+                MaskCombine.Add -> "Paint the area to add."
+                MaskCombine.Subtract -> "Paint the area to subtract."
+                MaskCombine.Intersect -> "Paint the overlap to keep."
+                null -> "Paint over the area to adjust."
+            }
             MaskKind.Linear -> "Drag from the strongest effect toward the unmasked area."
             MaskKind.Radial -> "Drag from the center to the outer edge."
-        }, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+            MaskKind.Subject -> "Click the subject or draw a box around it."
+            MaskKind.Foreground -> "Select the main foreground automatically."
+        })
     }
     if (tool == MaskKind.Brush) {
-        if (mask != null) Action("Eraser", state::toggleMaskEraser, selected = state.eraseMask)
+        if (mask != null && state.maskCombine == null) Action("Eraser", state::toggleMaskEraser, selected = state.eraseMask)
         EditSlider("Brush diameter", state.maskRadius * 200f, 0.6f..40f,
             "${(state.maskRadius * 200f).roundToInt()}%", {}) { state.resizeMaskBrush(it / 200f) }
         EditSlider("Brush feather", state.maskFeather * 100f, 0f..100f, "${(state.maskFeather * 100f).roundToInt()}%", {}) {
@@ -50,14 +78,25 @@ internal fun LocalMasksPanel(state: EditorState) {
     }
     if (mask != null) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            if (tool == null) {
-                Action(if (mask.shape.kind == MaskKind.Brush) "Paint" else "Redraw",
-                    { state.startMask(mask.shape.kind, index) })
+            val kind = mask.shape.kind
+            if (tool == null && state.automaticMaskWork == null) {
+                Action(when (kind) {
+                    MaskKind.Brush -> "Paint"
+                    MaskKind.Subject, MaskKind.Foreground -> "Reselect"
+                    else -> "Redraw"
+                }, { state.startMask(kind, index) }, enabled = !kind.automatic || state.maskModels != null && state.maskRuntimeReady)
             }
             Action("Overlay", state::toggleMaskOverlay, selected = state.showMaskOverlay)
             Action("Enabled", { state.updateMask { it.copy(enabled = !it.enabled) } }, selected = mask.enabled)
             Action("Invert", { state.updateMask { it.copy(inverted = !it.inverted) } }, selected = mask.inverted)
             Action("Remove", state::removeMask)
+        }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            for (operation in MaskCombine.entries) {
+                Action(operation.label, { state.startMaskRefinement(operation) },
+                    enabled = mask.refinements.size < maximumMaskRefinements, selected = state.maskCombine == operation,
+                    description = "${operation.label} with brush")
+            }
         }
         val gradient = mask.shape as? MaskShape.Gradient
         if (gradient?.kind == MaskKind.Radial) {
@@ -86,6 +125,11 @@ internal fun LocalMasksPanel(state: EditorState) {
         }
     }
     if (tool != null || mask != null) Action("Done", state::finishMasks)
+}
+
+@Composable
+private fun MaskMessage(text: String) {
+    Text(text, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
 }
 
 @Composable

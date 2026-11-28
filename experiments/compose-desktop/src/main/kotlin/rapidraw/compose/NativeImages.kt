@@ -21,6 +21,15 @@ interface PreviewLibrary : Library {
     fun preview_clear_cull(preview: Pointer)
     fun preview_apply_healing(preview: Pointer, cullIndex: Int, patch: Pointer?): Int
     fun preview_set_local_masks(preview: Pointer, cullIndex: Int, work: String, overlay: Int): Int
+    fun preview_set_local_parameters(preview: Pointer, values: FloatArray, count: Long, overlay: Int): Int
+    fun segmentation_manifest(): String
+    fun segmentation_verify(directory: String): Int
+    fun segmentation_open(directory: String, runtime: String, options: String): Pointer?
+    fun segmentation_prepare_subject(model: Pointer, path: String, key: String, frame: Pointer?): Int
+    fun segmentation_run(model: Pointer, path: String, key: String, frame: Pointer?, method: Int, points: FloatArray,
+        output: PointerByReference): Int
+    fun segmentation_close(model: Pointer)
+    fun segmentation_release_sessions(model: Pointer)
     fun local_mask_map_points(frame: Pointer?, width: Int, height: Int, edit: FloatArray, editLength: Long,
         points: FloatArray, count: Long): Int
     fun preview_draw_cull(preview: Pointer, extent: IntArray, count: Int, rectangles: IntArray, modes: IntArray,

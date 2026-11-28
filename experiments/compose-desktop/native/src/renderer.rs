@@ -52,7 +52,7 @@ pub(crate) struct Viewing {
     pub drawing_perspective: bool,
     pub brush: bool,
     pub silence_masks: bool,
-    pub mask_guide: bool,
+    pub mask_guide: u8,
 }
 
 pub(crate) fn photo_shader(device: &wgpu::Device) -> wgpu::ShaderModule {
@@ -330,24 +330,25 @@ impl Renderer {
         lut_group(&self.device, layout, &self.lut.borrow().texture, &self.masks.borrow().view)
     }
 
-    pub fn set_local_masks(&self, queue: &wgpu::Queue, picture: &Picture, layers: Vec<LocalMask>, overlay: Option<usize>) {
+    pub fn set_local_masks(&self, queue: &wgpu::Queue, picture: &Picture, layers: Vec<LocalMask>, overlay: Option<usize>) -> Result<()> {
         let mut state = self.masks.borrow_mut();
         if !layers.is_empty() {
             let [width, height] = [picture.extent.width, picture.extent.height];
             let longest = width.max(height);
-            let edge = longest.min(1536);
+            let edge = longest.min(crate::masks::MAX_MASK_EDGE);
             let scale = |size| (u64::from(size) * u64::from(edge)).div_ceil(u64::from(longest)) as u32;
             let size = wgpu::Extent3d { width: scale(width), height: scale(height), depth_or_array_layers: MAX_MASKS as u32 };
-            if state.texture.size() != size {
+            let resize = state.texture.size() != size;
+            let patches = layers.iter().enumerate()
+                .filter(|(index, mask)| resize || !state.layers.get(*index).is_some_and(|previous| previous.shares_geometry(mask)))
+                .map(|(index, mask)| Ok((index, mask.rasterize([size.width, size.height])?)))
+                .collect::<Result<Vec<_>>>()?;
+            if resize {
                 *state = GpuMasks::new(&self.device, size);
                 let mut lut = self.lut.borrow_mut();
                 lut.bindings = lut_group(&self.device, &self.pipeline.get_bind_group_layout(1), &lut.texture, &state.view);
             }
-            for (index, mask) in layers.iter().enumerate() {
-                if state.layers.get(index).is_some_and(|previous| previous.shape == mask.shape) {
-                    continue;
-                }
-                let mask = mask.shape.rasterize([size.width, size.height]);
+            for (index, mask) in patches {
                 queue.write_texture(
                     wgpu::TexelCopyTextureInfo {
                         texture: &state.texture,
@@ -363,6 +364,34 @@ impl Renderer {
         }
         state.overlay = overlay.filter(|index| *index < layers.len());
         state.layers = layers;
+        Ok(())
+    }
+
+    pub fn set_local_parameters(&self, parameters: &[[f32; 8]], overlay: Option<usize>) -> Result<()> {
+        let mut state = self.masks.borrow_mut();
+        ensure!(state.layers.len() == parameters.len(), "Local mask parameters do not match the geometry.");
+        for [enabled, inverted, opacity, exposure, contrast, highlights, shadows, saturation] in parameters {
+            ensure!(
+                matches!(enabled, 0.0 | 1.0) && matches!(inverted, 0.0 | 1.0)
+                    && (0.0..=1.0).contains(opacity) && (-5.0..=5.0).contains(exposure)
+                    && [contrast, highlights, shadows, saturation].iter().all(|value| (-1.0..=1.0).contains(*value)),
+                "Invalid local adjustment parameters."
+            );
+        }
+        for (mask, [enabled, inverted, opacity, exposure, contrast, highlights, shadows, saturation]) in
+            state.layers.iter_mut().zip(parameters.iter().copied())
+        {
+            mask.enabled = enabled == 1.0;
+            mask.inverted = inverted == 1.0;
+            mask.opacity = opacity;
+            mask.exposure = exposure;
+            mask.contrast = contrast;
+            mask.highlights = highlights;
+            mask.shadows = shadows;
+            mask.saturation = saturation;
+        }
+        state.overlay = overlay.filter(|index| *index < parameters.len());
+        Ok(())
     }
 
     pub fn bind_picture(
@@ -658,7 +687,7 @@ impl Renderer {
         let masks = self.masks.borrow();
         values[LOCAL_START] = if viewing.silence_masks { 0.0 } else { masks.layers.len() as f32 };
         values[LOCAL_START + 1] = masks.overlay.map_or(0.0, |index| (index + 1) as f32);
-        values[LOCAL_START + 2] = f32::from(u8::from(viewing.mask_guide));
+        values[LOCAL_START + 2] = f32::from(viewing.mask_guide);
         for (index, layer) in masks.layers.iter().enumerate() {
             let start = LOCAL_START + 4 + index * 8;
             values[start..start + 8].copy_from_slice(&[

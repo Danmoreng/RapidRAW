@@ -18,11 +18,21 @@ internal const val maximumLocalMasks = 8
 internal const val maximumMaskPoints = 512
 internal const val maximumMaskStrokes = 128
 internal const val maximumLocalMaskPoints = 8192
+internal const val maximumMaskRefinements = 24
 
 internal enum class MaskKind(val wire: String, val label: String) {
     Brush("brush", "Brush"),
     Linear("linear", "Linear gradient"),
     Radial("radial", "Radial gradient"),
+    Subject("subject", "Subject"),
+    Foreground("foreground", "Foreground");
+
+    val automatic: Boolean get() = this == Subject || this == Foreground
+    val dragGuide: Boolean get() = this == Linear || this == Radial || this == Subject
+}
+
+internal enum class MaskCombine(val wire: String, val label: String) {
+    Add("add", "Add"), Subtract("subtract", "Subtract"), Intersect("intersect", "Intersect"),
 }
 
 internal data class MaskPoint(val x: Float, val y: Float) {
@@ -45,6 +55,20 @@ internal data class MaskStroke(val points: List<MaskPoint>, val radius: Float, v
     companion object {
         fun read(value: JsonObject) = MaskStroke(value.getValue("points").jsonArray.map(MaskPoint::read),
             value.number("radius"), value.number("feather"), value.getValue("erase").jsonPrimitive.boolean)
+    }
+}
+
+internal data class MaskRefinement(val operation: MaskCombine, val stroke: MaskStroke) {
+    fun wire() = buildJsonObject {
+        put("operation", operation.wire)
+        put("stroke", stroke.wire())
+    }
+
+    companion object {
+        fun read(value: JsonObject) = MaskRefinement(
+            MaskCombine.entries.first { it.wire == value.getValue("operation").jsonPrimitive.content },
+            MaskStroke.read(value.getValue("stroke").jsonObject),
+        )
     }
 }
 
@@ -71,9 +95,23 @@ internal sealed interface MaskShape {
         }
     }
 
+    data class Automatic(override val kind: MaskKind, val bitmap: String) : MaskShape {
+        override fun wire() = buildJsonObject {
+            put("kind", "automatic")
+            put("method", kind.wire)
+            put("bitmap", bitmap)
+        }
+    }
+
     companion object {
         fun read(value: JsonObject): MaskShape {
-            val kind = MaskKind.entries.first { it.wire == value.getValue("kind").jsonPrimitive.content }
+            val wire = value.getValue("kind").jsonPrimitive.content
+            if (wire == "automatic") {
+                val method = value.getValue("method").jsonPrimitive.content
+                return Automatic(MaskKind.entries.first { it.automatic && it.wire == method },
+                    value.getValue("bitmap").jsonPrimitive.content)
+            }
+            val kind = MaskKind.entries.first { it.wire == wire }
             if (kind == MaskKind.Brush) return Brush(value.getValue("strokes").jsonArray.map { MaskStroke.read(it.jsonObject) })
             return Gradient(kind, MaskPoint.read(value.getValue("start")), MaskPoint.read(value.getValue("end")),
                 value["feather"]?.jsonPrimitive?.float ?: 0.5f)
@@ -91,7 +129,11 @@ internal data class LocalMask(
     val highlights: Float = 0f,
     val shadows: Float = 0f,
     val saturation: Float = 0f,
+    val refinements: List<MaskRefinement> = emptyList(),
 ) {
+    val pointCount get() = (shape as? MaskShape.Brush)?.strokes.orEmpty().sumOf { it.points.size } +
+        refinements.sumOf { it.stroke.points.size }
+
     fun wire() = buildJsonObject {
         put("shape", shape.wire())
         put("enabled", enabled)
@@ -102,6 +144,20 @@ internal data class LocalMask(
         put("highlights", highlights)
         put("shadows", shadows)
         put("saturation", saturation)
+        if (refinements.isNotEmpty()) put("refinements", JsonArray(refinements.map(MaskRefinement::wire)))
+    }
+
+    fun sharesGeometry(other: LocalMask) = shape == other.shape && refinements == other.refinements
+
+    fun writeParameters(values: FloatArray, offset: Int) {
+        values[offset] = if (enabled) 1f else 0f
+        values[offset + 1] = if (inverted) 1f else 0f
+        values[offset + 2] = opacity
+        values[offset + 3] = exposure
+        values[offset + 4] = contrast
+        values[offset + 5] = highlights
+        values[offset + 6] = shadows
+        values[offset + 7] = saturation
     }
 
     companion object {
@@ -111,6 +167,7 @@ internal data class LocalMask(
             value.getValue("inverted").jsonPrimitive.boolean,
             value.number("opacity"), value.number("exposure"), value.number("contrast"),
             value.number("highlights"), value.number("shadows"), value.number("saturation"),
+            value["refinements"]?.jsonArray?.map { MaskRefinement.read(it.jsonObject) }.orEmpty(),
         )
     }
 }

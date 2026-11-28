@@ -1,0 +1,9 @@
+{
+  "repository": "CyberTimon/RapidRAW-Models",
+  "revision": "e3ed80f31d9e0c7ac04aa2c8d7c0ee8c652d730c",
+  "files": [
+    {"path": "sam_vit_b_01ec64_encoder.onnx", "bytes": 100293382, "sha256": "16ab73d9c824886f0de2938c19df22fb9ec3deebfd0de58e65177e479213d7d1"},
+    {"path": "sam_vit_b_01ec64_decoder.onnx", "bytes": 8751331, "sha256": "85d0d672cf5b7fe763edcde429e5533e62f674af4b15c7d688b7673b0ef00bf7"},
+    {"path": "birefnet_general_lite.onnx", "bytes": 224005088, "sha256": "5600024376f572a557870a5eb0afb1e5961636bef4e1e22132025467d0f03333"}
+  ]
+}

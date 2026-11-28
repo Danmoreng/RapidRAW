@@ -1,4 +1,5 @@
 use std::ffi::{c_char, c_int};
+use std::io::{BufWriter, Write};
 use std::path::Path;
 use std::ptr;
 use std::sync::{Arc, atomic::Ordering, mpsc};
@@ -302,8 +303,9 @@ fn export(
         let pixels = encode_output(resized.as_ref(), &mapped, padded, width, |linear| {
             (srgb_encode(linear) * 255.0).round() as u8
         });
+        let mut writer = BufWriter::new(file.as_file_mut());
         let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(
-            file.as_file_mut(),
+            &mut writer,
             options.jpeg_quality,
         );
         encoder.set_icc_profile(icc.to_vec())?;
@@ -316,6 +318,7 @@ fn export(
             output_height,
             ExtendedColorType::Rgb8,
         )?;
+        writer.flush()?;
     }
     drop(mapped);
     readback.unmap();

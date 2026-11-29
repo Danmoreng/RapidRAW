@@ -13,8 +13,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -26,6 +24,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -114,10 +117,18 @@ internal fun PresetsPanel(state: EditorState) {
     val pending = confirmation
     when {
         newPreset -> {
-            OutlinedTextField(name, { name = it; problem = null },
-                modifier = Modifier.fillMaxWidth().shortcutTextEntry(),
-                label = { Text("Preset name") }, enabled = !working, singleLine = true,
-                isError = name.isNotBlank() && !Presets.validName(name))
+            val cancel = {
+                newPreset = false
+                problem = null
+            }
+            CompactTextField(name, { name = it; problem = null }, "Preset name",
+                modifier = Modifier.fillMaxWidth().onPreviewKeyEvent {
+                    if (!working && it.type == KeyEventType.KeyDown && it.key == Key.Escape) {
+                        cancel()
+                        true
+                    } else false
+                },
+                enabled = !working, isError = name.isNotBlank() && !Presets.validName(name))
             AdjustmentGroupChoices(AdjustmentGroup.entries.toSet(), newGroups, { newGroups = it }, !working)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Action(if (working) "Saving…" else "Save preset", {
@@ -125,7 +136,7 @@ internal fun PresetsPanel(state: EditorState) {
                     val fileName = name.trim()
                     changePresets(fileName, "Preset saved.") { Presets.save(fileName, snapshot) }
                 }, enabled = !working && state.canCopyEdits && newGroups.isNotEmpty() && Presets.validName(name), primary = true)
-                Action("Cancel", { newPreset = false; problem = null }, enabled = !working)
+                Action("Cancel", cancel, enabled = !working)
             }
         }
         target != null && pending != null -> {

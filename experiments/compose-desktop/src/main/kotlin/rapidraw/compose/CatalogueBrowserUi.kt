@@ -22,7 +22,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -124,9 +123,8 @@ private fun EditAlbumDialog(browser: CatalogueBrowser, action: AlbumAction, albu
                 if (deleting) {
                     Text("Delete “${album?.name.orEmpty()}”? The photos will stay in the catalogue.")
                 } else {
-                    OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth().focusRequester(nameFocus).shortcutTextEntry(),
-                        label = { Text("Album name") },
-                        singleLine = true, enabled = !browser.albumBusy)
+                    CompactTextField(name, { name = it }, "Album name",
+                        Modifier.fillMaxWidth().focusRequester(nameFocus), enabled = !browser.albumBusy)
                     LaunchedEffect(Unit) { nameFocus.requestFocus() }
                 }
                 browser.albumError?.let { Detail(it, error = true) }

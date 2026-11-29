@@ -5,7 +5,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -25,8 +24,7 @@ internal fun ShortcutSettings() {
     val matches = EditorShortcuts.all.filter { entry ->
         query.isBlank() || listOf(entry.title, entry.group.title, entry.display).any { it.contains(query, ignoreCase = true) }
     }
-    OutlinedTextField(search, { search = it }, Modifier.fillMaxWidth().shortcutTextEntry(),
-        label = { Text("Search shortcuts") }, singleLine = true)
+    CompactTextField(search, { search = it }, "Search shortcuts")
     for (group in ShortcutGroup.entries) {
         val keys = matches.filter { it.group == group }
         if (keys.isEmpty()) continue

@@ -6,6 +6,7 @@ import androidx.compose.foundation.LocalScrollbarStyle
 import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.rememberScrollbarAdapter
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -48,11 +49,9 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PlainTooltip
 import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Tab
@@ -87,7 +86,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.RectangleShape
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -588,15 +586,9 @@ private fun LibraryPanel(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         val marked = photo.id in state.marked
-                        Box(
-                            Modifier.size(15.dp).clip(RoundedCornerShape(3.dp))
-                                .border(1.dp, if (marked) colors.primary else colors.outlineVariant, RoundedCornerShape(3.dp))
-                                .clickable(role = Role.Checkbox) { state.mark(photo) }
-                                .semantics { contentDescription = if (marked) "Remove from export selection" else "Mark for export" },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            if (marked) Text("✓", color = colors.primary, style = MaterialTheme.typography.bodySmall)
-                        }
+                        CompactCheckMark(marked, Modifier
+                            .toggleable(marked, role = Role.Checkbox, onValueChange = { state.mark(photo) })
+                            .semantics { contentDescription = if (marked) "Remove from export selection" else "Mark for export" })
                         Text(
                             photo.path.name, modifier = Modifier.weight(1f), color = colors.onSurface,
                             style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -797,26 +789,14 @@ private fun CropDimensionFields(state: EditorState) {
 private fun CropNumberField(
     label: String, value: String, change: (String) -> Unit, modifier: Modifier, submit: () -> Unit,
 ) {
-    val colors = MaterialTheme.colorScheme
-    val shape = RoundedCornerShape(5.dp)
-    var focused by remember { mutableStateOf(false) }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Detail(label)
-        BasicTextField(value, change, Modifier.fillMaxWidth().height(27.dp).clip(shape)
-            .background(colors.surfaceVariant).border(1.dp, if (focused) colors.primary else colors.outlineVariant, shape)
-            .shortcutTextEntry().onFocusChanged { focused = it.isFocused }
-            .onPreviewKeyEvent { event ->
-                if (event.type == KeyEventType.KeyDown && (event.key == Key.Enter || event.key == Key.NumPadEnter)) {
-                    submit()
-                    true
-                } else false
-            }.semantics { contentDescription = label },
-            textStyle = MaterialTheme.typography.bodySmall.copy(color = colors.onSurface),
-            cursorBrush = SolidColor(colors.primary), singleLine = true,
-            decorationBox = { field ->
-                Box(Modifier.fillMaxSize().padding(horizontal = 6.dp), contentAlignment = Alignment.CenterStart) { field() }
-            },
-        )
+        CompactTextField(value, change, label, Modifier.fillMaxWidth().onPreviewKeyEvent { event ->
+            if (event.type == KeyEventType.KeyDown && (event.key == Key.Enter || event.key == Key.NumPadEnter)) {
+                submit()
+                true
+            } else false
+        }, placeholder = "")
     }
 }
 
@@ -883,14 +863,13 @@ private fun ZoomMenu(
             onDismissRequest = { custom = false },
             title = { PanelTitle("Custom zoom") },
             text = {
-                OutlinedTextField(input, { input = it }, Modifier.fillMaxWidth().focusRequester(focus).shortcutTextEntry()
+                CompactTextField(input, { input = it }, "Zoom (%)", Modifier.fillMaxWidth().focusRequester(focus)
                     .onPreviewKeyEvent {
                         if (it.type == KeyEventType.KeyDown && it.key == Key.Enter && value != null) {
                             accept()
                             true
                         } else false
-                    },
-                    label = { Text("Zoom (%)") }, supportingText = { Text("5–200%") }, singleLine = true)
+                    }, placeholder = "5–200%")
                 LaunchedEffect(Unit) { focus.requestFocus() }
             },
             confirmButton = { Action("Set zoom", accept, enabled = value != null, primary = true) },

@@ -4,12 +4,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -21,7 +17,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import java.awt.Container
 import java.util.Locale
@@ -88,16 +83,8 @@ internal fun CameraDefaultsDialog(state: EditorState, photoViewport: Container, 
                 } else {
                     Detail("Open a photo with camera metadata to add a camera-specific preset.")
                 }
-                Row(
-                    Modifier.fillMaxWidth().toggleable(settings.includeRaster, enabled = !saving, role = Role.Checkbox) {
-                        settings = settings.copy(includeRaster = it)
-                    }.padding(vertical = 3.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Checkbox(settings.includeRaster, onCheckedChange = null, modifier = Modifier.size(20.dp))
-                    Text("Also apply to JPEG and PNG", style = MaterialTheme.typography.bodySmall)
-                }
+                CompactCheckOption("Also apply to JPEG and PNG", settings.includeRaster,
+                    { settings = settings.copy(includeRaster = it) }, enabled = !saving)
                 val error = failure
                 if (error != null) Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 else if (names == null) Detail("Loading presets…")

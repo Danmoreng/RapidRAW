@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -203,7 +202,7 @@ private fun MaskListRow(state: EditorState, viewport: Container, id: Int, layer:
     if (rename) {
         var text by remember { mutableStateOf(layer.label) }
         AlertDialog(onDismissRequest = { rename = false }, title = { Text("Rename mask") },
-            text = { OutlinedTextField(text, { text = it.take(80) }, Modifier.shortcutTextEntry(), singleLine = true, label = { Text("Name") }) },
+            text = { CompactTextField(text, { text = it.take(80) }, "Mask name") },
             dismissButton = { Action("Cancel", { rename = false }) },
             confirmButton = { Action("Rename", {
                 state.updateMask(index = id) { it.copy(name = text.trim()) }

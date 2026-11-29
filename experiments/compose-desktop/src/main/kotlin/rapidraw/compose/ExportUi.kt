@@ -10,8 +10,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -128,8 +126,7 @@ internal fun ExportPanel(
                 enabled = validSize && template != null && !working && presetName == null)
         }
         presetName?.let { name ->
-            OutlinedTextField(name, { presetName = it }, Modifier.fillMaxWidth().shortcutTextEntry(),
-                label = { Text("Preset name") }, singleLine = true, enabled = !working)
+            CompactTextField(name, { presetName = it }, "Export preset name", enabled = !working)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 Action("Cancel", { presetName = null }, enabled = !working)
                 Action("Save", {
@@ -160,9 +157,9 @@ internal fun ExportPanel(
                 Action(format.label, { export.options = options.copy(format = format) }, selected = options.format == format)
             }
         }
-        OutlinedTextField(export.size, { if (it.all(Char::isDigit)) export.size = it },
-            Modifier.fillMaxWidth().shortcutTextEntry(), label = { Text("Longest edge (px)") }, placeholder = { Text("Original size") },
-            singleLine = true, isError = !validSize)
+        Detail("Longest edge (px)")
+        CompactTextField(export.size, { if (it.all(Char::isDigit)) export.size = it }, "Longest edge (px)",
+            placeholder = "Original size", isError = !validSize)
         if (options.format == ExportFormat.Jpeg) {
             EditSlider("JPEG quality", options.jpegQuality.toFloat(), 1f..100f, SliderFormat.Number, {},
                 defaultValue = defaultJpegQuality.toFloat()) { export.options = options.copy(jpegQuality = it.roundToInt()) }
@@ -173,9 +170,9 @@ internal fun ExportPanel(
             Action("BM3D", { export.options = options.copy(denoise = true) }, selected = options.denoise)
         }
         if (batch) {
-            OutlinedTextField(options.filenameTemplate, { export.options = options.copy(filenameTemplate = it) },
-                Modifier.fillMaxWidth().shortcutTextEntry(), label = { Text("Filename template") }, singleLine = true,
-                isError = template == null)
+            Detail("Filename template")
+            CompactTextField(options.filenameTemplate, { export.options = options.copy(filenameTemplate = it) },
+                "Filename template", isError = template == null)
             Box {
                 Action("Insert token ▾", { tokensOpen = true })
                 EditorDropdown(tokensOpen, { tokensOpen = false }, viewport, Modifier.widthIn(min = 155.dp)) {

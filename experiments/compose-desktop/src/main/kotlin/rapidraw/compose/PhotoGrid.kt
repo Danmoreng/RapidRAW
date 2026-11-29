@@ -33,7 +33,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollbarAdapter
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -48,7 +47,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -458,39 +456,21 @@ private fun PhotoTable(state: EditorState, focus: FocusRequester, modifier: Modi
 
 @Composable
 private fun PhotoSearch(state: EditorState, focus: FocusRequester, modifier: Modifier) {
-    val colors = MaterialTheme.colorScheme
-    val style = MaterialTheme.typography.bodySmall
-    val shape = RoundedCornerShape(6.dp)
     val allPhotos = state.catalogue.scope != null
     val catalogue = allPhotos || state.catalogRoot != null
     val query = if (allPhotos) state.catalogue.query else state.photoSearch
-    BasicTextField(
+    CompactTextField(
         query, if (allPhotos) state.catalogue::type else state::searchPhotos,
-        modifier = modifier.height(25.dp).clip(shape)
-            .background(colors.surfaceVariant).border(1.dp, colors.outlineVariant, shape)
-            .focusRequester(focus).shortcutTextEntry().onPreviewKeyEvent { event ->
-                val photo = state.catalogue.selected
-                if (allPhotos && photo?.available == true && !state.catalogue.loading &&
-                    event.type == KeyEventType.KeyDown && event.key == Key.Enter) {
-                    state.openCataloguePhoto(photo)
-                    true
-                } else false
-            }.semantics {
-                contentDescription = if (catalogue) "Search photos by filename, tag or EXIF"
-                    else "Search photos by filename or tag"
-            },
-        singleLine = true,
-        textStyle = style.copy(color = colors.onSurface),
-        cursorBrush = SolidColor(colors.primary),
-        decorationBox = { field ->
-            Box(Modifier.fillMaxSize().padding(horizontal = 8.dp), contentAlignment = Alignment.CenterStart) {
-                if (query.isEmpty()) {
-                    Text(if (catalogue) "Filename, tag, EXIF…" else "Find filename or tag",
-                        color = colors.onSurfaceVariant, style = style, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                field()
-            }
+        label = if (catalogue) "Search photos by filename, tag or EXIF" else "Search photos by filename or tag",
+        modifier = modifier.focusRequester(focus).onPreviewKeyEvent { event ->
+            val photo = state.catalogue.selected
+            if (allPhotos && photo?.available == true && !state.catalogue.loading &&
+                event.type == KeyEventType.KeyDown && event.key == Key.Enter) {
+                state.openCataloguePhoto(photo)
+                true
+            } else false
         },
+        placeholder = if (catalogue) "Filename, tag, EXIF…" else "Find filename or tag",
     )
 }
 

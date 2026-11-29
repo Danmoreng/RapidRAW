@@ -17,7 +17,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -78,9 +77,7 @@ internal fun SourcesPanel(
             if (showSettings != null) EditorIconButton(EditorIcon.Settings, "Settings", showSettings, enabled = !state.cropping)
         }
         if (workspace.layout.catalogueTreeOpen || query.isNotEmpty()) {
-            OutlinedTextField(workspace.sourceQuery, { workspace.sourceQuery = it }, Modifier.fillMaxWidth().shortcutTextEntry(),
-                placeholder = { Text("Filter folders and albums", style = MaterialTheme.typography.bodySmall) },
-                singleLine = true, textStyle = MaterialTheme.typography.bodySmall)
+            CompactTextField(workspace.sourceQuery, { workspace.sourceQuery = it }, "Filter folders and albums")
         }
         for (entry in entries) {
             val selected = entry.directory == active

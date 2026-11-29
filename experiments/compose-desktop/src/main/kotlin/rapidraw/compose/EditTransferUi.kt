@@ -3,12 +3,7 @@ package rapidraw.compose
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -17,9 +12,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 
@@ -36,18 +28,9 @@ internal fun AdjustmentGroupChoices(
 ) {
     Column {
         for (group in AdjustmentGroup.entries.filter { it in available }) {
-            Row(
-                Modifier.fillMaxWidth().toggleable(
-                    value = group in checked, enabled = enabled, role = Role.Checkbox,
-                    onValueChange = { onChange(if (it) checked + group else checked - group) },
-                ).padding(vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Checkbox(group in checked, onCheckedChange = null, enabled = enabled, modifier = Modifier.size(20.dp))
-                Text(group.label, color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (enabled) 1f else 0.5f),
-                    style = MaterialTheme.typography.bodySmall)
-            }
+            CompactCheckOption(group.label, group in checked, { value ->
+                onChange(if (value) checked + group else checked - group)
+            }, enabled)
         }
     }
 }

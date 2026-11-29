@@ -13,8 +13,6 @@ import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -146,7 +144,7 @@ private fun CatalogueDataSettings(
         AlertDialog(onDismissRequest = close,
             title = { PanelTitle(if (entry == null) "New catalogue" else "Rename catalogue") },
             text = {
-                OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth().shortcutTextEntry(), label = { Text("Name") }, singleLine = true)
+                CompactTextField(name, { name = it }, "Catalogue name")
             },
             confirmButton = {
                 Action(if (entry == null) "Choose location…" else "Rename", {

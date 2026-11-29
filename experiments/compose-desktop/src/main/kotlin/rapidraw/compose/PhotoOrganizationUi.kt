@@ -12,7 +12,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -119,8 +118,9 @@ internal fun EditTagsDialog(state: EditorState, editor: TagEditor, close: () -> 
                     Action("Add tags", { mode = TagChange.Add }, selected = mode == TagChange.Add)
                     Action("Remove tags", { mode = TagChange.Remove }, selected = mode == TagChange.Remove)
                 }
-                OutlinedTextField(input, { input = it }, Modifier.fillMaxWidth().focusRequester(focus).shortcutTextEntry(),
-                    label = { Text("Tags") }, supportingText = { Text("One tag per line") }, minLines = 3, maxLines = 8)
+                CompactTextField(input, { input = it }, "Tags", Modifier.fillMaxWidth().focusRequester(focus),
+                    placeholder = "One tag per line", minLines = 3, maxLines = 8)
+                if (input.isNotEmpty()) Detail("One tag per line")
                 LaunchedEffect(Unit) { focus.requestFocus() }
             }
         },

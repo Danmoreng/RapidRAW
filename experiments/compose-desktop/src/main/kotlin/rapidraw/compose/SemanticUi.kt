@@ -1,7 +1,5 @@
 package rapidraw.compose
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,59 +11,38 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
 @Composable
 internal fun SemanticQueryField(search: SemanticBrowser, focus: FocusRequester, open: (Photo) -> Unit, modifier: Modifier) {
-    val colors = MaterialTheme.colorScheme
-    val shape = RoundedCornerShape(6.dp)
     val similar = search.similar?.let { "Similar to ${it.name}" }
-    BasicTextField(
+    CompactTextField(
         value = search.query,
-        onValueChange = search::type,
-        modifier = modifier.focusRequester(focus).shortcutTextEntry().height(25.dp)
-            .background(colors.surfaceVariant, shape).border(1.dp, colors.outlineVariant, shape)
-            .semantics { contentDescription = similar ?: "Search photos by content" }
-            .onPreviewKeyEvent { event ->
-                val photo = search.selected
-                if (photo == null || search.searching || event.type != KeyEventType.KeyDown || event.key != Key.Enter) {
-                    false
-                } else {
-                    open(photo)
-                    true
-                }
-            },
-        singleLine = true,
-        textStyle = MaterialTheme.typography.bodySmall.copy(color = colors.onSurface),
-        cursorBrush = SolidColor(colors.primary),
-        decorationBox = { field ->
-            Box(Modifier.fillMaxWidth().padding(horizontal = 8.dp), contentAlignment = Alignment.CenterStart) {
-                if (search.query.isEmpty()) {
-                    Text(similar ?: "Describe a photo…", color = if (similar == null) colors.onSurfaceVariant else colors.primary,
-                        style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                field()
+        onChange = search::type,
+        label = similar ?: "Search photos by content",
+        modifier = modifier.focusRequester(focus).onPreviewKeyEvent { event ->
+            val photo = search.selected
+            if (photo == null || search.searching || event.type != KeyEventType.KeyDown || event.key != Key.Enter) {
+                false
+            } else {
+                open(photo)
+                true
             }
         },
+        placeholder = similar ?: "Describe a photo…",
+        emphasizePlaceholder = similar != null,
     )
 }
 

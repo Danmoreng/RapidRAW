@@ -7,7 +7,6 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.awt.ComposePanel
 import androidx.compose.ui.graphics.ImageBitmap
 import com.sun.jna.Native
@@ -122,7 +121,6 @@ private fun enterPhotoFullscreen(window: JFrame): () -> Unit {
     }
 }
 
-@OptIn(ExperimentalComposeUiApi::class)
 private fun openEditor(
     initialFolder: Path?, layout: WorkspaceLayout, pattern: Boolean, defaults: CameraDefaults,
     startupTrace: (String) -> Unit,
@@ -469,18 +467,18 @@ private fun openEditor(
             }
         }
     })
-    if (windows) {
-        // Fill the Skiko surface before Windows exposes it for the first time.
-        window.addNotify()
-        compose.background = windowBackground
-        window.validate()
-        compose.renderImmediately()
-        startupTrace("Compose startup frame rendered")
+    fun loadWorkspace() {
+        viewport.hostShown()
+        state.refreshViewport()
+        initialFolder?.let { folder -> state.openFolder(folder, layout.photo.takeIf { folder == layout.folder }) }
     }
-    window.isVisible = true
-    startupTrace("Window shown")
-    state.refreshViewport()
-    initialFolder?.let { folder -> state.openFolder(folder, layout.photo.takeIf { folder == layout.folder }) }
+    if (windows) {
+        showWindowsEditor(window, compose, layout.maximized, ::layoutWindow, startupTrace, ::loadWorkspace)
+    } else {
+        window.isVisible = true
+        startupTrace("Window shown")
+        loadWorkspace()
+    }
 }
 
 internal const val defaultHealingBrushRadius = 0.014f
@@ -1313,7 +1311,7 @@ internal class EditorState(
     }
 
     private fun updateViewportVisibility() {
-        viewport.component.isVisible = !libraryVisible && !settingsVisible
+        viewport.setVisible(!libraryVisible && !settingsVisible)
     }
 
     fun showPhotoFullscreen(show: Boolean) {

@@ -22,7 +22,6 @@ import java.awt.event.MouseEvent
 import java.awt.event.MouseWheelEvent
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
-import javax.swing.JPanel
 import javax.swing.SwingUtilities
 import javax.swing.Timer
 import kotlin.concurrent.thread
@@ -258,11 +257,11 @@ internal class NativeViewport(
     private var failedStarts = 0
     private var workerActive = false
     private var closing = false
+    private val windows = Platform.isWindows()
+    private var hostReady = !windows
+    private var frameReady = !windows
+    private var editorVisible = true
     private val matteColor = Color(photoMatteChannel, photoMatteChannel, photoMatteChannel)
-    private var startupMatte = if (Platform.isWindows()) JPanel().apply {
-        background = matteColor
-        isOpaque = true
-    } else null
 
     var histogram by mutableStateOf<PhotoHistogram?>(null)
         private set
@@ -283,7 +282,7 @@ internal class NativeViewport(
         background = matteColor
         isFocusable = false
         addHierarchyListener {
-            if (isShowing) publish() else pending.set(null)
+            if (canRender()) publish() else pending.set(null)
         }
         addComponentListener(object : ComponentAdapter() {
             override fun componentResized(event: ComponentEvent) = publish()
@@ -479,7 +478,6 @@ internal class NativeViewport(
     // The native parent clips the fixed-size Canvas while the dividers move.
     val component: Panel = object : Panel(null) {
         override fun doLayout() {
-            startupMatte?.setBounds(0, 0, width, height)
             val screen = graphicsConfiguration?.bounds
             val surfaceWidth = max(width, screen?.width ?: width)
             val surfaceHeight = max(height, screen?.height ?: height)
@@ -490,13 +488,22 @@ internal class NativeViewport(
         }
     }.apply {
         background = matteColor
-        // Swing clips the heavyweight Canvas under this opaque child while Vulkan starts.
-        startupMatte?.let(::add)
+        isVisible = frameReady
         add(canvas)
         addComponentListener(object : ComponentAdapter() {
             override fun componentResized(event: ComponentEvent) = doLayout()
         })
         addPropertyChangeListener("graphicsConfiguration") { doLayout() }
+    }
+
+    fun hostShown() {
+        hostReady = true
+    }
+
+    fun setVisible(visible: Boolean) {
+        editorVisible = visible
+        component.isVisible = visible && frameReady
+        if (visible) publish() else pending.set(null)
     }
 
     private fun imageExtent(image: PreviewImage, edit: Edit): Point {
@@ -617,7 +624,7 @@ internal class NativeViewport(
         val height = (bottom - top).coerceAtLeast(0)
         if (component.x != left || component.y != top || component.width != width || component.height != height) {
             component.setBounds(left, top, width, height)
-            if (startupMatte != null) component.validate() else component.doLayout()
+            component.doLayout()
         }
     }
 
@@ -839,6 +846,10 @@ internal class NativeViewport(
         if (closing) {
             onClosed()
         } else if (failure != null) {
+            if (windows) {
+                frameReady = false
+                setVisible(editorVisible)
+            }
             val message = failure.message ?: "The Vulkan viewport failed."
             System.err.println("RapidRAW Vulkan preview failed: $message")
             onFailure(message)
@@ -880,8 +891,14 @@ internal class NativeViewport(
         }
     }
 
+    private fun canRender(): Boolean {
+        if (!hostReady || !editorVisible) return false
+        // Win32 can present to a realized HWND while it is hidden. Compose paints the matte until we show it.
+        return canvas.isShowing || windows && !frameReady && canvas.isDisplayable && canvas.parent?.parent?.isShowing == true
+    }
+
     private fun publish() {
-        if (closing || !canvas.isShowing || canvas.width <= 0 || canvas.height <= 0) return
+        if (closing || !canRender() || canvas.width <= 0 || canvas.height <= 0) return
         if (component.width <= 0 || component.height <= 0) return
         val transform = canvas.graphicsConfiguration.defaultTransform
         val width = (component.width * transform.scaleX).roundToInt()
@@ -917,7 +934,7 @@ internal class NativeViewport(
     private fun presented(preview: Pointer): Boolean {
         if (nativeImages.preview_frame_presented(preview) != 0) return true
         EventQueue.invokeLater {
-            if (!closing && canvas.isShowing) frameRetry.restart()
+            if (!closing && canRender()) frameRetry.restart()
         }
         return false
     }
@@ -993,17 +1010,13 @@ internal class NativeViewport(
             var appliedModalDim = 0f
             var initializedFrame = false
             var photoPresented = false
-            fun recordPresentation(hasPhoto: Boolean) {
+            var previewPresented = false
+            fun recordPresentation(hasPhoto: Boolean, hasContent: Boolean = hasPhoto) {
                 if (!initializedFrame) {
                     initializedFrame = true
                     startupTrace("First Vulkan frame")
                     EventQueue.invokeLater {
                         if (!closing) {
-                            startupMatte?.let {
-                                startupMatte = null
-                                component.remove(it)
-                                component.validate()
-                            }
                             status = null
                             onFailure(null)
                         }
@@ -1013,6 +1026,16 @@ internal class NativeViewport(
                     photoPresented = true
                     startupTrace("First photo frame")
                     EventQueue.invokeLater { failedStarts = 0 }
+                }
+                if (windows && !previewPresented && hasContent) {
+                    previewPresented = true
+                    EventQueue.invokeLater {
+                        if (!closing) {
+                            frameReady = true
+                            setVisible(editorVisible)
+                            startupTrace("Vulkan surface shown")
+                        }
+                    }
                 }
             }
             runBlocking {
@@ -1250,7 +1273,7 @@ internal class NativeViewport(
                         view.comparison.code,
                     ) }, "Could not draw the Vulkan viewport.")
                     if (!presented(preview)) continue
-                    recordPresentation(image != null)
+                    recordPresentation(image != null, image != null || view.pattern)
                     drawn = frame
                     val sample = image?.let { HistogramRequest(it, view.denoised, view.edit, view.comparison, frame.healing, view.masks) }
                     if (sample != null && sample != lastHistogram) histogramRequests.trySend(sample)

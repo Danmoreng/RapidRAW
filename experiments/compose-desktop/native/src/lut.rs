@@ -175,6 +175,10 @@ pub(crate) struct LutStore {
 pub(crate) type SharedLuts = Arc<LutStore>;
 
 impl LutStore {
+    pub fn new(directory: PathBuf) -> Self {
+        Self { directory, cache: Mutex::new(VecDeque::new()) }
+    }
+
     fn path(&self, id: LutId) -> PathBuf {
         self.directory.join(format!("{id}.rrlut"))
     }
@@ -225,7 +229,7 @@ impl LutStore {
         self.insert(id, read_archive(&self.path(id), id)?)
     }
 
-    fn import(&self, path: &Path) -> Result<LutId> {
+    pub fn import(&self, path: &Path) -> Result<LutId> {
         let filename = path
             .file_name()
             .and_then(|name| name.to_str())
@@ -574,10 +578,7 @@ pub(crate) unsafe fn clone_luts(handle: *const SharedLuts) -> Option<SharedLuts>
 unsafe extern "C" fn lut_store_create(directory: *const c_char) -> *mut SharedLuts {
     ffi_result(ptr::null_mut(), || {
         let directory = PathBuf::from(unsafe { ffi_string(directory)? });
-        let store = Arc::new(LutStore {
-            directory,
-            cache: Mutex::new(VecDeque::new()),
-        });
+        let store = Arc::new(LutStore::new(directory));
         Ok(Box::into_raw(Box::new(store)))
     })
 }

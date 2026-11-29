@@ -10,6 +10,8 @@ use std::time::Instant;
 use anyhow::{Context, Result, anyhow, ensure};
 use wgpu::CurrentSurfaceTexture;
 
+#[cfg(feature = "calibration")]
+pub mod calibration;
 mod catalog;
 mod color_edits;
 #[allow(dead_code)]
@@ -46,6 +48,11 @@ mod recipe;
 #[allow(dead_code)]
 mod render;
 mod renderer;
+#[cfg(feature = "calibration")]
+mod scope_capture;
+#[cfg(feature = "calibration")]
+#[path = "../../../../src-tauri/src/render/scope_analysis.rs"]
+mod scope_analysis;
 mod semantic;
 mod segmentation;
 mod sidecar;

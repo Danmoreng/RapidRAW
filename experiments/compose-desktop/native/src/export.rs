@@ -104,13 +104,23 @@ pub(crate) fn load_raster_source(path: &Path) -> Result<ExportSource> {
     })
 }
 
-struct Options {
-    tiff: bool,
-    longest_edge: u32,
-    jpeg_quality: u8,
-    metadata: ExportMetadata,
-    denoise: DenoiseMethod,
-    prefer_gpu: Option<bool>,
+pub(crate) struct Options {
+    pub tiff: bool,
+    pub longest_edge: u32,
+    pub jpeg_quality: u8,
+    pub metadata: ExportMetadata,
+    pub denoise: DenoiseMethod,
+    pub prefer_gpu: Option<bool>,
+    pub entry_point: &'static str,
+}
+
+pub(crate) struct ExportReport {
+    #[cfg(feature = "calibration")]
+    pub adapter: wgpu::AdapterInfo,
+    #[cfg(feature = "calibration")]
+    pub source_color: Option<SourceColor>,
+    #[cfg(feature = "calibration")]
+    pub dimensions: [u32; 2],
 }
 
 pub(crate) fn fit_longest_edge(width: u32, height: u32, edge: u32) -> (u32, u32) {
@@ -125,7 +135,7 @@ pub(crate) fn fit_longest_edge(width: u32, height: u32, edge: u32) -> (u32, u32)
     (scale(width), scale(height))
 }
 
-fn export(
+pub(crate) fn export(
     source: &Path,
     destination: &Path,
     edit: Edit,
@@ -133,7 +143,7 @@ fn export(
     work: LocalWork,
     cancel: Option<(DecodeRequest, usize)>,
     luts: Option<SharedLuts>,
-) -> Result<()> {
+) -> Result<ExportReport> {
     let check_cancel = || -> Result<()> {
         ensure!(
             !cancel.as_ref().is_some_and(|(request, generation)| {
@@ -163,6 +173,8 @@ fn export(
         power_preference: wgpu::PowerPreference::HighPerformance,
         ..Default::default()
     }))?;
+    #[cfg(feature = "calibration")]
+    let source_color = source.raw;
     ensure!(
         adapter
             .features()
@@ -193,7 +205,7 @@ fn export(
         check_cancel,
     )
     .context("Could not apply the healing strokes.")?;
-    let renderer = Renderer::new(&device, wgpu::TextureFormat::Rgba32Float, "export_main", luts);
+    let renderer = Renderer::new(&device, wgpu::TextureFormat::Rgba32Float, options.entry_point, luts);
     let mut picture = renderer.picture(
         &device,
         source.width,
@@ -348,7 +360,14 @@ fn export(
             }
         );
     }
-    Ok(())
+    Ok(ExportReport {
+        #[cfg(feature = "calibration")]
+        adapter: adapter.get_info(),
+        #[cfg(feature = "calibration")]
+        source_color,
+        #[cfg(feature = "calibration")]
+        dimensions: [output_width, output_height],
+    })
 }
 
 fn encode_output<T: Send>(
@@ -415,6 +434,7 @@ unsafe extern "C" fn export_photo_v2(
                 metadata: ExportMetadata::None,
                 denoise: DenoiseMethod::Off,
                 prefer_gpu: None,
+                entry_point: "export_main",
             },
             LocalWork::default(),
             None,
@@ -582,6 +602,7 @@ fn configured_export(
                     1 => Some(true),
                     _ => anyhow::bail!("Invalid processing preference."),
                 },
+                entry_point: "export_main",
             },
             work,
             cancel,

@@ -7,7 +7,18 @@ license = "AGPL-3.0-only"
 publish = false
 
 [lib]
-crate-type = ["cdylib"]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+calibration = []
+
+[[example]]
+name = "calibration-render"
+required-features = ["calibration"]
+
+[[example]]
+name = "calibration-scopes"
+required-features = ["calibration"]
 
 [dependencies]
 anyhow = "=1.0.104"

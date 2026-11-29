@@ -49,6 +49,7 @@ const HISTOGRAM_SIDE: u32 = 128u;
 @group(1) @binding(0) var creative_lut: texture_3d<f32>;
 @group(1) @binding(1) var local_masks: texture_2d_array<f32>;
 @group(2) @binding(0) var<storage, read_write> histogram: array<atomic<u32>, 387>;
+@group(2) @binding(1) var<storage, read_write> scope_pixels: array<vec2u>;
 
 struct VertexOutput {
     @builtin(position) position: vec4f,
@@ -361,8 +362,11 @@ fn raw_display_linear(color: vec3f) -> vec3f {
 }
 
 fn canon_display_linear(color: vec3f) -> vec3f {
-    let base = fit_gamut(WORKING_TO_SRGB * color, OUTPUT_GAMUT.w, OUTPUT_GAMUT.xyz);
-    return canon_render(base, settings.flags.w == 3.0);
+    return canon_render(canon_profile_input(color), settings.flags.w == 3.0);
+}
+
+fn canon_profile_input(color: vec3f) -> vec3f {
+    return fit_gamut(WORKING_TO_SRGB * color, OUTPUT_GAMUT.w, OUTPUT_GAMUT.xyz);
 }
 
 fn display_lightness(scene_lightness: f32) -> f32 {
@@ -509,6 +513,10 @@ fn local_adjustments(input: vec3f, uv: vec2f) -> vec3f {
 }
 
 fn edited_pixel(uv: vec2f) -> vec4f {
+    return edited_pixel_at_stage(uv, false);
+}
+
+fn edited_pixel_at_stage(uv: vec2f, profile_input: bool) -> vec4f {
     if settings.flags.x == 1.0 {
         return vec4f(test_pattern(uv) * exp2(settings.tone.x), 1.0);
     }
@@ -541,6 +549,9 @@ fn edited_pixel(uv: vec2f) -> vec4f {
     var display_linear = adjusted;
     if raw {
         display_linear = raw_display_linear(adjusted);
+    }
+    if profile_input {
+        return vec4f(canon_profile_input(display_linear), source.a);
     }
     let canon = raw && settings.flags.w >= 2.0;
     let compression = select(vec3f(0.0), OUTPUT_GAMUT.xyz, raw);
@@ -726,6 +737,12 @@ fn export_main(input: VertexOutput) -> @location(0) vec4f {
     return vec4f(pixel.rgb * pixel.a, 1.0);
 }
 
+@fragment
+fn profile_input_main(input: VertexOutput) -> @location(0) vec4f {
+    let pixel = edited_pixel_at_stage(input.uv, true);
+    return vec4f(pixel.rgb * pixel.a, 1.0);
+}
+
 @compute @workgroup_size(8, 8)
 fn histogram_main(@builtin(global_invocation_id) id: vec3u) {
     let pixel = edited_pixel((vec2f(id.xy) + 0.5) / f32(HISTOGRAM_SIDE));
@@ -745,4 +762,23 @@ fn histogram_main(@builtin(global_invocation_id) id: vec3u) {
         atomicAdd(&histogram[3u * HISTOGRAM_BINS + 1u], 1u);
     }
     atomicAdd(&histogram[3u * HISTOGRAM_BINS + 2u], 1u);
+}
+
+@compute @workgroup_size(8, 8)
+fn scope_main(@builtin(global_invocation_id) id: vec3u) {
+    let size = vec2u(settings.viewport);
+    if any(id.xy >= size) { return; }
+    let uv = (vec2f(id.xy) + 0.5) / vec2f(size);
+    let pixel = edited_pixel(uv);
+    let valid = pixel.a > 0.0;
+    let encoded = vec3u(round(linear_to_srgb(clamp(pixel.rgb * pixel.a, vec3f(0.0), vec3f(1.0))) * 255.0));
+    let alpha = select(0u, 255u, valid);
+    var coverage = 1.0;
+    if settings.local_options.y > 0.0 && valid {
+        let index = u32(settings.local_options.y) - 1u;
+        let opacity = settings.local_layers[index * 2u + 1u].y;
+        coverage = mask_influence(mask_source_uv(photo_source_uv(uv)), index) * opacity;
+    }
+    let rgba = encoded.r | (encoded.g << 8u) | (encoded.b << 16u) | (alpha << 24u);
+    scope_pixels[id.y * size.x + id.x] = vec2u(rgba, u32(round(coverage * 65535.0)));
 }

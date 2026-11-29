@@ -36,6 +36,7 @@ pub(crate) struct SourceColor {
 
 #[derive(Default, Clone, Copy)]
 pub(crate) struct Viewing {
+    pub analysis_mask: Option<usize>,
     pub zoom: f32,
     pub pan: [f32; 2],
     pub guides: bool,
@@ -332,6 +333,10 @@ impl Renderer {
 
     pub fn histogram_lut_group(&self, layout: &wgpu::BindGroupLayout) -> wgpu::BindGroup {
         lut_group(&self.device, layout, &self.lut.borrow().texture, &self.masks.borrow().view)
+    }
+
+    pub fn local_mask_count(&self) -> usize {
+        self.masks.borrow().layers.len()
     }
 
     pub fn set_local_masks(&self, queue: &wgpu::Queue, picture: &Picture, layers: Vec<LocalMask>, overlay: Option<usize>) -> Result<()> {
@@ -717,6 +722,7 @@ impl Renderer {
         values[LOCAL_START] = if viewing.silence_masks { 0.0 } else { masks.layers.len() as f32 };
         values[LOCAL_START + 1] = masks.overlay.map_or(0.0, |index| (index + 1) as f32);
         values[LOCAL_START + 2] = f32::from(viewing.mask_guide);
+        values[LOCAL_START + 3] = viewing.analysis_mask.map_or(0.0, |index| (index + 1) as f32);
         for (index, layer) in masks.layers.iter().enumerate() {
             let start = LOCAL_START + 4 + index * 8;
             values[start..start + 8].copy_from_slice(&[

@@ -3122,6 +3122,7 @@ internal class EditorState(
             edit = active,
             healing = session?.current?.healing ?: HealingRecipe.Empty,
             masks = localMasks,
+            selectedScopeMask = selectedMask,
             maskOverlay = selectedMask?.takeIf { showMaskOverlay && !shownComparison.camera && shownComparison == Comparison.Off },
             maskDrawing = maskTool,
             brushRadius = if (maskTool == MaskKind.Brush) maskRadius else brushRadius.takeIf { healingBrush },

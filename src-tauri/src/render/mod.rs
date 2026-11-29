@@ -17,6 +17,7 @@ pub mod options;
 pub mod preview;
 pub mod preview_jpeg;
 pub mod preview_worker;
+pub(crate) mod scope_analysis;
 pub mod source;
 pub mod text;
 pub mod uniforms;

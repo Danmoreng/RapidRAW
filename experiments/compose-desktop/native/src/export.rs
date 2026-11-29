@@ -6,6 +6,7 @@ use std::sync::{Arc, atomic::Ordering, mpsc};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, ensure};
+use image::metadata::Orientation;
 use image::{
     DynamicImage, ExtendedColorType, ImageDecoder, ImageEncoder, ImageReader, Rgb32FImage,
 };
@@ -161,6 +162,20 @@ pub(crate) fn fit_longest_edge(width: u32, height: u32, edge: u32) -> (u32, u32)
         ((numerator + u64::from(max / 2)) / u64::from(max)).max(1) as u32
     };
     (scale(width), scale(height))
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn export_raster_dimensions(source: *const c_char, output: *mut [u32; 2]) -> c_int {
+    ffi_result(1, || {
+        ensure!(!output.is_null(), "Missing raster dimensions output.");
+        let source = Path::new(unsafe { ffi_string(source)? });
+        let mut decoder = ImageReader::open(source)?.with_guessed_format()?.into_decoder()?;
+        let (width, height) = decoder.dimensions();
+        let turns_sideways = matches!(decoder.orientation()?, Orientation::Rotate90 | Orientation::Rotate270
+            | Orientation::Rotate90FlipH | Orientation::Rotate270FlipH);
+        unsafe { *output = if turns_sideways { [height, width] } else { [width, height] } };
+        Ok(0)
+    })
 }
 
 #[unsafe(no_mangle)]

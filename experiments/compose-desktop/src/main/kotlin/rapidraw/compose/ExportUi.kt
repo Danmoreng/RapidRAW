@@ -15,6 +15,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -26,6 +27,10 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+internal data class PixelSize(val width: Int, val height: Int) {
+    val label: String get() = "$width × $height px"
+}
 
 internal class ExportUi(private val workspace: WorkspaceUi) {
     var options by mutableStateOf(ExportOptions())
@@ -77,6 +82,9 @@ internal fun ExportPanel(
     val template = ExportNameTemplate.parse(options.filenameTemplate)
     val valid = validSize && (!batch || template != null)
     val current = options.copy(longestEdge = edge ?: 0)
+    val dimensions by produceState(emptyMap<java.nio.file.Path, PixelSize>(), photos) {
+        value = state.exportSourceDimensions(photos)
+    }
 
     LaunchedEffect(Unit) {
         runCatching { withContext(Dispatchers.IO) { ExportPresets.names() } }
@@ -99,11 +107,20 @@ internal fun ExportPanel(
             LinearProgressIndicator(progress = { progress.completed.toFloat() / progress.total }, modifier = Modifier.fillMaxWidth())
             Action("Cancel export", state::cancelExport, enabled = !state.exportCancelling)
         }
-        if (count == 1) photos.single().let { photo ->
-            Detail(photo.name)
-            state.exportDimensions(photo, edge ?: 0)?.let { Detail(it, numeric = true) }
-        }
-        if (count == 0) Detail("Select photos to export.")
+        if (count > 0) {
+            if (!batch) Detail(photos.single().name)
+            val format = options.format.label
+            val sizes = if (validSize) photos.map { photo ->
+                state.exportDimensions(photo, current.longestEdge, dimensions[photo.path])
+            }.distinct() else emptyList()
+            val size = when {
+                !validSize -> null
+                sizes.size in 1..3 && null !in sizes -> sizes.filterNotNull().joinToString(" / ", transform = PixelSize::label)
+                current.longestEdge > 0 -> "Up to ${current.longestEdge} px on the longest edge"
+                else -> "Original size"
+            }
+            Detail(listOfNotNull(format, size).joinToString(" · "))
+        } else Detail("Select photos to export.")
         FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Box {
                 Action("Presets ▾", { presetsOpen = true }, enabled = presets.isNotEmpty() && !working)

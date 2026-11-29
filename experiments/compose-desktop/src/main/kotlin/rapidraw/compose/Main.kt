@@ -734,15 +734,29 @@ internal class EditorState(
         else if (photo.available) showLibrary(false)
     }
 
-    fun exportDimensions(photo: Photo, edge: Int): String? {
+    suspend fun exportSourceDimensions(photos: List<Photo>): Map<Path, PixelSize> = withContext(Dispatchers.IO) {
+        photos.asSequence().filter(Photo::available).distinctBy(Photo::path).mapNotNull { photo ->
+            ensureActive()
+            val path = photo.path
+            val size = runCatching {
+                if (photo.format == PhotoFormat.Raw) previewFrames.rawDimensions(ImageSourceStamp.read(path))
+                else {
+                    val raster = IntArray(2)
+                    if (nativeImages.export_raster_dimensions(path.toString(), raster) == 0) PixelSize(raster[0], raster[1]) else null
+                }
+            }.getOrNull()
+            size?.let { path to it }
+        }.toMap()
+    }
+
+    fun exportDimensions(photo: Photo, edge: Int, cached: PixelSize?): PixelSize? {
         val source = if (cullPhotos != null) cullLoads[photo.path]?.getOrNull()?.image
-            else pixels.takeIf { selected?.id == photo.id }
-        val width = source?.sourceWidth ?: return null
-        val height = source.sourceHeight
-        val edit = sessions[photo.id]?.current?.edit ?: return null
+            else pixels.takeIf { selected?.path == photo.path && !camera }
+        val size = source?.let { PixelSize(it.sourceWidth, it.sourceHeight) } ?: cached ?: return null
+        val edit = sessions[photo.id]?.current?.edit ?: photo.storedEdit ?: Edit()
         val result = IntArray(2)
-        val code = nativeImages.export_output_dimensions(edit.native(), Edit.NATIVE_LENGTH.toLong(), width, height, edge, result)
-        return if (code == 0) "${result[0]} × ${result[1]} px" else null
+        val code = nativeImages.export_output_dimensions(edit.native(), Edit.NATIVE_LENGTH.toLong(), size.width, size.height, edge, result)
+        return if (code == 0) PixelSize(result[0], result[1]) else null
     }
     val hasUnsavedEdits: Boolean get() = sessions.values.any { it.current != it.saved }
     val previewLabel: String? get() = when {

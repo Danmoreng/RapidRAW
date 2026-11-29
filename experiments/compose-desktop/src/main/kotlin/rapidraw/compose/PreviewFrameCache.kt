@@ -53,6 +53,13 @@ internal class PreviewFrameCache : AutoCloseable {
         return decoded
     }
 
+    fun rawDimensions(stamp: ImageSourceStamp): PixelSize? {
+        val file = cachePath("raw", stamp.toString())
+        if (!Files.isRegularFile(file)) return null
+        val size = IntArray(2)
+        return if (nativeImages.raw_cached_dimensions(file.toString(), size) == 0) PixelSize(size[0], size[1]) else null
+    }
+
     // BM3D memory entries are inserted, used and released on the editor event thread.
     fun bm3d(key: Bm3dCacheKey): DenoisedPreview? = bm3dMemory[key]
 

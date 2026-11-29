@@ -52,6 +52,8 @@ interface PreviewLibrary : Library {
     fun photo_fullscreen_enter(window: Pointer): Pointer?
     fun photo_fullscreen_exit(state: Pointer): Int
     fun image_error(): String?
+    fun raw_cached_dimensions(path: String, output: IntArray): Int
+    fun export_raster_dimensions(path: String, output: IntArray): Int
     fun export_output_dimensions(edit: FloatArray, editLength: Long, width: Int, height: Int, edge: Int,
         output: IntArray): Int
     fun catalog_open(path: String, installation: String): Pointer?

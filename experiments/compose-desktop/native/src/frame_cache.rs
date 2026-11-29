@@ -45,6 +45,20 @@ fn read(path: &Path) -> Result<(Header, Vec<[f16; 4]>)> {
     let file = File::open(path)?;
     let length = file.metadata()?.len();
     let mut input = BufReader::new(file);
+    let (decoded, header, count) = read_header(&mut input, length)?;
+    let mut pixels = vec![[f16::ZERO; 4]; count];
+    let bytes = bytemuck::cast_slice_mut(&mut pixels);
+    input.read_exact(bytes)?;
+    let mut checksum = [0; 32];
+    input.read_exact(&mut checksum)?;
+    ensure!(
+        checksum == frame_hash(&header, bytes),
+        "Preview cache checksum mismatch."
+    );
+    Ok((decoded, pixels))
+}
+
+fn read_header(input: &mut impl Read, length: u64) -> Result<(Header, Vec<u8>, usize)> {
     let mut magic = [0; MAGIC.len()];
     input.read_exact(&mut magic)?;
     ensure!(&magic == MAGIC, "Incompatible preview cache format.");
@@ -64,16 +78,20 @@ fn read(path: &Path) -> Result<(Header, Vec<[f16; 4]>)> {
         length == (MAGIC.len() + size.len() + header_size + byte_count + 32) as u64,
         "Truncated or invalid preview cache length."
     );
-    let mut pixels = vec![[f16::ZERO; 4]; count];
-    let bytes = bytemuck::cast_slice_mut(&mut pixels);
-    input.read_exact(bytes)?;
-    let mut checksum = [0; 32];
-    input.read_exact(&mut checksum)?;
-    ensure!(
-        checksum == frame_hash(&header, bytes),
-        "Preview cache checksum mismatch."
-    );
-    Ok((decoded, pixels))
+    Ok((decoded, header, count))
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn raw_cached_dimensions(path: *const c_char, output: *mut [u32; 2]) -> c_int {
+    ffi_result(1, || {
+        ensure!(!output.is_null(), "Missing RAW dimensions output.");
+        let file = File::open(Path::new(unsafe { ffi_string(path)? }))?;
+        let length = file.metadata()?.len();
+        let (header, _, _) = read_header(&mut BufReader::new(file), length)?;
+        ensure!(matches!(header.metadata, Metadata::Raw { .. }), "The cache file is not a RAW preview.");
+        unsafe { *output = [header.width, header.height] };
+        Ok(0)
+    })
 }
 
 fn write(path: &Path, header: Header, pixels: &[[f16; 4]]) -> Result<()> {

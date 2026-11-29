@@ -269,7 +269,7 @@ internal fun EditorScreen(
             if (state.photoFullscreen) {
                 Box(area.onGloballyPositioned { viewport.place(it.boundsInRoot()) })
             } else if (state.settingsVisible) {
-                SettingsScreen(state, workspace, viewport.component, area, chooseModel, chooseCatalogueDirectory,
+                SettingsScreen(state, workspace, viewport.component, viewport.adapterName, area, chooseModel, chooseCatalogueDirectory,
                     relinkCatalog, backupCatalog, restoreCatalog) { state.showSettings(false) }
             } else if (culling != null) {
                 BoxWithConstraints(area) {

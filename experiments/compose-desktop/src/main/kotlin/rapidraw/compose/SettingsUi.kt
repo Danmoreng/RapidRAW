@@ -30,7 +30,7 @@ private enum class SettingsPage(val title: String) {
 
 @Composable
 internal fun SettingsScreen(
-    state: EditorState, workspace: WorkspaceUi, viewport: Container, modifier: Modifier,
+    state: EditorState, workspace: WorkspaceUi, viewport: Container, adapterName: String?, modifier: Modifier,
     chooseModel: () -> Unit, chooseCatalogueDirectory: (String) -> Unit,
     relinkCatalog: (CatalogRoot) -> Unit, backupCatalog: () -> Unit, restoreCatalog: () -> Unit, close: () -> Unit,
 ) {
@@ -60,6 +60,7 @@ internal fun SettingsScreen(
                         }
                     }
                     Detail("Applies to BM3D, content search and automatic masks. GPU failures fall back to CPU.")
+                    Detail(adapterName?.let { "Preview device: $it" } ?: "Preview device unavailable")
                 }
                 Island(Modifier.fillMaxWidth()) {
                     PanelTitle("RAW development")

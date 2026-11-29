@@ -120,6 +120,9 @@ internal class NativeViewport(
     private val onHealingFailure: (String) -> Unit,
     private val prepareContextMenu: () -> Boolean,
 ) {
+    var adapterName by mutableStateOf<String?>(null)
+        private set
+
     var contextMenuAnchor by mutableStateOf<AwtPoint?>(null)
         private set
 
@@ -745,6 +748,7 @@ internal class NativeViewport(
             } finally {
                 EventQueue.invokeLater {
                     workerActive = false
+                    adapterName = null
                     watchdog.stop()
                     if (closing) onClosed()
                 }
@@ -827,6 +831,8 @@ internal class NativeViewport(
         textureLimit = nativeCall { nativeImages.preview_texture_limit(preview) }
         val trace = System.getenv("RAPIDRAW_COMPOSE_TRACE") != null
         try {
+            val name = nativeCall { nativeImages.preview_adapter_name(preview).getString(0, "UTF-8") }
+            EventQueue.invokeLater { if (!closing) adapterName = name.takeIf(String::isNotBlank) }
             var uploaded: PreviewImage? = null
             var uploadedDenoised: DenoisedPreview? = null
             var healingUploaded: HealingPatch? = null

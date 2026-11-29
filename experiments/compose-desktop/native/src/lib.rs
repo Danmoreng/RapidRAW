@@ -1,4 +1,4 @@
-use std::ffi::{c_char, c_int, c_void};
+use std::ffi::{CString, c_char, c_int, c_void};
 use std::ptr;
 use std::slice;
 use std::sync::{
@@ -96,6 +96,7 @@ struct Preview {
     config: wgpu::SurfaceConfiguration,
     device: wgpu::Device,
     queue: wgpu::Queue,
+    adapter_name: CString,
     renderer: Renderer,
     picture: Picture,
     denoised: Option<Picture>,
@@ -237,6 +238,8 @@ impl Preview {
             config,
             device,
             queue,
+            adapter_name: CString::new(format!("{} ({:?})", info.name.replace('\0', ""), info.backend))
+                .unwrap_or_default(),
             renderer,
             picture,
             denoised: None,
@@ -711,6 +714,11 @@ unsafe extern "C" fn preview_upload_bm3d(
         }
         Ok(0)
     })
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn preview_adapter_name(preview: &Preview) -> *const c_char {
+    preview.adapter_name.as_ptr()
 }
 
 #[unsafe(no_mangle)]

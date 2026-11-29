@@ -71,6 +71,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -166,6 +167,7 @@ internal fun EditorScreen(
     chooseCatalogueDirectory: (String) -> Unit,
     chooseModel: () -> Unit,
     toggleFullscreen: () -> Unit,
+    onFrameDrawn: () -> Unit,
 ) {
     IslandsTheme(showEditedBadges = workspace.layout.showEditedBadges) {
         val colors = MaterialTheme.colorScheme
@@ -193,6 +195,10 @@ internal fun EditorScreen(
         }
         Column(
             modifier = Modifier.fillMaxSize().background(if (state.photoFullscreen) matte else colors.background)
+                .drawWithContent {
+                    drawContent()
+                    onFrameDrawn()
+                }
                 .onPreviewKeyEvent {
                     if (it.type == KeyEventType.KeyDown && it.key == Key.Escape && photoContext.sidebarRequest != null) {
                         photoContext.dismiss()
@@ -658,9 +664,10 @@ private fun PreviewPanel(
 ) {
     DisposableEffect(viewport) { onDispose(viewport::dismissContextMenu) }
     Island(modifier, padding = 5.dp, spacing = 2.dp) {
-        val message = state.gpuError ?: state.message
+        val message = viewport.status ?: state.gpuError ?: state.message
         EditorCommandBar(state, viewport.component, toggleFullscreen)
-        message?.let { Detail(it, error = state.gpuError != null) }
+        message?.let { Detail(it, error = viewport.status == null && state.gpuError != null) }
+        if (viewport.canRetry) Action("Retry preview", viewport::retry)
         Box(
             Modifier.weight(1f).fillMaxWidth().padding(horizontal = 3.dp).background(matte)
                 .onGloballyPositioned { viewport.place(it.boundsInRoot()) },

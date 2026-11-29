@@ -6,6 +6,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Rect
 import com.sun.jna.Memory
 import com.sun.jna.Native
+import com.sun.jna.Platform
 import com.sun.jna.Pointer
 import java.awt.Canvas
 import java.awt.Color
@@ -21,7 +22,6 @@ import java.awt.event.MouseEvent
 import java.awt.event.MouseWheelEvent
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
-import java.util.concurrent.atomic.AtomicLong
 import javax.swing.SwingUtilities
 import javax.swing.Timer
 import kotlin.concurrent.thread
@@ -135,7 +135,7 @@ internal data class ViewportState(
 }
 
 internal class NativeViewport(
-    private val onFailure: (String) -> Unit,
+    private val onFailure: (String?) -> Unit,
     private val onClosed: () -> Unit,
     private val onViewChange: (PreviewTransform) -> Unit,
     private val onCrop: (Crop) -> Unit,
@@ -150,8 +150,13 @@ internal class NativeViewport(
     private val onMaskStroke: (FloatArray, Edit) -> Unit,
     private val onHealingFailure: (String) -> Unit,
     private val prepareContextMenu: () -> Boolean,
+    private val startupTrace: (String) -> Unit,
 ) {
     var adapterName by mutableStateOf<String?>(null)
+        private set
+    var status by mutableStateOf<String?>(null)
+        private set
+    var canRetry by mutableStateOf(false)
         private set
 
     var contextMenuAnchor by mutableStateOf<AwtPoint?>(null)
@@ -218,13 +223,23 @@ internal class NativeViewport(
     }
     private var scopeSelection: ScopeSelection? = scopeProbe
     private val wake = Channel<Unit>(Channel.CONFLATED)
-    private val nativeSince = AtomicLong()
+    private data class NativeOperation(val label: String, val startedAt: Long)
+    private val activeOperation = AtomicReference<NativeOperation?>(null)
+    private var reportedOperation: NativeOperation? = null
     private val watchdog = Timer(500) {
-        val since = nativeSince.get()
-        if (since != 0L && System.nanoTime() - since > 5_000_000_000L) {
-            onFailure("Vulkan is not responding. Close RapidRAW and reopen once the GPU is available.")
+        val operation = activeOperation.get()
+        if (operation != null && operation !== reportedOperation &&
+            System.nanoTime() - operation.startedAt > 5_000_000_000L) {
+            reportedOperation = operation
+            status = "Waiting for the Vulkan preview…"
+            System.err.println("RapidRAW Vulkan is taking longer than expected: ${operation.label}")
         }
     }
+    private val frameRetry = Timer(150) { publish() }.apply { isRepeats = false }
+    private val deviceRetry = Timer(250) {
+        requestStart = true
+        publish()
+    }.apply { isRepeats = false }
     private var state = ViewportState()
     private var modalDim = 0f
     private val healingWorker = CoroutineScope(SupervisorJob() + Dispatchers.Default.limitedParallelism(1))
@@ -238,7 +253,9 @@ internal class NativeViewport(
     private var lastPan: Point? = null
     private var panPaneIndex = 0
     private var draggingSplit = false
-    private var started = false
+    private var requestStart = true
+    private var failedStarts = 0
+    private var firstFramePresented = false
     private var workerActive = false
     private var closing = false
 
@@ -255,16 +272,19 @@ internal class NativeViewport(
     }
 
     private val canvas: Canvas = object : Canvas() {
-        override fun paint(graphics: Graphics) = publish()
-        override fun update(graphics: Graphics) = publish()
+        override fun paint(graphics: Graphics) {
+            if (Platform.isWindows() && !firstFramePresented) {
+                graphics.color = background
+                graphics.fillRect(0, 0, width, height)
+            }
+            publish()
+        }
+        override fun update(graphics: Graphics) = paint(graphics)
     }.apply {
         background = Color(photoMatteChannel, photoMatteChannel, photoMatteChannel)
         isFocusable = false
         addHierarchyListener {
-            if (isShowing) {
-                start()
-                publish()
-            }
+            if (isShowing) publish() else pending.set(null)
         }
         addComponentListener(object : ComponentAdapter() {
             override fun componentResized(event: ComponentEvent) = publish()
@@ -761,6 +781,8 @@ internal class NativeViewport(
         cullHealing.forEach { it.update(null, null, HealingRecipe.Empty) }
         healingWorker.cancel()
         watchdog.stop()
+        frameRetry.stop()
+        deviceRetry.stop()
         pending.set(null)
         wake.cancel()
         if (!workerActive) {
@@ -778,40 +800,82 @@ internal class NativeViewport(
     }
 
     private fun start() {
-        if (closing || started) return
-        started = true
+        if (closing || workerActive || !requestStart) return
+        requestStart = false
+        canRetry = false
         // The editor hosts this Canvas for the lifetime of the window.
         val (window, clipWindow) = runCatching {
             Native.getComponentPointer(canvas) to Native.getComponentPointer(component)
         }.getOrElse {
-            onFailure("Could not obtain the native preview window.")
+            workerFinished(IllegalStateException("Could not obtain the native preview window.", it))
             return
         }
         workerActive = true
         watchdog.start()
         thread(name = "RapidRAW viewport", isDaemon = true) {
+            var failure: Throwable? = null
             try {
                 runViewport(window, clipWindow)
             } catch (_: CancellationException) {
                 // Closing the window cancels pending frames.
-            } catch (failure: Exception) {
-                reportFailure(failure)
-            } catch (failure: LinkageError) {
-                reportFailure(failure)
+            } catch (problem: Exception) {
+                failure = problem
+            } catch (problem: LinkageError) {
+                failure = problem
             } finally {
-                EventQueue.invokeLater {
-                    workerActive = false
-                    adapterName = null
-                    watchdog.stop()
-                    if (closing) onClosed()
-                }
+                EventQueue.invokeLater { workerFinished(failure) }
             }
         }
     }
 
-    private inline fun <T> nativeCall(action: () -> T): T {
-        nativeSince.set(System.nanoTime())
-        return try { action() } finally { nativeSince.set(0L) }
+    private fun workerFinished(failure: Throwable?) {
+        workerActive = false
+        adapterName = null
+        watchdog.stop()
+        status = null
+        reportedOperation = null
+        if (closing) {
+            onClosed()
+        } else if (failure != null) {
+            val message = failure.message ?: "The Vulkan viewport failed."
+            System.err.println("RapidRAW Vulkan preview failed: $message")
+            onFailure(message)
+            if (failure !is LinkageError && failedStarts < 2) {
+                failedStarts++
+                status = "Restarting the Vulkan preview…"
+                deviceRetry.initialDelay = 250 * failedStarts
+                deviceRetry.restart()
+            } else {
+                canRetry = true
+            }
+        }
+    }
+
+    fun retry() {
+        if (closing || !canRetry) return
+        failedStarts = 0
+        requestStart = true
+        publish()
+    }
+
+    fun redraw() = publish()
+
+    private inline fun <T> nativeCall(label: String = "preview update", action: () -> T): T {
+        val operation = NativeOperation(label, System.nanoTime())
+        activeOperation.set(operation)
+        return try { action() } finally {
+            activeOperation.set(null)
+            val elapsed = System.nanoTime() - operation.startedAt
+            if (elapsed >= 5_000_000_000L) {
+                System.err.println("RapidRAW Vulkan resumed from $label after ${elapsed / 1_000_000} ms")
+                EventQueue.invokeLater {
+                    if (reportedOperation === operation) {
+                        reportedOperation = null
+                        status = null
+                    }
+                }
+            }
+        }
     }
 
     private fun publish() {
@@ -844,13 +908,16 @@ internal class NativeViewport(
             (canvas.width * transform.scaleX).roundToInt(), (canvas.height * transform.scaleY).roundToInt(),
             state, System.nanoTime(), brushCursor, healing.patch, cullHealing.map { it.patch }, guide, modalDim, ticket,
         ))
+        start()
         wake.trySend(Unit)
     }
 
-    private fun reportFailure(failure: Throwable) {
+    private fun presented(preview: Pointer): Boolean {
+        if (nativeImages.preview_frame_presented(preview) != 0) return true
         EventQueue.invokeLater {
-            if (!closing) onFailure(failure.message ?: "The Vulkan viewport failed.")
+            if (!closing && canvas.isShowing) frameRetry.restart()
         }
+        return false
     }
 
     private fun drawCull(preview: Pointer, frame: Frame, cull: CullView, available: Point) {
@@ -878,7 +945,7 @@ internal class NativeViewport(
             positions[position + 1] = local.panX
             positions[position + 2] = local.panY
         }
-        checkNative(nativeCall {
+        checkNative(nativeCall("preview.draw_comparison") {
             nativeImages.preview_draw_cull(preview,
                 intArrayOf(frame.width, frame.height, frame.surfaceWidth, frame.surfaceHeight),
                 panes.size, rectangles, modes, edits, Edit.NATIVE_LENGTH.toLong(), positions, cull.focused)
@@ -898,8 +965,10 @@ internal class NativeViewport(
     }
 
     private fun runViewport(window: Pointer, clipWindow: Pointer) {
-        val preview = nativeCall { nativeImages.preview_create_v2(window, clipWindow, Luts.handle) }
+        startupTrace("Vulkan initialization started")
+        val preview = nativeCall("preview.create") { nativeImages.preview_create_v2(window, clipWindow, Luts.handle) }
             ?: error(nativeImages.image_error()?.takeIf { it.isNotBlank() } ?: "Could not initialize the Vulkan viewport.")
+        startupTrace("Vulkan initialized")
         textureLimit = nativeCall { nativeImages.preview_texture_limit(preview) }
         val trace = System.getenv("RAPIDRAW_COMPOSE_TRACE") != null
         val scopeDeviceActive = AtomicBoolean(true)
@@ -920,6 +989,26 @@ internal class NativeViewport(
             var lastScope: ScopeTicket? = null
             var drawn: Frame? = null
             var appliedModalDim = 0f
+            var initializedFrame = false
+            var photoPresented = false
+            fun recordPresentation(hasPhoto: Boolean) {
+                if (!initializedFrame) {
+                    initializedFrame = true
+                    startupTrace("First Vulkan frame")
+                    EventQueue.invokeLater {
+                        if (!closing) {
+                            firstFramePresented = true
+                            status = null
+                            onFailure(null)
+                        }
+                    }
+                }
+                if (!photoPresented && hasPhoto) {
+                    photoPresented = true
+                    startupTrace("First photo frame")
+                    EventQueue.invokeLater { failedStarts = 0 }
+                }
+            }
             runBlocking {
                 val histogramRequests = Channel<HistogramRequest>(Channel.CONFLATED)
                 val scopeRequests = Channel<ScopeTicket>(Channel.CONFLATED)
@@ -1096,6 +1185,8 @@ internal class NativeViewport(
                             }
                         }
                         drawCull(preview, frame, viewedCull, available)
+                        if (!presented(preview)) continue
+                        recordPresentation(viewedCull.previews.any { it.image != null })
                         drawn = frame
                         lastHistogram = null
                         continue
@@ -1144,7 +1235,7 @@ internal class NativeViewport(
                         brush?.x ?: horizon?.x1 ?: 0f, brush?.y ?: horizon?.y1 ?: 0f,
                         if (brush != null) brushRadius else horizon?.x2 ?: 0f, horizon?.y2 ?: 0f,
                     )
-                    checkNative(nativeCall { nativeImages.preview_draw_v4(
+                    checkNative(nativeCall("preview.draw") { nativeImages.preview_draw_v4(
                         preview, frame.width, frame.height, frame.surfaceWidth, frame.surfaceHeight, view.displayedEdit.native(), Edit.NATIVE_LENGTH.toLong(), position,
                         image?.mode ?: if (view.pattern) 1 else 0,
                         view.grid.viewFlag + (if (view.clipping) 2 else 0) +
@@ -1152,6 +1243,8 @@ internal class NativeViewport(
                             (if (frame.maskGuide == null) 0 else if (view.maskDrawing == MaskKind.Subject) 32 else 16),
                         view.comparison.code,
                     ) }, "Could not draw the Vulkan viewport.")
+                    if (!presented(preview)) continue
+                    recordPresentation(image != null)
                     drawn = frame
                     val sample = image?.let { HistogramRequest(it, view.denoised, view.edit, view.comparison, frame.healing, view.masks) }
                     if (sample != null && sample != lastHistogram) histogramRequests.trySend(sample)
@@ -1167,7 +1260,7 @@ internal class NativeViewport(
             }
         } finally {
             scopeDeviceActive.set(false)
-            nativeCall { nativeImages.preview_destroy(preview) }
+            nativeCall("preview.destroy") { nativeImages.preview_destroy(preview) }
         }
     }
 

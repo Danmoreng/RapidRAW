@@ -14,6 +14,7 @@ import kotlinx.serialization.json.jsonObject
 interface PreviewLibrary : Library {
     fun preview_create_v2(window: Pointer, clipWindow: Pointer, luts: Pointer): Pointer?
     fun preview_adapter_name(preview: Pointer): Pointer
+    fun preview_frame_presented(preview: Pointer): Int
     fun preview_upload(preview: Pointer, width: Int, height: Int, rgba: ByteArray, length: Int): Int
     fun preview_upload_camera(preview: Pointer, width: Int, height: Int, rgba: ByteArray, length: Int): Int
     fun preview_upload_raw(preview: Pointer, raw: Pointer): Int

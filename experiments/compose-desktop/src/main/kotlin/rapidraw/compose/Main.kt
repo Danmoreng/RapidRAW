@@ -16,6 +16,7 @@ import java.awt.Desktop
 import java.awt.Dimension
 import java.awt.EventQueue
 import java.awt.Frame
+import java.awt.Graphics
 import java.awt.GraphicsEnvironment
 import java.awt.Toolkit
 import java.awt.datatransfer.StringSelection
@@ -61,6 +62,11 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
 fun main(args: Array<String>) {
+    val startedAt = System.nanoTime()
+    val diagnostics = System.getenv("RAPIDRAW_VULKAN_DIAGNOSTICS") == "1"
+    val startupTrace: (String) -> Unit = { step ->
+        if (diagnostics) System.err.println("RapidRAW startup +${(System.nanoTime() - startedAt) / 1_000_000} ms: $step")
+    }
     if (!Platform.isWindows()) {
         check(System.getenv("DISPLAY")?.isNotBlank() == true) { "An X11 display is required on Linux." }
     }
@@ -80,7 +86,8 @@ fun main(args: Array<String>) {
         System.err.println("Could not load camera defaults: ${problem.message}")
         CameraDefaults(CameraDefaultSettings())
     }
-    EventQueue.invokeLater { openEditor(folder, layout, pattern, defaults) }
+    startupTrace("Workspace preferences read")
+    EventQueue.invokeLater { openEditor(folder, layout, pattern, defaults, startupTrace) }
 }
 
 internal enum class ExportFormat(val label: String, val extension: String, val code: Int) {
@@ -114,7 +121,11 @@ private fun enterPhotoFullscreen(window: JFrame): () -> Unit {
     }
 }
 
-private fun openEditor(initialFolder: Path?, layout: WorkspaceLayout, pattern: Boolean, defaults: CameraDefaults) {
+private fun openEditor(
+    initialFolder: Path?, layout: WorkspaceLayout, pattern: Boolean, defaults: CameraDefaults,
+    startupTrace: (String) -> Unit,
+) {
+    val windows = Platform.isWindows()
     val windowBackground = Color(windowBackgroundRgb)
     val window = JFrame("RapidRAW Compose").apply {
         background = windowBackground
@@ -141,6 +152,7 @@ private fun openEditor(initialFolder: Path?, layout: WorkspaceLayout, pattern: B
         onMaskStroke = { points, displayed -> state.paintMask(points, displayed) },
         onHealingFailure = { state.showNotice(it) },
         prepareContextMenu = { state.preparePreviewContext() },
+        startupTrace = startupTrace,
     )
     state = EditorState(viewport, pattern, defaults)
     val workspace = WorkspaceUi(layout)
@@ -236,18 +248,32 @@ private fun openEditor(initialFolder: Path?, layout: WorkspaceLayout, pattern: B
             state.semantic.configure(directory)
         }
     }
+    val firstComposeFrame = AtomicBoolean(false)
     val compose = ComposePanel().apply {
         background = windowBackground
         setContent {
             PlatformAlertDialogs {
                 CompositionLocalProvider(LocalPhotoContext provides photoContext, LocalShortcutFocus provides shortcutFocus) {
                     EditorScreen(state, viewport, workspace, exportUi, chooseFolder, chooseLut, chooseExportDestination, relinkCatalog,
-                        backupCatalog, restoreCatalog, chooseCatalogueDirectory, chooseModel, toggleFullscreen)
+                        backupCatalog, restoreCatalog, chooseCatalogueDirectory, chooseModel, toggleFullscreen,
+                        onFrameDrawn = {
+                            if (firstComposeFrame.compareAndSet(false, true)) {
+                                startupTrace("First Compose frame recorded")
+                            }
+                        })
                 }
             }
         }
     }
     window.contentPane = object : JLayeredPane() {
+        override fun paintComponent(graphics: Graphics) {
+            if (windows) {
+                graphics.color = background
+                graphics.fillRect(0, 0, width, height)
+            } else {
+                super.paintComponent(graphics)
+            }
+        }
         override fun doLayout() {
             compose.setBounds(0, 0, width, height)
         }
@@ -430,6 +456,8 @@ private fun openEditor(initialFolder: Path?, layout: WorkspaceLayout, pattern: B
         }
     }
     window.addWindowListener(object : WindowAdapter() {
+        override fun windowActivated(event: WindowEvent) = viewport.redraw()
+
         override fun windowClosing(event: WindowEvent) {
             if (closing || flushing || dialogs.active) return
             flushing = true
@@ -439,7 +467,15 @@ private fun openEditor(initialFolder: Path?, layout: WorkspaceLayout, pattern: B
             }
         }
     })
+    if (windows) {
+        // Realize Compose and its native child before displaying the window, so
+        // it inherits the editor background even before Skiko's first frame.
+        window.addNotify()
+        compose.background = windowBackground
+        window.validate()
+    }
     window.isVisible = true
+    startupTrace("Window shown")
     state.refreshViewport()
     initialFolder?.let { folder -> state.openFolder(folder, layout.photo.takeIf { folder == layout.folder }) }
 }

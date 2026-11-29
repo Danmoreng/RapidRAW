@@ -114,10 +114,11 @@ struct Preview {
     camera: Option<Picture>,
     cull: [Option<CullPicture>; MAX_CULL_PHOTOS],
     monitor: MonitorLut,
-    histogram: Histogram,
+    histogram: Option<Histogram>,
     scopes: Option<live_scopes::LiveScopes>,
     modal_dim: f32,
     configured: bool,
+    frame_presented: bool,
     device_lost: Arc<AtomicBool>,
     trace: bool,
     trace_vulkan_calls: bool,
@@ -195,15 +196,17 @@ impl Preview {
         trace_vulkan_calls: bool,
         luts: Option<SharedLuts>,
     ) -> Result<Self> {
-        let instance = vulkan_instance();
+        let instance = trace_vulkan(trace_vulkan_calls, "preview.instance", vulkan_instance);
         let window = PreviewWindow::new(window, clip_window)?;
         // The window connection and AWT Canvas peer remain alive until preview_destroy.
-        let surface = unsafe { window.surface(&instance) }?;
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            compatible_surface: Some(&surface),
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            ..Default::default()
-        }))?;
+        let surface = trace_vulkan(trace_vulkan_calls, "preview.surface", || unsafe { window.surface(&instance) })?;
+        let adapter = trace_vulkan(trace_vulkan_calls, "preview.adapter", || {
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                compatible_surface: Some(&surface),
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                ..Default::default()
+            }))
+        })?;
         let mut config = surface
             .get_default_config(&adapter, 1, 1)
             .ok_or_else(|| anyhow!("The Vulkan adapter cannot present to this window."))?;
@@ -218,11 +221,12 @@ impl Preview {
             "RapidRAW preview: {} ({:?}, {:?}, {} {}), {:?}",
             info.name, info.backend, info.device_type, info.driver, info.driver_info, config.format
         );
-        let (device, queue) =
+        let (device, queue) = trace_vulkan(trace_vulkan_calls, "preview.device", || {
             pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
                 required_limits: wgpu::Limits::default().using_resolution(adapter.limits()),
                 ..Default::default()
-            }))?;
+            }))
+        })?;
         let device_lost = Arc::new(AtomicBool::new(false));
         let lost = Arc::clone(&device_lost);
         device.set_device_lost_callback(move |_, message| {
@@ -231,10 +235,11 @@ impl Preview {
                 eprintln!("RapidRAW Vulkan device lost: {message}");
             }
         });
-        let monitor = MonitorLut::new(&window, &device, &queue);
-        let renderer = Renderer::new(&device, config.format, "fragment_main", luts);
+        let monitor = trace_vulkan(trace_vulkan_calls, "preview.monitor", || MonitorLut::new(&window, &device, &queue));
+        let renderer = trace_vulkan(trace_vulkan_calls, "preview.pipeline", || {
+            Renderer::new(&device, config.format, "fragment_main", luts)
+        });
         let reference = renderer.with_separate_parameters(&device);
-        let histogram = Histogram::new(&device);
         let picture = renderer.picture(
             &device,
             1,
@@ -258,10 +263,11 @@ impl Preview {
             cull: std::array::from_fn(|_| None),
             camera: None,
             monitor,
-            histogram,
+            histogram: None,
             scopes: None,
             modal_dim: 0.0,
             configured: false,
+            frame_presented: false,
             device_lost,
             trace: std::env::var_os("RAPIDRAW_COMPOSE_TRACE").is_some(),
             trace_vulkan_calls,
@@ -345,7 +351,7 @@ impl Preview {
     fn check_device(&self) -> Result<()> {
         ensure!(
             !self.device_lost.load(Ordering::Acquire),
-            "Vulkan device lost. Close RapidRAW and reopen once the GPU is available."
+            "The Vulkan preview device was lost."
         );
         Ok(())
     }
@@ -403,6 +409,7 @@ impl Preview {
         compare: Compare,
         cull: &[CullPane],
     ) -> Result<()> {
+        self.frame_presented = false;
         self.check_device()?;
         // Fetch new LUT assets before acquiring a presentation texture.
         let _ready_lut = self.renderer.prepare_preview_lut(edit.lut);
@@ -579,6 +586,7 @@ impl Preview {
             frame.present()
         });
         self.check_device()?;
+        self.frame_presented = true;
         if self.trace {
             let source = if !cull.is_empty() {
                 eprintln!(
@@ -648,6 +656,11 @@ unsafe extern "C" fn preview_upload(
     length: c_int,
 ) -> c_int {
     upload_raster(preview, width, height, rgba, length, SourceSlot::Primary)
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn preview_frame_presented(preview: &Preview) -> c_int {
+    c_int::from(preview.frame_presented)
 }
 
 #[unsafe(no_mangle)]
@@ -1069,7 +1082,10 @@ unsafe extern "C" fn preview_start_histogram_v3(
             mode,
         );
         trace_vulkan(preview.trace_vulkan_calls, "histogram.submit", || {
-            preview.histogram.start(
+            let histogram = preview.histogram.get_or_insert_with(|| {
+                trace_vulkan(preview.trace_vulkan_calls, "histogram.create", || Histogram::new(&preview.device))
+            });
+            histogram.start(
                 &preview.device,
                 &preview.queue,
                 &preview.renderer,
@@ -1093,10 +1109,9 @@ unsafe extern "C" fn preview_poll_histogram(
         );
         let preview = unsafe { &mut *preview };
         preview.check_device()?;
+        let Some(histogram) = preview.histogram.as_mut() else { return Ok(0) };
         let ready = trace_vulkan(preview.trace_vulkan_calls, "histogram.poll", || {
-            preview
-                .histogram
-                .poll(&preview.device, unsafe { &mut *destination })
+            histogram.poll(&preview.device, unsafe { &mut *destination })
         })?;
         Ok(i32::from(ready))
     })

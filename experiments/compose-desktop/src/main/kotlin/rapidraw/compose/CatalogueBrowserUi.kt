@@ -145,31 +145,6 @@ private fun EditAlbumDialog(browser: CatalogueBrowser, action: AlbumAction, albu
 }
 
 @Composable
-internal fun AlbumSelectionMenu(browser: CatalogueBrowser, selection: List<Photo>, viewport: Container, busy: Boolean) {
-    var open by remember { mutableStateOf(false) }
-    val active = browser.activeAlbum
-    if (browser.albums.isEmpty() || selection.none { it.catalogVersion != null }) return
-    Box {
-        Action("Album ▾", { open = true }, enabled = !browser.albumBusy && !busy, selected = open)
-        EditorDropdown(open, { open = false }, viewport, Modifier) {
-            if (active != null) {
-                EditorDropdownItem("Remove from this album", selected = false) {
-                    open = false
-                    browser.changeMembership(active.id, selection, add = false)
-                }
-            }
-            for (album in browser.albums) {
-                if (album.id == active?.id) continue
-                EditorDropdownItem("Add to ${album.name}", selected = false) {
-                    open = false
-                    browser.changeMembership(album.id, selection, add = true)
-                }
-            }
-        }
-    }
-}
-
-@Composable
 internal fun CatalogueResults(state: EditorState, size: GalleryThumbnailSize, focus: FocusRequester, modifier: Modifier) {
     val browser = state.catalogue
     if (browser.searchError != null || browser.photos.isEmpty() || browser.loading && browser.nextOffset == null) {

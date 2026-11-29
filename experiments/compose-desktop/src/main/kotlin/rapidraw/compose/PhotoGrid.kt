@@ -180,11 +180,10 @@ internal fun PhotoGrid(
                         }
                     }
                 }
-                GallerySelectionBar(state, viewport) { exportUi.open() }
+                GallerySelectionBar(state) { exportUi.open() }
             }
         }
     }
-    LaunchedEffect(Unit) { catalogue.refreshAlbums() }
     LaunchedEffect(metadataSearch) {
         if (metadataSearch) state.semantic.refresh()
         else catalogue.deactivate()
@@ -261,7 +260,7 @@ private fun GalleryFilters(state: EditorState, viewport: Container, modifier: Mo
 }
 
 @Composable
-private fun GallerySelectionBar(state: EditorState, viewport: Container, showExport: () -> Unit) {
+private fun GallerySelectionBar(state: EditorState, showExport: () -> Unit) {
     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -284,21 +283,14 @@ private fun GallerySelectionBar(state: EditorState, viewport: Container, showExp
         FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Detail(if (hidden == 0) "${targets.size} selected" else "${targets.size} selected ($hidden hidden)")
-            selectedPhoto?.takeIf { it.catalogVersion != null && it.available }?.let {
-                Action("Find similar", { search.findSimilar(it.id) })
-            }
             if (!crossFolder) {
                 Action("Compare photos", state::beginCulling, enabled = state.canCullSelection,
                     description = "Compare two to six selected photos")
-                GalleryFlagMenu(state, viewport)
-                OrganizePhotosMenu(state, targets, viewport)
-                EditMenu(state, viewport)
             } else if (!search.visible) {
                 Action("Compare photos", state::beginCatalogueCulling,
                     enabled = targets.size in 2..maxComparisonPhotos && targets.all(Photo::editable) && !state.catalogImporting,
                     description = "Compare two to six selected photos")
             }
-            AlbumSelectionMenu(catalogue, targets, viewport, state.catalogImporting)
             if (!search.visible && catalogue.scope != null && catalogue.nextOffset != null) {
                 Action(if (catalogue.loading) "Loading…" else "Load more", catalogue::loadMore, enabled = !catalogue.loading)
             }
@@ -308,24 +300,6 @@ private fun GallerySelectionBar(state: EditorState, viewport: Container, showExp
                 if (crossFolder) selectedPhoto?.let(state::openCataloguePhoto) else state.showLibrary(false)
             }, enabled = selectedPhoto != null && (!crossFolder || selectedPhoto.available) && !state.catalogImporting)
             Action("Export…", showExport, enabled = state.canExport, primary = true)
-        }
-    }
-}
-
-@Composable
-private fun GalleryFlagMenu(state: EditorState, viewport: Container) {
-    var open by remember { mutableStateOf(false) }
-    val current = if (state.markedPhotos.isEmpty()) state.selected?.let(state::flagOf)
-        else state.markedPhotos.map(state::flagOf).distinct().singleOrNull()
-    Box {
-        Action("Flag ▾", { open = true }, enabled = state.canApplyEdits, selected = open)
-        EditorDropdown(open, { open = false }, viewport, Modifier.width(144.dp)) {
-            for ((flag, label) in listOf(PhotoFlag.Pick to "Pick", PhotoFlag.Reject to "Reject", PhotoFlag.None to "Clear flag")) {
-                EditorDropdownItem(label, selected = flag == current) {
-                    open = false
-                    state.flagSelected(flag)
-                }
-            }
         }
     }
 }
@@ -434,46 +408,49 @@ private fun PhotoTable(state: EditorState, focus: FocusRequester, modifier: Modi
                     val organization = state.organizationOf(photo)
                     val active = photo.id in state.marked || (state.marked.isEmpty() && index == state.selectedIndex)
                     var modifiers by remember { mutableStateOf(false to false) }
-                    Row(
-                        Modifier.fillMaxWidth().height(if (organization.tags.isEmpty()) 28.dp else 38.dp).clip(RoundedCornerShape(5.dp))
-                            .background(if (active) colors.primary.copy(alpha = 0.15f) else Color.Transparent)
-                            .captureSelectionModifiers(photo.id) { modifiers = it }
-                            .combinedClickable(role = Role.Tab, onClick = {
-                                state.selectInGrid(index, modifiers.first, modifiers.second)
-                                modifiers = false to false
-                            }, onDoubleClick = {
-                                state.selectInGrid(index)
-                                state.showLibrary(false)
-                            }).semantics { selected = active }
-                            .padding(horizontal = 5.dp),
-                        horizontalArrangement = Arrangement.spacedBy(3.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        for (column in PhotoColumn.entries) {
-                            val value = when (column) {
-                                PhotoColumn.Name -> photo.name
-                                PhotoColumn.Captured -> metadata?.captureLabel
-                                PhotoColumn.Iso -> metadata?.iso?.toString()
-                                PhotoColumn.Aperture -> metadata?.apertureLabel
-                                PhotoColumn.Shutter -> metadata?.shutterLabel
-                                PhotoColumn.FocalLength -> metadata?.focalLengthLabel
-                            }
-                            val cell = Modifier.weight(photoColumnWeight(column))
-                            if (column == PhotoColumn.Name) {
-                                Column(cell) {
-                                    Row(verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                        ColorLabelDot(organization.color)
-                                        Text(photo.name, color = colors.onSurface, style = MaterialTheme.typography.bodySmall,
+                    val open = {
+                        state.selectInGrid(index)
+                        state.showLibrary(false)
+                    }
+                    PhotoContextArea(photo, open) {
+                        Row(
+                            Modifier.fillMaxWidth().height(if (organization.tags.isEmpty()) 28.dp else 38.dp).clip(RoundedCornerShape(5.dp))
+                                .background(if (active) colors.primary.copy(alpha = 0.15f) else Color.Transparent)
+                                .captureSelectionModifiers(photo.id) { modifiers = it }
+                                .combinedClickable(role = Role.Tab, onClick = {
+                                    state.selectInGrid(index, modifiers.first, modifiers.second)
+                                    modifiers = false to false
+                                }, onDoubleClick = open).semantics { selected = active }
+                                .padding(horizontal = 5.dp),
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            for (column in PhotoColumn.entries) {
+                                val value = when (column) {
+                                    PhotoColumn.Name -> photo.name
+                                    PhotoColumn.Captured -> metadata?.captureLabel
+                                    PhotoColumn.Iso -> metadata?.iso?.toString()
+                                    PhotoColumn.Aperture -> metadata?.apertureLabel
+                                    PhotoColumn.Shutter -> metadata?.shutterLabel
+                                    PhotoColumn.FocalLength -> metadata?.focalLengthLabel
+                                }
+                                val cell = Modifier.weight(photoColumnWeight(column))
+                                if (column == PhotoColumn.Name) {
+                                    Column(cell) {
+                                        Row(verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                            ColorLabelDot(organization.color)
+                                            Text(photo.name, color = colors.onSurface, style = MaterialTheme.typography.bodySmall,
+                                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                        if (organization.tags.isNotEmpty()) Text(organization.tags.joinToString(" · "),
+                                            color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelSmall,
                                             maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
-                                    if (organization.tags.isNotEmpty()) Text(organization.tags.joinToString(" · "),
-                                        color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelSmall,
-                                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                } else {
+                                    Text(value ?: "—", cell, color = colors.onSurfaceVariant,
+                                        style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
-                            } else {
-                                Text(value ?: "—", cell, color = colors.onSurfaceVariant,
-                                    style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }

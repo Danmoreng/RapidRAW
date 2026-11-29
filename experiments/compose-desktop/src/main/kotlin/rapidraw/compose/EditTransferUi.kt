@@ -30,11 +30,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import java.awt.Container
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private enum class EditDialog(val label: String) {
+internal enum class EditDialog(val label: String) {
     Copy("Copy edits"), Paste("Paste edits"), SavePreset("Save preset"), ApplyPreset("Apply preset"),
 }
 
@@ -187,7 +188,10 @@ private fun PresetBrowser(
 }
 
 @Composable
-private fun TransferDialog(state: EditorState, mode: EditDialog, close: () -> Unit) {
+internal fun TransferDialog(
+    state: EditorState, mode: EditDialog, sourcePhoto: Photo? = null, targetPhotos: List<Photo>? = null,
+    close: () -> Unit,
+) {
     val saving = mode == EditDialog.SavePreset
     val choosing = mode == EditDialog.ApplyPreset
     val applying = mode == EditDialog.Paste || choosing
@@ -195,7 +199,7 @@ private fun TransferDialog(state: EditorState, mode: EditDialog, close: () -> Un
         mutableStateOf(when (mode) {
             EditDialog.Paste -> state.copiedEdits
             EditDialog.ApplyPreset -> null
-            else -> EditSelection(state.edit, AdjustmentGroup.standard)
+            else -> if (sourcePhoto == null) EditSelection(state.edit, AdjustmentGroup.standard) else null
         })
     }
     var groups by remember(selection) { mutableStateOf(selection?.groups.orEmpty()) }
@@ -205,6 +209,18 @@ private fun TransferDialog(state: EditorState, mode: EditDialog, close: () -> Un
     var problem by remember(mode) { mutableStateOf<String?>(null) }
     var busy by remember(mode) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+
+    LaunchedEffect(sourcePhoto) {
+        if (sourcePhoto != null) {
+            try {
+                selection = EditSelection(state.photoEditForTransfer(sourcePhoto), AdjustmentGroup.standard)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                problem = failure.message ?: "Could not read edits."
+            }
+        }
+    }
 
     LaunchedEffect(mode) {
         if (choosing) {
@@ -222,7 +238,8 @@ private fun TransferDialog(state: EditorState, mode: EditDialog, close: () -> Un
     }
 
     val dismiss = { if (!busy) close() }
-    val eligibleTarget = if (marked) state.marked.isNotEmpty() else state.selected != null
+    val eligibleTarget = if (targetPhotos != null) state.canModifyPhotos(targetPhotos)
+        else if (marked) state.marked.isNotEmpty() else state.selected != null
     AlertDialog(
         onDismissRequest = dismiss,
         title = { Text(mode.label, style = MaterialTheme.typography.titleMedium) },
@@ -280,13 +297,15 @@ private fun TransferDialog(state: EditorState, mode: EditDialog, close: () -> Un
                         }
                     }
                 }
-                if (applying) {
+                if (applying && targetPhotos == null) {
                     Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                         Action("Current photo", { marked = false }, enabled = state.selected != null, selected = !marked)
                         Action("Marked (${state.marked.size})", { marked = true },
                             enabled = state.marked.isNotEmpty(), selected = marked)
                     }
                 }
+                if (targetPhotos != null) Detail(targetPhotos.singleOrNull()?.name ?: "${targetPhotos.size} photos")
+                if (sourcePhoto != null) Detail(if (selection == null && problem == null) "Loading edits…" else sourcePhoto.name)
                 problem?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
             }
         },
@@ -312,7 +331,8 @@ private fun TransferDialog(state: EditorState, mode: EditDialog, close: () -> Un
                             }
                         }
                         applying -> {
-                            state.applyEdits(transfer, marked)
+                            if (targetPhotos == null) state.applyEdits(transfer, marked)
+                            else state.applyEdits(transfer, targetPhotos)
                             close()
                         }
                         else -> {

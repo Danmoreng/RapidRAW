@@ -43,7 +43,7 @@ internal fun ColorLabelDot(label: PhotoColorLabel, accessible: Boolean = true) {
     Box(if (accessible) dot.semantics { contentDescription = "${label.label} color label" } else dot)
 }
 
-private data class TagEditor(val targets: List<PhotoId>, val tags: List<String>)
+internal data class TagEditor(val targets: List<PhotoId>, val tags: List<String>)
 
 @Composable
 internal fun OrganizePhotosMenu(
@@ -103,7 +103,7 @@ internal fun ColorLabelsFilter(state: EditorState, viewport: Container) {
 }
 
 @Composable
-private fun EditTagsDialog(state: EditorState, editor: TagEditor, close: () -> Unit) {
+internal fun EditTagsDialog(state: EditorState, editor: TagEditor, close: () -> Unit) {
     val batch = editor.targets.size > 1
     var mode by remember { mutableStateOf(if (batch) TagChange.Add else TagChange.Replace) }
     var input by remember { mutableStateOf(editor.tags.joinToString("\n")) }
@@ -129,7 +129,7 @@ private fun EditTagsDialog(state: EditorState, editor: TagEditor, close: () -> U
             Action("Apply", {
                 state.tagPhotos(editor.targets, tags, mode)
                 close()
-            }, enabled = state.canApplyEdits && if (batch) tags.isNotEmpty() else tags != editor.tags)
+            }, enabled = state.canChangePhotoEdits && if (batch) tags.isNotEmpty() else tags != editor.tags)
         },
     )
 }

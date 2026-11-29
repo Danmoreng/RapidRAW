@@ -1,5 +1,6 @@
 package rapidraw.compose
 
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -11,6 +12,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import com.sun.jna.Native
 import com.sun.jna.Platform
 import java.awt.Color
+import java.awt.Desktop
 import java.awt.Dimension
 import java.awt.EventQueue
 import java.awt.Frame
@@ -50,6 +52,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
 
 fun main(args: Array<String>) {
@@ -134,6 +137,7 @@ private fun openEditor(initialFolder: Path?, layout: WorkspaceLayout, pattern: B
     state = EditorState(viewport, pattern, defaults)
     val workspace = WorkspaceUi(layout)
     val exportUi = ExportUi(workspace)
+    val photoContext = PhotoContextUi(state, exportUi)
     var restoreFullscreen: (() -> Unit)? = null
     fun layoutWindow() {
         if (!window.isDisplayable) return
@@ -222,8 +226,10 @@ private fun openEditor(initialFolder: Path?, layout: WorkspaceLayout, pattern: B
         background = windowBackground
         setContent {
             PlatformAlertDialogs {
-                EditorScreen(state, viewport, workspace, exportUi, chooseFolder, chooseLut, chooseExportDestination, relinkCatalog,
-                    backupCatalog, restoreCatalog, chooseModel, toggleFullscreen)
+                CompositionLocalProvider(LocalPhotoContext provides photoContext) {
+                    EditorScreen(state, viewport, workspace, exportUi, chooseFolder, chooseLut, chooseExportDestination, relinkCatalog,
+                        backupCatalog, restoreCatalog, chooseModel, toggleFullscreen)
+                }
             }
         }
     }
@@ -589,14 +595,16 @@ internal class EditorState(
     val edit: Edit get() = session?.current?.edit ?: Edit(exposure = patternExposure)
     val canSave: Boolean get() = selected != null && session?.let { it.current != it.saved } == true && !saving && !cropping
     val canCopyEdits: Boolean get() = session != null && canAdjust && !cropping
-    val canApplyEdits: Boolean get() = !catalogImporting && (selected != null || marked.isNotEmpty()) &&
-        !applyingEdits && !changingCopies && !cropping && cullPhotos == null
+    val canChangePhotoEdits: Boolean get() = !catalogImporting && !applyingEdits && !changingCopies &&
+        !cropping && cullPhotos == null
+    val canApplyEdits: Boolean get() = canChangePhotoEdits && (selected != null || marked.isNotEmpty())
+    fun canModifyPhotos(photos: List<Photo>) = canChangePhotoEdits && photos.isNotEmpty() && photos.all(Photo::editable)
     val canPreviewPreset: Boolean get() = canApplyEdits && canCopyEdits && !libraryVisible &&
         !healingBrush && !pickingWhiteBalance
-    val canCreateCopy: Boolean get() = !catalogImporting && selected?.editable == true && !changingCopies && !saving &&
-        !applyingEdits && !cropping && cullPhotos == null
-    val canRemoveCopy: Boolean get() = canCreateCopy && (selected?.id?.copy ?: 0) > 0 &&
-        !saving && !applyingEdits && exportProgress == null
+    fun canCreateCopyOf(photo: Photo) = canChangePhotoEdits && photo.editable && !saving
+    fun canRemoveCopyOf(photo: Photo) = photo.id.copy > 0 && canCreateCopyOf(photo) && exportProgress == null
+    val canCreateCopy: Boolean get() = selected?.let(::canCreateCopyOf) == true
+    val canRemoveCopy: Boolean get() = selected?.let(::canRemoveCopyOf) == true
     private val saveAllPhotos: List<Photo> get() = if (cullFromCatalogue) cullPhotos.orEmpty() else folderPhotos
     val canSaveAll: Boolean get() = !saving && !cropping && saveAllPhotos.any { photo ->
         sessions[photo.id]?.let { it.current != it.saved } == true
@@ -1307,6 +1315,24 @@ internal class EditorState(
 
     fun showNotice(text: String) {
         notice = text
+    }
+
+    fun revealInFileManager(path: Path) {
+        io.launch(Dispatchers.IO) {
+            runCatching {
+                val file = path.toFile()
+                val desktop = Desktop.getDesktop()
+                if (Files.isDirectory(path)) desktop.open(file)
+                else {
+                    check(Files.isRegularFile(path)) { "The photo is offline." }
+                    val revealed = desktop.isSupported(Desktop.Action.BROWSE_FILE_DIR) &&
+                        runCatching { desktop.browseFileDirectory(file) }.isSuccess
+                    if (!revealed) desktop.open(file.parentFile)
+                }
+            }.onFailure {
+                EventQueue.invokeLater { if (!closed) showNotice("Could not open the location in the file manager.") }
+            }
+        }
     }
 
     fun focusPhoto() {
@@ -2122,13 +2148,16 @@ internal class EditorState(
     }
 
     fun createVirtualCopy() {
-        if (!canCreateCopy) return
-        val photo = selected ?: return
+        selected?.let(::createVirtualCopy)
+    }
+
+    fun createVirtualCopy(photo: Photo) {
+        if (!canCreateCopyOf(photo)) return
         val draft = sessions[photo.id]
         draft?.finish()
         val snapshot = draft?.let { SavedRecipe(it.committed, true, it.catalogVersion) }
         val generation = folderGeneration
-        val lastCopy = folderPhotos.filter { it.path == photo.path }.maxOf { it.id.copy }
+        val lastCopy = folderPhotos.filter { it.path == photo.path }.maxOfOrNull { it.id.copy } ?: photo.id.copy
         changingCopies = true
         io.launch(sidecarIo) {
             val result = runCatching {
@@ -2152,10 +2181,13 @@ internal class EditorState(
                 if (result.getOrNull()?.second?.version != null) catalogue.invalidate()
                 if (generation == folderGeneration) {
                     result.onSuccess { (id, saved) ->
+                        notice = "Created virtual copy ${id.copy}."
+                        if (photo.path.parent != folder) return@onSuccess
                         sessionFor(id, saved)
                         folderPhotos = folderPhotos + photo.copy(id = id, catalogVersion = saved.version).withSavedRecipe(saved)
+                        val previous = selected?.id
                         updateFilteredPhotos()
-                        if (selected?.id == photo.id) {
+                        if (previous == photo.id) {
                             val index = photos.indexOfFirst { it.id == id }
                             if (index >= 0) {
                                 if (libraryVisible) selectInGrid(index) else {
@@ -2164,7 +2196,6 @@ internal class EditorState(
                                 }
                             }
                         }
-                        notice = "Created virtual copy ${id.copy}."
                     }.onFailure { notice = it.message ?: "Could not create the virtual copy." }
                 }
                 if (afterFlush != null) savePendingEdits()
@@ -2174,13 +2205,17 @@ internal class EditorState(
     }
 
     fun removeVirtualCopy(id: PhotoId) {
-        if (id.copy <= 0 || changingCopies || folderPhotos.none { it.id == id }) return
-        if (saving || applyingEdits || cropping || cullPhotos != null || exportProgress != null) {
+        folderPhotos.firstOrNull { it.id == id }?.let(::removeVirtualCopy)
+    }
+
+    fun removeVirtualCopy(photo: Photo) {
+        if (!canRemoveCopyOf(photo)) {
             notice = "Wait for the current edit to finish before removing the copy."
             return
         }
+        val id = photo.id
         val generation = folderGeneration
-        val expected = sessions[id]?.catalogVersion ?: folderPhotos.first { it.id == id }.catalogVersion
+        val expected = sessions[id]?.catalogVersion ?: photo.catalogVersion
         changingCopies = true
         saving = true
         io.launch(sidecarIo) {
@@ -2291,6 +2326,10 @@ internal class EditorState(
         notice = "Edits copied."
     }
 
+    suspend fun photoEditForTransfer(photo: Photo): Edit {
+        return sessions[photo.id]?.current?.edit ?: withContext(sidecarIo) { loadPhotoRecipe(photo.id).recipe.edit }
+    }
+
     fun previewPreset(photo: PhotoId, selection: EditSelection?) {
         val next = if (selection == null) {
             if (presetPreview?.first != photo) return
@@ -2328,9 +2367,12 @@ internal class EditorState(
     }
 
     fun applyEdits(selection: EditSelection, toMarked: Boolean) {
-        if (!canApplyEdits || selection.groups.isEmpty()) return
         val targets = if (toMarked) folderPhotos.filter { it.id in marked } else listOfNotNull(selected)
-        if (targets.isEmpty()) return
+        applyEdits(selection, targets)
+    }
+
+    fun applyEdits(selection: EditSelection, targets: List<Photo>) {
+        if (!canModifyPhotos(targets) || selection.groups.isEmpty()) return
         val generation = folderGeneration
         applyingEdits = true
         notice = null

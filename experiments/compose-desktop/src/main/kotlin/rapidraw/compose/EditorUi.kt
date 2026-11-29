@@ -1113,7 +1113,7 @@ private fun AdjustmentPanel(
                     }
                 }
             }
-            PhotoAnalysis(viewport)
+            HistogramPlot(histogram)
         }
 
         val requestedPage = workspace.layout.adjustmentPage

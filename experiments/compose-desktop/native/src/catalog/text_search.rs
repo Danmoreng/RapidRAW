@@ -79,6 +79,7 @@ impl Catalog {
              JOIN root_binding b ON b.root_id = a.root_id AND b.installation = ?1 AND b.platform = ?2
              LEFT JOIN asset_observation o ON o.asset_id = a.id AND o.installation = ?1 AND o.platform = ?2
              LEFT JOIN asset_exif e ON e.asset_id = a.id
+             LEFT JOIN asset_description d ON d.asset_id = a.id
              LEFT JOIN album_member m ON m.album_id = ?3 AND m.variant_id = v.id
              WHERE v.deleted_at IS NULL AND (?3 IS NULL OR m.album_id IS NOT NULL)
                AND v.rating >= ?4 AND (?5 IS NULL OR v.flag = ?5) AND (NOT ?6 OR v.flag != 2)
@@ -87,6 +88,8 @@ impl Catalog {
                AND (?9 IS NULL OR e.camera = ?9) AND (?10 IS NULL OR e.lens = ?10)
                AND (?11 = '' OR instr(a.filename_folded, ?11) > 0 OR instr(e.capture_date, ?11) > 0
                             OR instr(lower(e.camera), ?11) > 0 OR instr(lower(e.lens), ?11) > 0
+                            OR instr(lower(d.title), ?11) > 0 OR instr(lower(d.author), ?11) > 0
+                            OR instr(lower(d.copyright), ?11) > 0 OR instr(lower(d.comment), ?11) > 0
                             OR EXISTS (SELECT 1 FROM assigned_tag t WHERE t.variant_id = v.id
                                        AND t.accepted = 1 AND instr(t.canonical, ?11) > 0)
                             OR (?12 IS NOT NULL AND v.id IN (

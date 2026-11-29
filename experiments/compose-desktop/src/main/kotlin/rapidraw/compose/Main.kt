@@ -701,6 +701,14 @@ internal class EditorState(
         !cropping && cullPhotos == null
     val canApplyEdits: Boolean get() = canChangePhotoEdits && (selected != null || marked.isNotEmpty())
     fun canModifyPhotos(photos: List<Photo>) = canChangePhotoEdits && photos.isNotEmpty() && photos.all(Photo::editable)
+
+    suspend fun photoDescription(variant: Long) = withContext(Dispatchers.IO) { catalog.photoDescription(variant) }
+
+    suspend fun updatePhotoDescription(variants: List<Long>, changes: Map<DescriptionField, String>) {
+        val count = withContext(Dispatchers.IO) { catalog.updatePhotoDescription(variants, changes) }
+        catalogue.invalidate()
+        showNotice(if (count == 1) "Updated metadata for 1 photo." else "Updated metadata for $count photos.")
+    }
     val canPreviewPreset: Boolean get() = canApplyEdits && canCopyEdits && !libraryVisible &&
         !healingBrush && !pickingWhiteBalance
     fun canCreateCopyOf(photo: Photo) = canChangePhotoEdits && photo.editable && !saving

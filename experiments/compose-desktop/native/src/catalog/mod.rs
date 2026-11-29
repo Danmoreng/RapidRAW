@@ -17,6 +17,7 @@ use crate::raw::{ffi_result, ffi_string};
 mod albums;
 mod backup;
 mod conflicts;
+mod description;
 mod exif;
 mod folder;
 mod imported_photo;
@@ -28,7 +29,7 @@ mod semantic_index;
 mod text_search;
 
 const APPLICATION_ID: i64 = 0x5252_4157;
-const SCHEMA_VERSION: i64 = 7;
+const SCHEMA_VERSION: i64 = 8;
 const MINIMUM_WAL_SQLITE: i32 = 3_051_003;
 const PLATFORM: &str = if cfg!(windows) { "windows" } else { "linux" };
 const SCHEMA: &str = include_str!("schema.sql");
@@ -38,6 +39,7 @@ const V4: &str = include_str!("schema_v4.sql");
 const V5: &str = include_str!("schema_v5.sql");
 const V6: &str = include_str!("schema_v6.sql");
 const V7: &str = include_str!("schema_v7.sql");
+const V8: &str = include_str!("schema_v8.sql");
 
 pub(crate) struct Catalog {
     connection: Mutex<Connection>,
@@ -87,6 +89,13 @@ enum Request {
         limit: u32,
         #[serde(default)]
         filter: text_search::MetadataFilter,
+    },
+    PhotoDescription {
+        variant: i64,
+    },
+    UpdatePhotoDescription {
+        variants: Vec<i64>,
+        fields: description::PhotoDescription,
     },
     PlanImport {
         path: String,
@@ -255,6 +264,12 @@ impl Catalog {
                 limit,
                 filter,
             } => serde_json::to_value(self.list_metadata(offset, limit, filter)?)?,
+            Request::PhotoDescription { variant } => {
+                serde_json::to_value(self.photo_description(variant)?)?
+            }
+            Request::UpdatePhotoDescription { variants, fields } => {
+                serde_json::to_value(self.update_photo_description(variants, fields)?)?
+            }
             Request::PlanImport { path } => {
                 serde_json::to_value(inventory::scan(Path::new(&path))?.plan())?
             }
@@ -375,6 +390,9 @@ fn prepare_schema(connection: &mut Connection) -> Result<()> {
     }
     if current < 7 {
         transaction.execute_batch(V7)?;
+    }
+    if current < 8 {
+        transaction.execute_batch(V8)?;
     }
     transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     transaction.commit()?;

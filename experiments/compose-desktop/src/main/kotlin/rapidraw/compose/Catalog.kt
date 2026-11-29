@@ -126,6 +126,17 @@ internal class Catalog(private val directory: Path? = null) : AutoCloseable {
         }
     }
 
+    fun photoDescription(variant: Long): Map<DescriptionField, String> =
+        request("photo_description") { put("variant", variant) }.jsonObject.let { values ->
+            DescriptionField.entries.mapNotNull { field -> values.optionalText(field.key)?.let { field to it } }.toMap()
+        }
+
+    fun updatePhotoDescription(variants: List<Long>, changes: Map<DescriptionField, String>): Int =
+        request("update_photo_description") {
+            put("variants", buildJsonArray { variants.forEach { add(JsonPrimitive(it)) } })
+            put("fields", buildJsonObject { changes.forEach { (field, value) -> put(field.key, value) } })
+        }.jsonPrimitive.int
+
     fun metadata(offset: Int, query: String, filters: CatalogFilters): MetadataPage {
         val page = request("list_metadata") {
             put("offset", offset)

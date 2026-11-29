@@ -275,6 +275,10 @@ private fun GallerySelectionBar(state: EditorState, showExport: () -> Unit) {
         FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Detail(if (hidden == 0) "${targets.size} selected" else "${targets.size} selected ($hidden hidden)")
+            if (state.copiedEdits != null && targets.isNotEmpty()) {
+                val photoContext = LocalPhotoContext.current
+                Action("Paste edits…", { photoContext.paste(targets) }, enabled = state.canModifyPhotos(targets))
+            }
             if (!crossFolder) {
                 Action("Compare photos", state::beginCulling, enabled = state.canCullSelection,
                     description = "Compare two to six selected photos")

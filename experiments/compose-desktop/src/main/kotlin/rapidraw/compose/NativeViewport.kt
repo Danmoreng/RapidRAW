@@ -248,8 +248,9 @@ internal class NativeViewport(
         private set
 
     fun selectScope(selection: ScopeSelection?) {
-        if (scopeSelection == selection) return
-        scopeSelection = selection
+        val requested = selection ?: scopeProbe
+        if (scopeSelection == requested) return
+        scopeSelection = requested
         scope = null
         publish()
     }

@@ -14,7 +14,11 @@ import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -24,10 +28,18 @@ import java.awt.datatransfer.StringSelection
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private val photoInfoDispatcher = Dispatchers.IO.limitedParallelism(1)
 private data class LoadedInfo(val details: PhotoInfoMetadata, val basic: PhotoMetadata?)
+
+internal enum class DescriptionField(val label: String, val key: String, val embedded: (PhotoInfoMetadata) -> String?) {
+    Title("Title", "title", PhotoInfoMetadata::title),
+    Author("Author", "author", PhotoInfoMetadata::author),
+    Copyright("Copyright", "copyright", PhotoInfoMetadata::copyright),
+    Comment("Comment", "comment", PhotoInfoMetadata::comment),
+}
 
 @Composable
 internal fun LibraryPagePicker(workspace: WorkspaceUi, onSelect: (LibraryPage) -> Unit) {
@@ -86,10 +98,6 @@ internal fun PhotoInfoPanel(
                         ?.let { "${it.sourceWidth} × ${it.sourceHeight}" })
                     InfoValue("File size", extended?.sourceBytes?.let { String.format(Locale.ROOT, "%.1f MiB", it / 1048576.0) })
                     InfoValue("File", single.path.toString(), maxLines = 2)
-                    InfoValue("Author", extended?.author)
-                    InfoValue("Title", extended?.title)
-                    InfoValue("Copyright", extended?.copyright)
-                    InfoValue("Comment", extended?.comment)
                     extended?.coordinates?.let { InfoValue("GPS", it) }
                 }
             }
@@ -100,6 +108,7 @@ internal fun PhotoInfoPanel(
                     .onFailure { state.showNotice("Could not copy the GPS coordinates.") }
             })
         }
+        PhotoDescriptionPanel(state, photos, extended)
         PanelTitle("Organization")
         val stars = photos.map(state::ratingOf).distinct().singleOrNull()
         InfoValue("Rating", stars?.let { "$it / 5" } ?: "Mixed")
@@ -129,6 +138,80 @@ internal fun PhotoInfoPanel(
             }
         }
     }
+}
+
+@Composable
+private fun PhotoDescriptionPanel(state: EditorState, photos: List<Photo>, embedded: PhotoInfoMetadata?) {
+    val variants = photos.mapNotNull { it.catalogVersion?.variant }
+    val single = variants.singleOrNull()?.takeIf { photos.size == 1 }
+    val coroutine = rememberCoroutineScope()
+    var editing by remember(photos.map(Photo::id)) { mutableStateOf(false) }
+    var fields by remember(photos.map(Photo::id)) { mutableStateOf(emptyMap<DescriptionField, String>()) }
+    var busy by remember { mutableStateOf(false) }
+    var problem by remember(variants) { mutableStateOf<String?>(null) }
+    var revision by remember { mutableStateOf(0) }
+    val overrides by produceState<Map<DescriptionField, String>?>(null, single, revision) {
+        value = null
+        if (single != null) {
+            try {
+                value = state.photoDescription(single)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                problem = failure.message ?: "Could not read catalogue metadata."
+            }
+        }
+    }
+    fun current(field: DescriptionField) = overrides?.get(field) ?: embedded?.let(field.embedded)
+
+    if (!editing) {
+        if (photos.size == 1) SelectionContainer {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                for (field in DescriptionField.entries) InfoValue(field.label, current(field))
+            }
+        }
+        if (variants.size == photos.size) {
+            Action("Edit metadata…", {
+                fields = emptyMap()
+                problem = null
+                editing = true
+            }, enabled = !busy && !state.catalogImporting && (single == null || overrides != null))
+        }
+    } else {
+        PanelTitle("Edit metadata")
+        if (photos.size > 1) Detail("Choose which fields to replace on all ${photos.size} selected photos.")
+        for (field in DescriptionField.entries) {
+            val selected = field in fields
+            CompactCheckOption(field.label, selected, { checked ->
+                fields = if (checked) fields + (field to current(field).orEmpty()) else fields - field
+            }, enabled = !busy)
+            if (selected) CompactTextField(fields.getValue(field), { fields = fields + (field to it.take(4096)) },
+                "New ${field.label.lowercase(Locale.ROOT)}", placeholder = "Empty clears this field",
+                enabled = !busy, maxLines = if (field == DescriptionField.Comment) 4 else 1)
+        }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            Action(if (busy) "Saving…" else "Apply", {
+                busy = true
+                problem = null
+                val updates = fields
+                coroutine.launch {
+                    try {
+                        state.updatePhotoDescription(variants, updates)
+                        revision++
+                        editing = false
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (failure: Exception) {
+                        problem = failure.message ?: "Could not update catalogue metadata."
+                    } finally {
+                        busy = false
+                    }
+                }
+            }, enabled = fields.isNotEmpty() && !busy && !state.catalogImporting, primary = true)
+            Action("Cancel", { editing = false }, enabled = !busy)
+        }
+    }
+    problem?.let { Detail(it, error = true) }
 }
 
 @Composable

@@ -12,4 +12,4 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "rapidraw-compose-preview"
+rootProject.name = "rapidraw-compose"

@@ -1,4 +1,4 @@
-# RapidRAW Compose Desktop
+# RapidRAW Compose
 
 The editor combines a folder library and filmstrip with a native photo viewport. It uses the original RapidRAW dark palette and an Islands layout based on [DiffusionDesk at cda0ebc](https://github.com/Danmoreng/diffusion-desk/tree/cda0ebcfaf61ca77c48f8aabae84208496524d81).
 

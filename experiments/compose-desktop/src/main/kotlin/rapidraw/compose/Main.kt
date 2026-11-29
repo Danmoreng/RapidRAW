@@ -113,7 +113,7 @@ private fun enterPhotoFullscreen(window: JFrame): () -> Unit {
 
 private fun openEditor(initialFolder: Path?, layout: WorkspaceLayout, pattern: Boolean, defaults: CameraDefaults) {
     val windowBackground = Color(windowBackgroundRgb)
-    val window = JFrame("RapidRAW Compose Desktop").apply {
+    val window = JFrame("RapidRAW Compose").apply {
         background = windowBackground
         rootPane.background = windowBackground
         iconImages = listOf("32x32.png", "64x64.png", "icon.png").map { name ->

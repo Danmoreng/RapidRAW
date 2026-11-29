@@ -608,7 +608,7 @@ impl Preview {
                 "{source}: presented {width}x{height} at {:+.2} EV mode={mode}, compare={}, grid={}, zoom={}, {:.2} ms on render thread",
                 edit.exposure,
                 compare as u32,
-                viewing.guides,
+                viewing.grid,
                 viewing.zoom,
                 start.elapsed().as_secs_f64() * 1000.0
             );
@@ -984,17 +984,23 @@ unsafe extern "C" fn preview_draw_v4(
         let horizontal = compare.horizontal();
         let wipe = horizontal || matches!(compare, Compare::BeforeSplit | Compare::CameraSplit);
         let limit = if horizontal { height } else { width };
+        let grid = match (view_flags >> 7) & 0xf {
+            // Keep the old grid flags readable for callers supplying no enum value.
+            0 if right > left && bottom > top => u8::from(view_flags & 64 == 0),
+            0 => u8::from(view_flags & 1 != 0),
+            code @ 1..=8 => (code - 1) as u8,
+            _ => 0,
+        };
         let viewing = Viewing {
             zoom,
             pan: [x, y],
             draft: [left, top, right, bottom],
             horizon: [x1, y1, x2, y2],
-            guides: view_flags & 1 != 0,
+            grid,
             clipping: view_flags & 2 != 0,
             drawing_perspective: view_flags & 4 != 0,
             brush: view_flags & 8 != 0,
             mask_guide: if view_flags & 32 != 0 { 2 } else { u8::from(view_flags & 16 != 0) },
-            hide_crop_grid: view_flags & 64 != 0,
             split: (wipe && split >= 1.0 && split < limit as f32).then_some(split as u32),
             split_horizontal: horizontal,
             ..Default::default()

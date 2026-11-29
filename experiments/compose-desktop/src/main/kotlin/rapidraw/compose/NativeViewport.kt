@@ -83,6 +83,21 @@ internal data class PhotoScope(
     }
 }
 
+internal enum class CompositionGrid(val label: String, private val code: Int) {
+    None("No grid", 0),
+    Thirds("3 × 3", 1),
+    Fine("6 × 6", 2),
+    GoldenRatio("Golden ratio", 3),
+    SpiralBottomRight("Golden spiral · lower right", 4),
+    SpiralBottomLeft("Golden spiral · lower left", 5),
+    SpiralTopRight("Golden spiral · upper right", 6),
+    SpiralTopLeft("Golden spiral · upper left", 7),
+    ;
+
+    // preview_draw_v4 reserves bits 7–10 for a grid code plus one.
+    val viewFlag: Int get() = (code + 1) shl 7
+}
+
 internal data class ViewportState(
     val image: PreviewImage? = null,
     val denoised: DenoisedPreview? = null,
@@ -96,8 +111,7 @@ internal data class ViewportState(
     val maskDrawing: MaskKind? = null,
     val brushRadius: Float? = null,
     val findingHealingSource: Boolean = false,
-    val guides: Boolean = false,
-    val showCropGrid: Boolean = true,
+    val grid: CompositionGrid = CompositionGrid.None,
     val clipping: Boolean = false,
     val transform: PreviewTransform = PreviewTransform(),
     val cropping: Boolean = false,
@@ -1133,10 +1147,9 @@ internal class NativeViewport(
                     checkNative(nativeCall { nativeImages.preview_draw_v4(
                         preview, frame.width, frame.height, frame.surfaceWidth, frame.surfaceHeight, view.displayedEdit.native(), Edit.NATIVE_LENGTH.toLong(), position,
                         image?.mode ?: if (view.pattern) 1 else 0,
-                        (if (view.guides) 1 else 0) + (if (view.clipping) 2 else 0) +
+                        view.grid.viewFlag + (if (view.clipping) 2 else 0) +
                             (if (view.drawingPerspective) 4 else 0) + (if (brushRadius > 0f) 8 else 0) +
-                            (if (frame.maskGuide == null) 0 else if (view.maskDrawing == MaskKind.Subject) 32 else 16) +
-                            (if (view.showCropGrid) 0 else 64),
+                            (if (frame.maskGuide == null) 0 else if (view.maskDrawing == MaskKind.Subject) 32 else 16),
                         view.comparison.code,
                     ) }, "Could not draw the Vulkan viewport.")
                     drawn = frame

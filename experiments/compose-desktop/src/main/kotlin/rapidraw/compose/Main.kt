@@ -587,8 +587,9 @@ internal class EditorState(
     private var cameraPixels by mutableStateOf<PreviewPixels?>(null)
     var pattern by mutableStateOf(testPattern)
         private set
-    var guides by mutableStateOf(false)
-        private set
+    private var previewGrid by mutableStateOf(CompositionGrid.None)
+    private var cropGrid by mutableStateOf(CompositionGrid.None)
+    val compositionGrid get() = if (cropping) cropGrid else previewGrid
     var clipping by mutableStateOf(false)
         private set
     var viewTransform by mutableStateOf(PreviewTransform())
@@ -600,8 +601,6 @@ internal class EditorState(
     val camera: Boolean get() = comparison == Comparison.Camera && cameraPixels != null
     val cameraLoading: Boolean get() = comparison.camera && cameraPixels == null
     var cropDraft by mutableStateOf<CropDraft?>(null)
-        private set
-    var showCropGrid by mutableStateOf(true)
         private set
     private var straightenJob by mutableStateOf<Job?>(null)
     val straightening get() = straightenJob != null
@@ -2721,8 +2720,9 @@ internal class EditorState(
         request.cancel()
     }
 
-    fun toggleGuides() {
-        guides = !guides
+    fun selectGrid(grid: CompositionGrid) {
+        if (compositionGrid == grid || drawingPerspective) return
+        if (cropping) cropGrid = grid else previewGrid = grid
         refreshViewport()
     }
 
@@ -2839,11 +2839,6 @@ internal class EditorState(
             draft.crop.oriented(draft.turns).withAspect(ratio).unrotated(draft.turns)
         } else draft.crop
         replaceCropDraft(draft.copy(crop = bounded, aspect = aspect.oriented(draft.turns)))
-        refreshViewport()
-    }
-
-    fun toggleCropGrid() {
-        showCropGrid = !showCropGrid
         refreshViewport()
     }
 
@@ -3146,8 +3141,7 @@ internal class EditorState(
             maskDrawing = maskTool,
             brushRadius = if (maskTool == MaskKind.Brush) maskRadius else brushRadius.takeIf { healingBrush },
             findingHealingSource = findingHealingSource,
-            guides = guides,
-            showCropGrid = showCropGrid,
+            grid = if (drawingPerspective) CompositionGrid.None else compositionGrid,
             clipping = clipping,
             transform = if (fitPreview) PreviewTransform() else viewTransform,
             cropping = draft != null,

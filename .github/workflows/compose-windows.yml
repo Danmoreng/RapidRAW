@@ -3,7 +3,7 @@ name: Compose Windows Portable
 on:
   workflow_dispatch:
   push:
-    branches: [experiment/compose-desktop]
+    branches: [rapidraw-compose]
     paths:
       - 'experiments/compose-desktop/**'
       - 'src-tauri/**'

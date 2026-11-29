@@ -322,7 +322,7 @@ private fun EditorCommandBar(
     state: EditorState, viewport: Container, toggleFullscreen: () -> Unit,
 ) {
     BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 3.dp, vertical = 2.dp)) {
-        val flank = if (maxWidth >= 530.dp) Modifier.width(202.dp) else Modifier
+        val flank = if (maxWidth >= 500.dp) Modifier.width(176.dp) else Modifier
         val compactZoom = maxWidth < 360.dp
         Row(
             Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -331,12 +331,7 @@ private fun EditorCommandBar(
             Row(flank, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (!state.pattern) {
                     EditorIconButton(EditorIcon.Gallery, "Back to gallery", { state.showLibrary(true) }, enabled = !state.cropping)
-                    ComparisonMenu(state, viewport)
-                    ZoomMenu(state.viewTransform.zoom, viewport, state::setZoom,
-                        iconButton = true, enabled = state.canZoom, showValue = !compactZoom)
                 }
-                CompactCheckOption("Grid", state.guides, { state.toggleGuides() },
-                    enabled = !state.cropping && (state.canZoom || state.canAdjust), modifier = Modifier)
             }
             Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
                 PanelTitle(state.selected?.name ?: if (state.pattern) "GPU test pattern" else "Preview",
@@ -354,6 +349,12 @@ private fun EditorCommandBar(
                 }
             }
             Row(flank, horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End)) {
+                if (!state.pattern) {
+                    ComparisonMenu(state, viewport)
+                    ZoomMenu(state.viewTransform.zoom, viewport, state::setZoom,
+                        iconButton = true, enabled = state.canZoom, showValue = !compactZoom)
+                }
+                GridMenu(state, viewport)
                 EditorIconButton(EditorIcon.Fullscreen,
                     "View photo fullscreen (${EditorShortcuts.Fullscreen.hint}). Press Esc to exit",
                     toggleFullscreen, enabled = state.canShowPhotoFullscreen)
@@ -833,6 +834,25 @@ private fun ComparisonMenu(state: EditorState, photoViewport: Container) {
 }
 
 @Composable
+private fun GridMenu(state: EditorState, photoViewport: Container) {
+    val grid = state.compositionGrid
+    val enabled = !state.drawingPerspective && (state.canZoom || state.canAdjust || state.cropping)
+    var expanded by remember(state.cropping, state.selected?.id, enabled) { mutableStateOf(false) }
+    Box {
+        EditorIconButton(EditorIcon.Grid, "Composition grid, ${grid.label}", { expanded = !expanded },
+            enabled = enabled, selected = expanded || grid != CompositionGrid.None)
+        EditorDropdown(expanded, { expanded = false }, photoViewport, Modifier.width(196.dp)) {
+            for (option in CompositionGrid.entries) {
+                EditorDropdownItem(option.label, selected = grid == option) {
+                    expanded = false
+                    state.selectGrid(option)
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun ZoomMenu(
     zoom: Float, photoViewport: Container, setZoom: (Float) -> Unit, iconButton: Boolean = false,
     enabled: Boolean = true, showValue: Boolean = true,
@@ -1015,8 +1035,6 @@ private fun CropControls(state: EditorState, workspace: WorkspaceUi, crop: CropD
         }
         PanelTitle("Dimensions")
         CropDimensionFields(state)
-        PanelTitle("Grid")
-        CompactCheckOption("Thirds grid", state.showCropGrid, { state.toggleCropGrid() })
         PanelTitle("Straighten")
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp),
             verticalArrangement = Arrangement.spacedBy(3.dp)) {

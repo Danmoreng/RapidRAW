@@ -588,9 +588,49 @@ fn display_color(color: vec3f) -> vec3f {
     return srgb_to_linear(monitor_encoded);
 }
 
-fn thirds(uv: vec2f, extent: vec2f) -> f32 {
-    let distance = min(abs(uv - vec2f(1.0 / 3.0)), abs(uv - vec2f(2.0 / 3.0))) * extent;
-    return 1.0 - smoothstep(0.2, 1.4, min(distance.x, distance.y));
+const GOLDEN_RATIO: f32 = 1.61803398875;
+
+fn grid_stroke(distance: f32) -> f32 {
+    return 1.0 - smoothstep(0.2, 1.4, distance);
+}
+
+fn golden_spiral_distance(uv: vec2f, extent: vec2f, orientation: u32) -> f32 {
+    let flip = vec2((orientation & 1u) != 0u, (orientation & 2u) != 0u);
+    let mirrored = select(uv, 1.0 - uv, flip);
+    let portrait = extent.y > extent.x;
+    let golden_extent = vec2f(GOLDEN_RATIO, 1.0);
+    var point = select(mirrored, mirrored.yx, portrait) * golden_extent;
+    var pixels_per_unit = select(extent, extent.yx, portrait) / golden_extent;
+    // Each square contains one quarter-circle. Rotate the remaining rectangle
+    // and scale it back to the same golden rectangle for the next arc.
+    for (var arc = 0u; arc < 12u; arc += 1u) {
+        if point.x <= 1.0 {
+            let delta = point - 1.0;
+            let radius = length(delta);
+            let gradient = length(delta / max(radius, 1e-5) / pixels_per_unit);
+            return abs(radius - 1.0) / max(gradient, 1e-5);
+        }
+        point = vec2f(point.y, GOLDEN_RATIO - point.x) * GOLDEN_RATIO;
+        pixels_per_unit = pixels_per_unit.yx / GOLDEN_RATIO;
+    }
+    return 2.0;
+}
+
+fn composition_grid(uv: vec2f, extent: vec2f) -> f32 {
+    let grid = u32(settings.flags.y);
+    if grid >= 4u {
+        return grid_stroke(golden_spiral_distance(uv, extent, grid - 4u));
+    }
+    var distance: vec2f;
+    if grid == 3u {
+        let split = 1.0 / GOLDEN_RATIO;
+        distance = min(abs(uv - split), abs(uv - (1.0 - split))) * extent;
+    } else {
+        let divisions = select(3.0, 6.0, grid == 2u);
+        let nearest = clamp(floor(uv * divisions + 0.5), vec2f(1.0), vec2f(divisions - 1.0));
+        distance = abs(uv - nearest / divisions) * extent;
+    }
+    return grid_stroke(min(distance.x, distance.y));
 }
 
 fn crop_overlay(uv: vec2f, extent: vec2f, input: vec3f) -> vec3f {
@@ -599,10 +639,9 @@ fn crop_overlay(uv: vec2f, extent: vec2f, input: vec3f) -> vec3f {
     let inside = all(uv >= start) && all(uv <= end);
     var color = input * select(0.36, 1.0, inside);
     let size = end - start;
-    if inside {
-        if settings.flags.y > 0.0 {
-            color = mix(color, vec3f(0.9), 0.73 * thirds((uv - start) / size, size * extent));
-        }
+    if inside && settings.flags.y > 0.0 {
+        let grid = composition_grid((uv - start) / size, size * extent);
+        color = mix(color, vec3f(0.9), 0.73 * grid);
     }
     let near = min(abs(uv - start), abs(uv - end)) * extent;
     let middle = abs(uv - (start + end) * 0.5) * extent;
@@ -676,7 +715,7 @@ fn viewport_pixel(input: VertexOutput) -> vec4f {
             if distance < 1.2 { color = vec3f(0.95); }
         }
     } else if settings.flags.y > 0.0 {
-        color = mix(color, vec3f(0.9), thirds(uv, extent));
+        color = mix(color, vec3f(0.9), composition_grid(uv, extent));
     }
     for (var i = 0u; i < 4u; i += 1u) {
         let kind = settings.perspective_kinds[i];

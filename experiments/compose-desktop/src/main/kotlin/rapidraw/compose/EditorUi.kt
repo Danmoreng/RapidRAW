@@ -148,8 +148,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 private val matte = Color(photoMatteChannel, photoMatteChannel, photoMatteChannel)
-private val dockHandleSize = 14.dp
-private val minimumLibraryWidth = 132.dp
+internal val dockHandleSize = 14.dp
+internal val minimumLibraryWidth = 132.dp
+internal fun defaultLibraryWidth(windowWidth: Dp) = (windowWidth * 0.15f).coerceIn(190.dp, 260.dp)
+internal fun galleryLibraryWidthLimit(windowWidth: Dp) =
+    (windowWidth - 350.dp - dockHandleSize).coerceAtLeast(minimumLibraryWidth)
 private val minimumAdjustmentWidth = 146.dp
 private val minimumPreviewWidth = 300.dp
 private val ratingKeys = listOf(Key.Zero, Key.One, Key.Two, Key.Three, Key.Four, Key.Five)
@@ -257,15 +260,21 @@ internal fun EditorScreen(
             } else if (state.settingsVisible) {
                 SettingsScreen(state, workspace, viewport.component, area, chooseModel) { state.showSettings(false) }
             } else if (culling != null) {
-                Row(area, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (workspace.layout.libraryPage == LibraryPage.Export) {
-                        Island(Modifier.width(230.dp).fillMaxHeight(), padding = 7.dp, spacing = 4.dp) {
-                            LibraryPagePicker(workspace, exportUi::selectPage)
-                            ExportPanel(state, exportUi, viewport.component, Modifier.fillMaxWidth().weight(1f),
-                                chooseExportDestination)
+                BoxWithConstraints(area) {
+                    val limit = galleryLibraryWidthLimit(maxWidth)
+                    val width = (workspace.layout.libraryWidth?.dp ?: defaultLibraryWidth(maxWidth))
+                        .coerceIn(minimumLibraryWidth, limit)
+                    Row(Modifier.fillMaxSize()) {
+                        if (workspace.layout.libraryPage == LibraryPage.Export) {
+                            LibrarySidebar(state, workspace, exportUi, viewport.component,
+                                Modifier.width(width).fillMaxHeight(), { culling }, chooseExportDestination) {}
+                            DockHandle(DockPanel.Library, workspace, Modifier.width(dockHandleSize).fillMaxHeight(),
+                                width, minimumLibraryWidth..limit, allowCollapse = false) { changed ->
+                                workspace.update { copy(libraryWidth = changed.value) }
+                            }
                         }
+                        CullPanel(state, viewport, culling, Modifier.weight(1f).fillMaxHeight(), showExport)
                     }
-                    CullPanel(state, viewport, culling, Modifier.weight(1f).fillMaxHeight(), showExport)
                 }
             } else if (state.libraryVisible) {
                 screenState.SaveableStateProvider("gallery") {
@@ -352,7 +361,7 @@ private fun EditorPanels(
         val minimumPanelsWidth = minimumLibrary + minimumAdjustments
         val availablePanelsWidth = (maxWidth - minimumPreviewWidth - dockHandleSize * 2)
             .coerceAtLeast(minimumPanelsWidth)
-        val defaultLibrary = (maxWidth * 0.15f).coerceIn(190.dp, 260.dp)
+        val defaultLibrary = defaultLibraryWidth(maxWidth)
         val defaultAdjustments = (maxWidth * 0.19f).coerceIn(256.dp, 360.dp)
         val requestedLibrary = workspace.layout.libraryWidth?.dp ?: defaultLibrary
         val requestedAdjustments = workspace.layout.adjustmentWidth?.dp ?: defaultAdjustments
@@ -401,11 +410,12 @@ private fun EditorPanels(
 }
 
 @Composable
-private fun DockHandle(
+internal fun DockHandle(
     panel: DockPanel, workspace: WorkspaceUi, modifier: Modifier,
-    size: Dp, sizeRange: ClosedRange<Dp>, startResize: () -> Unit = {}, resizeTo: (Dp) -> Unit,
+    size: Dp, sizeRange: ClosedRange<Dp>, startResize: () -> Unit = {},
+    allowCollapse: Boolean = true, resizeTo: (Dp) -> Unit,
 ) {
-    val hidden = panel in workspace.layout.hiddenDocks
+    val hidden = allowCollapse && panel in workspace.layout.hiddenDocks
     val bottom = panel == DockPanel.Filmstrip
     val direction = if (panel == DockPanel.Library) 1 else -1
     val colors = MaterialTheme.colorScheme
@@ -424,7 +434,7 @@ private fun DockHandle(
     }
     var requestedSize by remember { mutableStateOf(size) }
     val drag = rememberDraggableState { pixels ->
-        if (panel !in workspace.layout.hiddenDocks) {
+        if (!hidden) {
             requestedSize += with(density) { pixels.toDp() } * direction
             resizeTo(requestedSize.coerceIn(sizeRange))
         }
@@ -434,16 +444,18 @@ private fun DockHandle(
         modifier.background(colors.background)
             .semantics {
                 contentDescription = "${panel.label} divider"
-                stateDescription = if (hidden) "Collapsed" else "Expanded"
-                onClick(if (hidden) "Show ${panel.label}" else "Hide ${panel.label}") {
-                    workspace.toggleDock(panel)
-                    true
+                if (allowCollapse) {
+                    stateDescription = if (hidden) "Collapsed" else "Expanded"
+                    onClick(if (hidden) "Show ${panel.label}" else "Hide ${panel.label}") {
+                        workspace.toggleDock(panel)
+                        true
+                    }
                 }
             }
             .onKeyEvent {
                 if (it.type != KeyEventType.KeyDown || it.isAltPressed || it.isCtrlPressed ||
                     it.isMetaPressed || it.isShiftPressed) return@onKeyEvent false
-                if (it.key == Key.Enter || it.key == Key.Spacebar) {
+                if (allowCollapse && (it.key == Key.Enter || it.key == Key.Spacebar)) {
                     workspace.toggleDock(panel)
                     return@onKeyEvent true
                 }
@@ -463,13 +475,13 @@ private fun DockHandle(
             .focusable(interactionSource = interactions)
             .pointerHoverIcon(cursor)
             .hoverable(interactions)
-            .pointerInput(panel, workspace, hidden) {
+            .pointerInput(panel, workspace, hidden, allowCollapse) {
                 detectTapGestures(
                     onTap = {
                         focus.requestFocus()
                         if (hidden) workspace.toggleDock(panel)
                     },
-                    onDoubleTap = if (hidden) null else { _ ->
+                    onDoubleTap = if (hidden || !allowCollapse) null else { _ ->
                         focus.requestFocus()
                         workspace.toggleDock(panel)
                     },
@@ -494,23 +506,30 @@ private fun DockHandle(
 }
 
 @Composable
+internal fun LibrarySidebar(
+    state: EditorState, workspace: WorkspaceUi, exportUi: ExportUi, viewport: Container,
+    modifier: Modifier, infoPhotos: () -> List<Photo>,
+    chooseExportDestination: (List<Photo>, ExportOptions) -> Unit,
+    sources: @Composable ColumnScope.() -> Unit,
+) {
+    Island(modifier, padding = 7.dp, spacing = 4.dp) {
+        if (!state.pattern) LibraryPagePicker(workspace, exportUi::selectPage)
+        when (if (state.pattern) LibraryPage.Sources else workspace.layout.libraryPage) {
+            LibraryPage.Sources -> sources()
+            LibraryPage.Info -> PhotoInfoPanel(state, infoPhotos(), viewport, Modifier.fillMaxWidth().weight(1f))
+            LibraryPage.Export -> ExportPanel(state, exportUi, viewport, Modifier.fillMaxWidth().weight(1f), chooseExportDestination)
+        }
+    }
+}
+
+@Composable
 private fun LibraryPanel(
     state: EditorState, workspace: WorkspaceUi, exportUi: ExportUi, photoViewport: Container, modifier: Modifier,
     chooseFolder: () -> Unit, showSettings: () -> Unit,
     chooseExportDestination: (List<Photo>, ExportOptions) -> Unit,
 ) {
-    Island(modifier, padding = 7.dp, spacing = 4.dp) {
-        if (!state.pattern) {
-            LibraryPagePicker(workspace, exportUi::selectPage)
-            val page = workspace.layout.libraryPage
-            if (page != LibraryPage.Sources) {
-                val content = Modifier.fillMaxWidth().weight(1f)
-                if (page == LibraryPage.Info) PhotoInfoPanel(state,
-                    state.markedPhotos.ifEmpty { listOfNotNull(state.selected) }, photoViewport, content)
-                else ExportPanel(state, exportUi, photoViewport, content, chooseExportDestination)
-                return@Island
-            }
-        }
+    LibrarySidebar(state, workspace, exportUi, photoViewport, modifier,
+        { state.markedPhotos.ifEmpty { listOfNotNull(state.selected) } }, chooseExportDestination) {
         Action("Open folder…", chooseFolder)
         if (!state.pattern) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -522,7 +541,7 @@ private fun LibraryPanel(
         FolderSources(workspace, state.folder, { state.openFolder(it) }, Modifier.fillMaxWidth(), compact = true)
         val folder = state.folder
         if (folder == null) {
-            return@Island
+            return@LibrarySidebar
         }
         val colors = MaterialTheme.colorScheme
         Column(

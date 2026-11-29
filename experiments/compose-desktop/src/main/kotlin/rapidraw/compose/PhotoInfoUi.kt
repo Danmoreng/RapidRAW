@@ -33,7 +33,7 @@ private data class LoadedInfo(val details: PhotoInfoMetadata, val basic: PhotoMe
 
 @Composable
 internal fun LibraryPagePicker(workspace: WorkspaceUi, onSelect: (LibraryPage) -> Unit) {
-    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
         for (page in LibraryPage.entries) {
             Action(page.label, { onSelect(page) }, selected = workspace.layout.libraryPage == page)
         }

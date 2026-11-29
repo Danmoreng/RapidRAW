@@ -87,41 +87,36 @@ internal fun PhotoGrid(
     val metadataSearch = catalogueScope != null && !contentSearch
     val filters = CatalogFilters(null, state.minimumRating, state.flagFilter, state.colorFilter, state.captureFilter,
         catalogueScope?.album)
-    Island(modifier.onPreviewKeyEvent {
+    BoxWithConstraints(modifier.onPreviewKeyEvent {
         if (it.type == KeyEventType.KeyDown && it.key == Key.F && it.isCtrlPressed) {
             searchFocus.requestFocus()
             true
         } else false
-    }, padding = 10.dp) {
-        Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Column(
-                Modifier.width(190.dp).fillMaxHeight().clip(RoundedCornerShape(7.dp))
-                    .background(colors.background).padding(7.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                LibraryPagePicker(workspace, exportUi::selectPage)
-                val page = workspace.layout.libraryPage
-                if (page == LibraryPage.Export) {
-                    ExportPanel(state, exportUi, viewport, Modifier.fillMaxWidth().weight(1f), chooseExportDestination)
-                } else if (page == LibraryPage.Info) {
-                    val targets = when {
-                        contentSearch -> listOfNotNull(state.semantic.selected)
-                        catalogueScope != null -> catalogue.selection
-                        else -> state.markedPhotos.ifEmpty { listOfNotNull(state.selected) }
-                    }
-                    PhotoInfoPanel(state, targets, viewport, Modifier.fillMaxWidth().weight(1f))
-                } else {
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Action("Open folder…", chooseFolder, enabled = !state.catalogImporting)
-                        Action("Catalogue", { state.showCatalog(!state.catalogExpanded) }, selected = state.catalogExpanded)
-                    }
-                    CatalogueSources(state, viewport)
-                    FolderSources(workspace, state.folder.takeIf { catalogueScope == null },
-                        { state.openFolder(it) }, Modifier.fillMaxWidth().weight(1f))
+    }) {
+        val limit = galleryLibraryWidthLimit(maxWidth)
+        val width = (workspace.layout.libraryWidth?.dp ?: defaultLibraryWidth(maxWidth))
+            .coerceIn(minimumLibraryWidth, limit)
+        Row(Modifier.fillMaxSize()) {
+            LibrarySidebar(state, workspace, exportUi, viewport, Modifier.width(width).fillMaxHeight(), {
+                when {
+                    contentSearch -> listOfNotNull(state.semantic.selected)
+                    catalogueScope != null -> catalogue.selection
+                    else -> state.markedPhotos.ifEmpty { listOfNotNull(state.selected) }
                 }
+            }, chooseExportDestination) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Action("Open folder…", chooseFolder, enabled = !state.catalogImporting)
+                    Action("Catalogue", { state.showCatalog(!state.catalogExpanded) }, selected = state.catalogExpanded)
+                }
+                CatalogueSources(state, viewport)
+                FolderSources(workspace, state.folder.takeIf { catalogueScope == null },
+                    { state.openFolder(it) }, Modifier.fillMaxWidth().weight(1f))
             }
-            Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            DockHandle(DockPanel.Library, workspace, Modifier.width(dockHandleSize).fillMaxHeight(),
+                width, minimumLibraryWidth..limit, allowCollapse = false) { changed ->
+                workspace.update { copy(libraryWidth = changed.value) }
+            }
+            Island(Modifier.weight(1f).fillMaxHeight(), padding = 7.dp, spacing = 8.dp) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Column(Modifier.weight(1f)) {

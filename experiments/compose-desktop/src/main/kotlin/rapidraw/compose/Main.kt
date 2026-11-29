@@ -650,7 +650,6 @@ internal class EditorState(
     private var healingJob by mutableStateOf<Job?>(null)
     private var healingRequest = 0L
     val findingHealingSource get() = healingJob != null
-    val hasHealingStrokes get() = session?.current?.healing?.let { it != HealingRecipe.Empty } == true
     val cropping: Boolean get() = cropDraft != null
     var session by mutableStateOf<EditSession?>(null)
         private set
@@ -2144,6 +2143,14 @@ internal class EditorState(
         val active = session ?: return
         cancelHealingAnalysis()
         active.replace(active.current.copy(healing = HealingRecipe.Empty), "Clear healing strokes")
+        refreshViewport()
+    }
+
+    fun removeHealingStroke(index: Int) {
+        val active = session ?: return
+        if (!healingBrush || findingHealingSource) return
+        val healing = active.current.healing.withoutStroke(index) ?: return
+        active.replace(active.current.copy(healing = healing), "Remove healing stroke")
         refreshViewport()
     }
 

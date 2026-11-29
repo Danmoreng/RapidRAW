@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -93,6 +94,12 @@ internal fun ExportPanel(
     Column(modifier.verticalScroll(rememberScrollState()).padding(end = 3.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)) {
         PanelTitle(if (count == 1) "Export photo" else "Export $count photos")
+        state.exportProgress?.let { progress ->
+            Detail(if (state.exportCancelling) "Cancelling export…" else "${progress.completed} / ${progress.total} photos")
+            if (progress.total > 1) progress.current?.let { Detail(it) }
+            LinearProgressIndicator(progress = { progress.completed.toFloat() / progress.total }, modifier = Modifier.fillMaxWidth())
+            Action("Cancel export", state::cancelExport, enabled = !state.exportCancelling)
+        }
         if (count == 1) photos.single().let { photo ->
             Detail(photo.name)
             state.exportDimensions(photo, edge ?: 0)?.let { Detail(it, numeric = true) }

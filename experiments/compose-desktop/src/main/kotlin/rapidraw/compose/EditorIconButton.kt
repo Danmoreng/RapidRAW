@@ -45,6 +45,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Dp
 import java.awt.Color
 import java.awt.KeyboardFocusManager
 import java.awt.Toolkit
@@ -96,6 +97,7 @@ internal fun EditorIconButton(
     selected: Boolean = false,
     primary: Boolean = false,
     value: String? = null,
+    iconSize: Dp = 17.dp,
 ) {
     val colors = MaterialTheme.colorScheme
     val interactions = remember { MutableInteractionSource() }
@@ -136,7 +138,7 @@ internal fun EditorIconButton(
         horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
     ) {
         val tint = (if (emphasized) colors.onPrimary else colors.onSurface).copy(alpha = if (enabled) 1f else 0.36f)
-        Canvas(Modifier.size(17.dp)) {
+        Canvas(Modifier.size(iconSize)) {
             scale(size.width / 24f, size.height / 24f, Offset.Zero) {
                 drawPath(
                     icon.path,

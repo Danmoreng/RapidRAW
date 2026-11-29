@@ -51,7 +51,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PlainTooltip
@@ -304,7 +303,6 @@ internal fun EditorScreen(
                 }
             }
             if (!state.photoFullscreen) {
-                state.exportProgress?.let { progress -> ExportStatus(progress, state.exportCancelling, state::cancelExport) }
                 state.notice?.let { Detail(it) }
             }
         }
@@ -973,7 +971,7 @@ private fun AdjustmentTools(state: EditorState, session: EditSession, workspace:
                     description = "Finish healing")
             } else {
                 EditorIconButton(EditorIcon.Crop, "Crop (${EditorShortcuts.Crop.hint})", state::beginCrop, enabled = state.canAdjust)
-                if (state.canHeal) EditorIconButton(EditorIcon.Heal, "Healing brush", state::beginHealing)
+                if (state.canHeal) EditorIconButton(EditorIcon.Heal, "Healing brush", state::beginHealing, iconSize = 21.dp)
                 if (state.canMask) {
                     EditorIconButton(EditorIcon.Mask, "Local masks (${EditorShortcuts.Masks.hint})", workspace::showMasks,
                         selected = workspace.layout.adjustmentPage == AdjustmentPage.Masks || state.maskTool != null)
@@ -1108,10 +1106,6 @@ private fun AdjustmentPanel(
         val page = if (state.pattern || !state.canAdjust || requestedPage == AdjustmentPage.Masks && !state.canMask) {
             AdjustmentPage.Light
         } else requestedPage
-        val bm3dPanelVisible = !activeTool && page == AdjustmentPage.Detail && ToolSection.Bm3d in workspace.layout.expanded
-        if (state.bm3dRunning && !bm3dPanelVisible) {
-            Bm3dStatus(state)
-        }
         if (!activeTool && !state.pattern && state.canAdjust) {
             val pages = AdjustmentPage.entries.takeWhile { it != AdjustmentPage.Masks }
             PrimaryTabRow(
@@ -1126,12 +1120,21 @@ private fun AdjustmentPanel(
                 },
             ) {
                 for (item in pages) {
+                    val busy = item == AdjustmentPage.Detail && state.bm3dRunning
                     Tab(
-                        selected = page == item, onClick = { workspace.update { copy(adjustmentPage = item) } },
+                        selected = page == item, onClick = {
+                            workspace.update {
+                                val groups = if (!busy) expanded else {
+                                    (if (soloAdjustmentGroups) expanded.filterNot { it.page == AdjustmentPage.Detail }.toSet()
+                                    else expanded) + ToolSection.Bm3d
+                                }
+                                copy(adjustmentPage = item, expanded = groups)
+                            }
+                        },
                         modifier = Modifier.semantics { contentDescription = "${item.label} adjustments" },
                     ) {
-                        FullLabelTooltip(item.label) {
-                            Text(item.label, Modifier.padding(vertical = 8.dp),
+                        FullLabelTooltip(if (busy) "BM3D noise reduction is running" else item.label) {
+                            Text(if (busy) "${item.label}…" else item.label, Modifier.padding(vertical = 8.dp),
                                 style = MaterialTheme.typography.labelSmall, maxLines = 1)
                         }
                     }
@@ -1154,13 +1157,7 @@ private fun AdjustmentPanel(
                         return@Column
                     }
                     if (state.healingBrush) {
-                        val size = state.brushRadius * 200f
-                        EditSlider("Size", size, 0.6f..8f, SliderFormat.FinePercent, {},
-                            defaultValue = defaultHealingBrushRadius * 200f) {
-                            state.resizeHealingBrush(it / 200f)
-                        }
-                        Action("Clear strokes", state::clearHealing, enabled = state.hasHealingStrokes && !state.findingHealingSource)
-                        if (state.findingHealingSource) Detail("Finding source…")
+                        HealingControls(state)
                         return@Column
                     }
                     val edit = state.edit
@@ -1295,20 +1292,6 @@ private fun ColorAdjustments(state: EditorState, canPickOnRaw: Boolean) {
     }
     EditSlider("Saturation", edit.saturation, -100f..100f, SliderFormat.Signed, state::finishEdit) {
         state.changeEdit(state.edit.copy(saturation = it))
-    }
-}
-
-@Composable
-private fun ExportStatus(progress: ExportProgress, cancelling: Boolean, cancel: () -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 5.dp), verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(
-            if (cancelling) "Cancelling export…" else "Export ${progress.completed} / ${progress.total}  ${progress.current.orEmpty()}",
-            Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
-        )
-        LinearProgressIndicator(progress = { progress.completed.toFloat() / progress.total }, modifier = Modifier.width(96.dp))
-        Action("Cancel export", cancel, enabled = !cancelling)
     }
 }
 

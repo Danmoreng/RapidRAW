@@ -78,13 +78,15 @@ fun main(args: Array<String>) {
     EventQueue.invokeLater { openEditor(folder, layout, pattern, defaults) }
 }
 
-internal enum class ExportFormat(val extension: String, val code: Int) {
-    Jpeg("jpg", 0),
-    Tiff("tiff", 1);
+internal enum class ExportFormat(val label: String, val extension: String, val code: Int) {
+    Jpeg("JPEG", "jpg", 0),
+    Tiff("16-bit TIFF", "tiff", 1),
+    Png("16-bit PNG", "png", 2);
 
     fun acceptsExtension(suffix: String): Boolean = when (this) {
         Jpeg -> suffix.equals("jpg", true) || suffix.equals("jpeg", true)
         Tiff -> suffix.equals("tiff", true) || suffix.equals("tif", true)
+        Png -> suffix.equals("png", true)
     }
 }
 
@@ -2427,6 +2429,7 @@ internal class EditorState(
         exportCancelling = false
         notice = null
         var completed = 0
+        var skipped = 0
         var failure: Throwable? = null
         io.launch {
             failure = runCatching {
@@ -2440,24 +2443,33 @@ internal class EditorState(
                     val source = id.source
                     ensureActive()
                     if (request.cancelled) break
-                    val progress = ExportProgress(completed, snapshots.size, id.name)
+                    val progress = ExportProgress(completed + skipped, snapshots.size, id.name)
                     EventQueue.invokeLater { if (!closed && exportRequest === request) exportProgress = progress }
-                    val effective = if (cached == null || photo.catalogVersion != null) {
-                        val saved = loadPhotoRecipe(id)
-                        check(photo.catalogVersion == null || saved.version != null) { "The catalogue location changed." }
-                        cached ?: saved.recipe
-                    } else cached
                     val target = if (saveFile) destination else {
                         val time = if (template.needsCaptureTime) exportCaptureTime(source) else null
                         val stem = template.stem(id.exportStem, index + 1, snapshots.size, time)
                         val extension = options.format.extension
                         var candidate = destination.resolve("$stem.$extension")
                         var suffix = 1
-                        while (Files.exists(candidate, LinkOption.NOFOLLOW_LINKS)) {
-                            candidate = destination.resolve("${stem}_${suffix++}.$extension")
+                        if (Files.exists(candidate, LinkOption.NOFOLLOW_LINKS)) {
+                            when (options.collision) {
+                                ExportCollision.Skip -> {
+                                    skipped++
+                                    continue
+                                }
+                                ExportCollision.Stop -> error("${candidate.fileName} already exists. Stopped export.")
+                                ExportCollision.Rename -> while (Files.exists(candidate, LinkOption.NOFOLLOW_LINKS)) {
+                                    candidate = destination.resolve("${stem}_${suffix++}.$extension")
+                                }
+                            }
                         }
                         candidate
                     }
+                    val effective = if (cached == null || photo.catalogVersion != null) {
+                        val saved = loadPhotoRecipe(id)
+                        check(photo.catalogVersion == null || saved.version != null) { "The catalogue location changed." }
+                        cached ?: saved.recipe
+                    } else cached
                     request.write(source, target, effective, options)
                     completed++
                 }
@@ -2470,9 +2482,12 @@ internal class EditorState(
                 exportProgress = null
                 exportCancelling = false
                 notice = when {
-                    completed == snapshots.size -> "Exported $completed ${options.format.name.uppercase()} file(s)."
-                    request.cancelled -> "Export cancelled after $completed / ${snapshots.size} photos."
-                    else -> (failure ?: cause)?.message ?: "Export failed after $completed / ${snapshots.size} photos."
+                    completed + skipped == snapshots.size -> {
+                        val summary = "Exported $completed ${options.format.name.uppercase()} file(s)."
+                        if (skipped == 0) summary else "$summary Skipped $skipped existing file(s)."
+                    }
+                    request.cancelled -> "Export cancelled after ${completed + skipped} / ${snapshots.size} photos."
+                    else -> (failure ?: cause)?.message ?: "Export failed after ${completed + skipped} / ${snapshots.size} photos."
                 }
                 syncBm3d()
             }

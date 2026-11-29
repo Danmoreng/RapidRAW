@@ -104,8 +104,34 @@ pub(crate) fn load_raster_source(path: &Path) -> Result<ExportSource> {
     })
 }
 
+#[derive(Clone, Copy)]
+enum FileFormat {
+    Jpeg,
+    Tiff,
+    Png,
+}
+
+impl FileFormat {
+    fn from_code(code: c_int) -> Result<Self> {
+        match code {
+            0 => Ok(Self::Jpeg),
+            1 => Ok(Self::Tiff),
+            2 => Ok(Self::Png),
+            _ => Err(anyhow!("Unsupported export format.")),
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Jpeg => "JPEG RGB8",
+            Self::Tiff => "TIFF RGB16",
+            Self::Png => "PNG RGB16",
+        }
+    }
+}
+
 struct Options {
-    tiff: bool,
+    format: FileFormat,
     longest_edge: u32,
     jpeg_quality: u8,
     metadata: ExportMetadata,
@@ -316,43 +342,64 @@ fn export(
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     let mut file = tempfile::NamedTempFile::new_in(parent)?;
-    if options.tiff {
-        let pixels = encode_output(resized.as_ref(), &mapped, padded, width, |linear| {
-            (srgb_encode(linear) * 65535.0).round() as u16
-        });
-        let mut encoder = TiffEncoder::new(file.as_file_mut())?;
-        let exif = write_sub_ifd(&mut encoder, metadata.as_ref(), ExifTagGroup::EXIF)
-            .map_err(|message| anyhow!("{message}"))?;
-        let gps = write_sub_ifd(&mut encoder, metadata.as_ref(), ExifTagGroup::GPS)
-            .map_err(|message| anyhow!("{message}"))?;
-        let mut output = encoder.new_image::<RGB16>(output_width, output_height)?;
-        if let Some(meta) = metadata.as_ref() {
-            write_main_ifd(output.encoder(), Some(meta), exif, gps, Some(icc))
+    match options.format {
+        FileFormat::Tiff => {
+            let pixels = encode_output(resized.as_ref(), &mapped, padded, width, |linear| {
+                (srgb_encode(linear) * 65535.0).round() as u16
+            });
+            let mut encoder = TiffEncoder::new(file.as_file_mut())?;
+            let exif = write_sub_ifd(&mut encoder, metadata.as_ref(), ExifTagGroup::EXIF)
                 .map_err(|message| anyhow!("{message}"))?;
-        } else {
-            output.encoder().write_tag(Tag::IccProfile, icc)?;
+            let gps = write_sub_ifd(&mut encoder, metadata.as_ref(), ExifTagGroup::GPS)
+                .map_err(|message| anyhow!("{message}"))?;
+            let mut output = encoder.new_image::<RGB16>(output_width, output_height)?;
+            if let Some(meta) = metadata.as_ref() {
+                write_main_ifd(output.encoder(), Some(meta), exif, gps, Some(icc))
+                    .map_err(|message| anyhow!("{message}"))?;
+            } else {
+                output.encoder().write_tag(Tag::IccProfile, icc)?;
+            }
+            output.write_data(&pixels)?;
         }
-        output.write_data(&pixels)?;
-    } else {
-        let pixels = encode_output(resized.as_ref(), &mapped, padded, width, |linear| {
-            (srgb_encode(linear) * 255.0).round() as u8
-        });
-        let mut writer = BufWriter::new(file.as_file_mut());
-        let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(
-            &mut writer,
-            options.jpeg_quality,
-        );
-        encoder.set_icc_profile(icc.to_vec())?;
-        if let Some(metadata) = metadata {
-            encoder.set_exif_metadata(metadata.encode()?)?;
+        FileFormat::Jpeg => {
+            let pixels = encode_output(resized.as_ref(), &mapped, padded, width, |linear| {
+                (srgb_encode(linear) * 255.0).round() as u8
+            });
+            let mut writer = BufWriter::new(file.as_file_mut());
+            let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(
+                &mut writer,
+                options.jpeg_quality,
+            );
+            encoder.set_icc_profile(icc.to_vec())?;
+            if let Some(metadata) = metadata {
+                encoder.set_exif_metadata(metadata.encode()?)?;
+            }
+            encoder.encode(
+                &pixels,
+                output_width,
+                output_height,
+                ExtendedColorType::Rgb8,
+            )?;
+            writer.flush()?;
         }
-        encoder.encode(
-            &pixels,
-            output_width,
-            output_height,
-            ExtendedColorType::Rgb8,
-        )?;
-        writer.flush()?;
+        FileFormat::Png => {
+            let pixels = encode_output(resized.as_ref(), &mapped, padded, width, |linear| {
+                (srgb_encode(linear) * 65535.0).round() as u16
+            });
+            let mut writer = BufWriter::new(file.as_file_mut());
+            let mut encoder = image::codecs::png::PngEncoder::new(&mut writer);
+            encoder.set_icc_profile(icc.to_vec())?;
+            if let Some(metadata) = metadata {
+                encoder.set_exif_metadata(metadata.encode()?)?;
+            }
+            encoder.write_image(
+                bytemuck::cast_slice(&pixels),
+                output_width,
+                output_height,
+                ExtendedColorType::Rgb16,
+            )?;
+            writer.flush()?;
+        }
     }
     drop(mapped);
     readback.unmap();
@@ -363,11 +410,7 @@ fn export(
     if std::env::var_os("RAPIDRAW_COMPOSE_TRACE").is_some() {
         eprintln!(
             "Exported {output_width}x{output_height} tagged sRGB {}",
-            if options.tiff {
-                "TIFF RGB16"
-            } else {
-                "JPEG RGB8"
-            }
+            options.format.label()
         );
     }
     Ok(())
@@ -421,7 +464,7 @@ unsafe extern "C" fn export_photo_v2(
 ) -> c_int {
     ffi_result(1, || {
         ensure!(
-            !edit.is_null() && Edit::accepts_length(edit_length) && (0..=1).contains(&format),
+            !edit.is_null() && Edit::accepts_length(edit_length),
             "Invalid export parameters."
         );
         let source = Path::new(unsafe { ffi_string(source)? });
@@ -431,7 +474,7 @@ unsafe extern "C" fn export_photo_v2(
             destination,
             unsafe { Edit::read_wire(edit, edit_length) }?,
             Options {
-                tiff: format == 1,
+                format: FileFormat::from_code(format)?,
                 longest_edge: 0,
                 jpeg_quality: 94,
                 metadata: ExportMetadata::None,
@@ -579,7 +622,7 @@ fn configured_export(
         let [format, longest_edge, jpeg_quality, metadata, denoise, gpu] =
             settings.context("Invalid export options.")?;
         ensure!(
-            (0..=1).contains(&format) && longest_edge >= 0 && (1..=100).contains(&jpeg_quality),
+            longest_edge >= 0 && (1..=100).contains(&jpeg_quality),
             "Invalid export options."
         );
         let cancel = (!request.is_null()).then(|| (unsafe { Arc::clone(&*request) }, 0));
@@ -593,7 +636,7 @@ fn configured_export(
             Path::new(unsafe { ffi_string(destination)? }),
             unsafe { Edit::read_wire(edit, edit_length) }?,
             Options {
-                tiff: format == 1,
+                format: FileFormat::from_code(format)?,
                 longest_edge: longest_edge as u32,
                 jpeg_quality: jpeg_quality as u8,
                 metadata: ExportMetadata::from_code(metadata)?,

@@ -67,6 +67,7 @@ internal fun ExportPanel(
     var presetsOpen by remember { mutableStateOf(false) }
     var tokensOpen by remember { mutableStateOf(false) }
     var metadataOpen by remember { mutableStateOf(false) }
+    var collisionsOpen by remember { mutableStateOf(false) }
     var working by remember { mutableStateOf(false) }
     var presetMessage by remember { mutableStateOf<String?>(null) }
     var captureTime by remember { mutableStateOf<LocalDateTime?>(null) }
@@ -148,10 +149,9 @@ internal fun ExportPanel(
         presetMessage?.let { Detail(it, error = true) }
         Detail("File format")
         FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Action("JPEG", { export.options = options.copy(format = ExportFormat.Jpeg) },
-                selected = options.format == ExportFormat.Jpeg)
-            Action("16-bit TIFF", { export.options = options.copy(format = ExportFormat.Tiff) },
-                selected = options.format == ExportFormat.Tiff)
+            for (format in ExportFormat.entries) {
+                Action(format.label, { export.options = options.copy(format = format) }, selected = options.format == format)
+            }
         }
         OutlinedTextField(export.size, { if (it.all(Char::isDigit)) export.size = it },
             Modifier.fillMaxWidth(), label = { Text("Longest edge (px)") }, placeholder = { Text("Original size") },
@@ -183,6 +183,16 @@ internal fun ExportPanel(
             val example = template?.stem(checkNotNull(exampleSource).exportStem, 1, count, captureTime)
             if (example != null) Detail("$example.${options.format.extension}")
             else Detail("Choose a filename template without path separators.", error = true)
+            Detail("If a filename exists")
+            Box {
+                Action("${options.collision.label} ▾", { collisionsOpen = true })
+                EditorDropdown(collisionsOpen, { collisionsOpen = false }, viewport, Modifier.widthIn(min = 180.dp)) {
+                    for (policy in ExportCollision.entries) EditorDropdownItem(policy.label, policy == options.collision) {
+                        export.options = options.copy(collision = policy)
+                        collisionsOpen = false
+                    }
+                }
+            }
         }
         Box {
             Action("Metadata · ${options.metadata.label} ▾", { metadataOpen = true })

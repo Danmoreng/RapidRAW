@@ -10,6 +10,10 @@ internal enum class ExportMetadata(val label: String, val code: Int) {
 
 internal const val defaultJpegQuality = 94
 
+internal enum class ExportCollision(val label: String) {
+    Rename("Use a unique name"), Skip("Skip existing files"), Stop("Stop on a collision"),
+}
+
 internal data class ExportOptions(
     val format: ExportFormat = ExportFormat.Jpeg,
     val longestEdge: Int = 0,
@@ -17,6 +21,7 @@ internal data class ExportOptions(
     val filenameTemplate: String = ExportNameTemplate.DEFAULT,
     val metadata: ExportMetadata = ExportMetadata.None,
     val denoise: Boolean = false,
+    val collision: ExportCollision = ExportCollision.Rename,
 )
 
 internal data class ExportProgress(val completed: Int, val total: Int, val current: String? = null)

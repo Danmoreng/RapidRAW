@@ -110,9 +110,14 @@ internal object ExportPresets {
             else -> null
         }
         val template = values.getProperty("filenameTemplate").orEmpty()
+        val collision = ExportCollision.entries.firstOrNull {
+            it.name == values.getProperty("collision", ExportCollision.Rename.name)
+        }
         require(format != null && size != null && size >= 0 && quality != null && quality in 1..100 &&
-            metadata != null && denoise != null && ExportNameTemplate.parse(template) != null) { "Export preset is damaged." }
-        return ExportOptions(format, size, quality, template, metadata, denoise)
+            metadata != null && denoise != null && collision != null && ExportNameTemplate.parse(template) != null) {
+            "Export preset is damaged."
+        }
+        return ExportOptions(format, size, quality, template, metadata, denoise, collision)
     }
 
     fun save(name: String, options: ExportOptions) {
@@ -127,6 +132,7 @@ internal object ExportPresets {
             setProperty("filenameTemplate", options.filenameTemplate)
             setProperty("metadata", options.metadata.name)
             setProperty("denoise", if (options.denoise) "Bm3dCpu" else "Off")
+            setProperty("collision", options.collision.name)
         }
         val temporary = Files.createTempFile(folder, ".export-", ".tmp")
         try {

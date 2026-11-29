@@ -7,6 +7,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.awt.ComposePanel
 import androidx.compose.ui.graphics.ImageBitmap
 import com.sun.jna.Native
@@ -121,6 +122,7 @@ private fun enterPhotoFullscreen(window: JFrame): () -> Unit {
     }
 }
 
+@OptIn(ExperimentalComposeUiApi::class)
 private fun openEditor(
     initialFolder: Path?, layout: WorkspaceLayout, pattern: Boolean, defaults: CameraDefaults,
     startupTrace: (String) -> Unit,
@@ -468,11 +470,12 @@ private fun openEditor(
         }
     })
     if (windows) {
-        // Realize Compose and its native child before displaying the window, so
-        // it inherits the editor background even before Skiko's first frame.
+        // Fill the Skiko surface before Windows exposes it for the first time.
         window.addNotify()
         compose.background = windowBackground
         window.validate()
+        compose.renderImmediately()
+        startupTrace("Compose startup frame rendered")
     }
     window.isVisible = true
     startupTrace("Window shown")

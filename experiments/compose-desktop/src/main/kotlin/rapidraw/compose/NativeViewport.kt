@@ -22,6 +22,7 @@ import java.awt.event.MouseEvent
 import java.awt.event.MouseWheelEvent
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+import javax.swing.JPanel
 import javax.swing.SwingUtilities
 import javax.swing.Timer
 import kotlin.concurrent.thread
@@ -255,9 +256,13 @@ internal class NativeViewport(
     private var draggingSplit = false
     private var requestStart = true
     private var failedStarts = 0
-    private var firstFramePresented = false
     private var workerActive = false
     private var closing = false
+    private val matteColor = Color(photoMatteChannel, photoMatteChannel, photoMatteChannel)
+    private var startupMatte = if (Platform.isWindows()) JPanel().apply {
+        background = matteColor
+        isOpaque = true
+    } else null
 
     var histogram by mutableStateOf<PhotoHistogram?>(null)
         private set
@@ -272,16 +277,10 @@ internal class NativeViewport(
     }
 
     private val canvas: Canvas = object : Canvas() {
-        override fun paint(graphics: Graphics) {
-            if (Platform.isWindows() && !firstFramePresented) {
-                graphics.color = background
-                graphics.fillRect(0, 0, width, height)
-            }
-            publish()
-        }
-        override fun update(graphics: Graphics) = paint(graphics)
+        override fun paint(graphics: Graphics) = publish()
+        override fun update(graphics: Graphics) = publish()
     }.apply {
-        background = Color(photoMatteChannel, photoMatteChannel, photoMatteChannel)
+        background = matteColor
         isFocusable = false
         addHierarchyListener {
             if (isShowing) publish() else pending.set(null)
@@ -480,6 +479,7 @@ internal class NativeViewport(
     // The native parent clips the fixed-size Canvas while the dividers move.
     val component: Panel = object : Panel(null) {
         override fun doLayout() {
+            startupMatte?.setBounds(0, 0, width, height)
             val screen = graphicsConfiguration?.bounds
             val surfaceWidth = max(width, screen?.width ?: width)
             val surfaceHeight = max(height, screen?.height ?: height)
@@ -489,7 +489,9 @@ internal class NativeViewport(
             publish()
         }
     }.apply {
-        background = Color(photoMatteChannel, photoMatteChannel, photoMatteChannel)
+        background = matteColor
+        // Swing clips the heavyweight Canvas under this opaque child while Vulkan starts.
+        startupMatte?.let(::add)
         add(canvas)
         addComponentListener(object : ComponentAdapter() {
             override fun componentResized(event: ComponentEvent) = doLayout()
@@ -615,7 +617,7 @@ internal class NativeViewport(
         val height = (bottom - top).coerceAtLeast(0)
         if (component.x != left || component.y != top || component.width != width || component.height != height) {
             component.setBounds(left, top, width, height)
-            component.doLayout()
+            if (startupMatte != null) component.validate() else component.doLayout()
         }
     }
 
@@ -997,7 +999,11 @@ internal class NativeViewport(
                     startupTrace("First Vulkan frame")
                     EventQueue.invokeLater {
                         if (!closing) {
-                            firstFramePresented = true
+                            startupMatte?.let {
+                                startupMatte = null
+                                component.remove(it)
+                                component.validate()
+                            }
                             status = null
                             onFailure(null)
                         }

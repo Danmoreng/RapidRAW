@@ -10,6 +10,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -30,9 +31,13 @@ private data class LoadedInfo(val details: PhotoInfoMetadata, val basic: PhotoMe
 
 @Composable
 internal fun LibraryPagePicker(workspace: WorkspaceUi, onSelect: (LibraryPage) -> Unit) {
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+    val selected = workspace.layout.libraryPage
+    SidebarTabs(selected.ordinal) {
         for (page in LibraryPage.entries) {
-            Action(page.label, { onSelect(page) }, selected = workspace.layout.libraryPage == page)
+            Tab(selected = selected == page, onClick = { onSelect(page) }) {
+                Text(page.label, Modifier.padding(vertical = 8.dp),
+                    style = MaterialTheme.typography.labelSmall, maxLines = 1)
+            }
         }
     }
 }

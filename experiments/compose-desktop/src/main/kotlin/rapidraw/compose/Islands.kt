@@ -19,6 +19,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.PrimaryTabRow
+import androidx.compose.material3.TabRowDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
@@ -32,6 +34,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
@@ -87,15 +90,32 @@ internal fun Island(
     modifier: Modifier = Modifier,
     padding: Dp = 12.dp,
     spacing: Dp = islandGap,
+    shape: Shape = RoundedCornerShape(10.dp),
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(10.dp))
+            .clip(shape)
             .background(MaterialTheme.colorScheme.surface)
             .padding(padding),
         verticalArrangement = Arrangement.spacedBy(spacing),
         content = content,
+    )
+}
+
+@Composable
+internal fun SidebarTabs(selectedIndex: Int, tabs: @Composable () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    PrimaryTabRow(
+        selectedTabIndex = selectedIndex.coerceAtLeast(0),
+        containerColor = colors.surface,
+        indicator = {
+            if (selectedIndex >= 0) TabRowDefaults.PrimaryIndicator(
+                modifier = Modifier.tabIndicatorOffset(selectedIndex, matchContentSize = true),
+                color = colors.primary,
+            )
+        },
+        tabs = tabs,
     )
 }
 

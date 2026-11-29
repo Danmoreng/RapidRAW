@@ -51,7 +51,6 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -194,7 +193,6 @@ internal fun EditorScreen(
         }
         Column(
             modifier = Modifier.fillMaxSize().background(if (state.photoFullscreen) matte else colors.background)
-                .padding(if (state.photoFullscreen) 0.dp else 6.dp)
                 .onPreviewKeyEvent {
                     if (it.type == KeyEventType.KeyDown && it.key == Key.Escape && photoContext.sidebarRequest != null) {
                         photoContext.dismiss()
@@ -277,8 +275,9 @@ internal fun EditorScreen(
             if (state.photoFullscreen) {
                 Box(area.onGloballyPositioned { viewport.place(it.boundsInRoot()) })
             } else if (state.settingsVisible) {
-                SettingsScreen(state, workspace, viewport.component, viewport.adapterName, area, chooseModel, chooseCatalogueDirectory,
+                SettingsScreen(state, workspace, viewport.component, viewport.adapterName, area.padding(6.dp), chooseModel, chooseCatalogueDirectory,
                     relinkCatalog, backupCatalog, restoreCatalog) { state.showSettings(false) }
+                state.notice?.let { Box(Modifier.padding(horizontal = 6.dp)) { Detail(it) } }
             } else if (culling != null) {
                 BoxWithConstraints(area) {
                     val limit = galleryLibraryWidthLimit(maxWidth)
@@ -293,7 +292,10 @@ internal fun EditorScreen(
                                 workspace.update { copy(libraryWidth = changed.value) }
                             }
                         }
-                        CullPanel(state, viewport, culling, Modifier.weight(1f).fillMaxHeight(), showExport)
+                        Column(Modifier.weight(1f).fillMaxHeight().padding(6.dp)) {
+                            CullPanel(state, viewport, culling, Modifier.weight(1f).fillMaxWidth(), showExport)
+                            state.notice?.let { Detail(it) }
+                        }
                     }
                 }
             } else if (state.libraryVisible) {
@@ -308,9 +310,6 @@ internal fun EditorScreen(
                             chooseExportDestination, toggleFullscreen, showSettings)
                     }
                 }
-            }
-            if (!state.photoFullscreen) {
-                state.notice?.let { Detail(it) }
             }
         }
         PhotoContextConfirmation(state, photoContext)
@@ -406,7 +405,7 @@ private fun EditorPanels(
             DockHandle(DockPanel.Library, workspace, handle, libraryWidth, minimumLibraryWidth..libraryLimit, startResize) { width ->
                 workspace.update { copy(libraryWidth = width.value) }
             }
-            BoxWithConstraints(Modifier.weight(1f).fillMaxHeight()) {
+            BoxWithConstraints(Modifier.weight(1f).fillMaxHeight().padding(vertical = 6.dp)) {
                 val maxFilmstripHeight = (maxHeight * 0.45f)
                     .coerceIn(filmstripHeightRange.start.dp, filmstripHeightRange.endInclusive.dp)
                 Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -416,6 +415,7 @@ private fun EditorPanels(
                         exportUi.open()
                     }, toggleFullscreen)
                     if (state.folderPhotoCount > 0) FilmstripDock(state, workspace, viewport.component, maxFilmstripHeight)
+                    state.notice?.let { Detail(it) }
                 }
             }
             val adjustmentLimit = (availablePanelsWidth - libraryWidth).coerceAtLeast(minimumAdjustmentWidth)
@@ -533,7 +533,7 @@ internal fun LibrarySidebar(
     chooseExportDestination: (List<Photo>, ExportOptions) -> Unit,
     sources: @Composable ColumnScope.() -> Unit,
 ) {
-    Island(modifier, padding = 7.dp, spacing = 4.dp) {
+    Island(modifier, padding = 7.dp, spacing = 4.dp, shape = RectangleShape) {
         val context = LocalPhotoContext.current
         val request = context.sidebarRequest
         if (!state.pattern) LibraryPagePicker(workspace) { page ->
@@ -1072,7 +1072,7 @@ private fun AdjustmentPanel(
     chooseLut: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    Island(modifier, padding = 8.dp, spacing = 6.dp) {
+    Island(modifier, padding = 8.dp, spacing = 6.dp, shape = RectangleShape) {
         val crop = state.cropDraft
         val activeTool = crop != null || state.healingBrush
         val presetsOpen = !activeTool && workspace.browsePresets
@@ -1122,17 +1122,7 @@ private fun AdjustmentPanel(
         } else requestedPage
         if (!activeTool && !presetsOpen && !state.pattern && state.canAdjust) {
             val pages = AdjustmentPage.entries.takeWhile { it != AdjustmentPage.Masks }
-            PrimaryTabRow(
-                selectedTabIndex = pages.indexOf(page).coerceAtLeast(0),
-                containerColor = colors.surface,
-                indicator = {
-                    val index = pages.indexOf(page)
-                    if (index >= 0) androidx.compose.material3.TabRowDefaults.PrimaryIndicator(
-                        modifier = Modifier.tabIndicatorOffset(index, matchContentSize = true),
-                        color = colors.primary,
-                    )
-                },
-            ) {
+            SidebarTabs(pages.indexOf(page)) {
                 for (item in pages) {
                     val busy = item == AdjustmentPage.Detail && state.bm3dRunning
                     Tab(

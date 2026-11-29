@@ -108,7 +108,8 @@ internal fun PhotoGrid(
                 width, minimumLibraryWidth..limit, allowCollapse = false) { changed ->
                 workspace.update { copy(libraryWidth = changed.value) }
             }
-            Island(Modifier.weight(1f).fillMaxHeight(), padding = 7.dp, spacing = 8.dp) {
+            Island(Modifier.weight(1f).fillMaxHeight().padding(top = 6.dp, end = 6.dp, bottom = 6.dp),
+                padding = 7.dp, spacing = 8.dp) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Column(Modifier.weight(1f)) {
@@ -171,6 +172,7 @@ internal fun PhotoGrid(
                     context.dismiss()
                     exportUi.open()
                 }
+                state.notice?.let { Detail(it) }
             }
         }
     }

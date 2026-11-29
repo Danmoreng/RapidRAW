@@ -1,5 +1,7 @@
 use crate::render::geometry::apply_orientation;
 use crate::render::hdr::{REFERENCE_WHITE_NITS, SDR_ROLLOFF_KNEE};
+pub use crate::render::hdr::{pq_from_nits, pq_to_relative};
+pub(crate) use crate::render::hdr::PQ_PEAK_NITS;
 use image::{DynamicImage, ImageDecoder, ImageReader, Rgb32FImage};
 use moxcms::{ColorProfile, ToneReprCurve, TransferCharacteristics};
 use rawler::Orientation;
@@ -14,7 +16,6 @@ const APP2: u8 = 0xE2;
 const START_OF_SCAN: u8 = 0xDA;
 const MPF_ENTRIES: u16 = 0xB002;
 const MPF_ENTRY_SIZE: usize = 16;
-pub(crate) const PQ_PEAK_NITS: f32 = 10000.0;
 const PQ_UNKNOWN_PEAK_NITS: f32 = 1000.0;
 pub(crate) const HLG_PEAK_NITS: f32 = 1000.0;
 pub(crate) const HLG_SYSTEM_GAMMA: f32 = 1.2;
@@ -454,23 +455,6 @@ fn hlg_to_relative(rgb: [f32; 3]) -> [f32; 3] {
     let luminance = 0.2627 * scene[0] + 0.6780 * scene[1] + 0.0593 * scene[2];
     let gain = HLG_PEAK_NITS * luminance.max(1e-6).powf(HLG_SYSTEM_GAMMA - 1.0);
     scene.map(|c| c * gain / REFERENCE_WHITE_NITS)
-}
-
-const PQ_M1: f32 = 2610.0 / 16384.0;
-const PQ_M2: f32 = 2523.0 / 4096.0 * 128.0;
-const PQ_C1: f32 = 3424.0 / 4096.0;
-const PQ_C2: f32 = 2413.0 / 4096.0 * 32.0;
-const PQ_C3: f32 = 2392.0 / 4096.0 * 32.0;
-
-pub fn pq_to_relative(encoded: f32) -> f32 {
-    let power = encoded.clamp(0.0, 1.0).powf(1.0 / PQ_M2);
-    let linear = ((power - PQ_C1).max(0.0) / (PQ_C2 - PQ_C3 * power)).powf(1.0 / PQ_M1);
-    linear * PQ_PEAK_NITS / REFERENCE_WHITE_NITS
-}
-
-pub fn pq_from_nits(nits: f32) -> f32 {
-    let power = (nits / PQ_PEAK_NITS).clamp(0.0, 1.0).powf(PQ_M1);
-    ((PQ_C1 + PQ_C2 * power) / (1.0 + PQ_C3 * power)).powf(PQ_M2)
 }
 
 pub fn hdr_transfer(profile: &ColorProfile) -> Option<HdrTransfer> {

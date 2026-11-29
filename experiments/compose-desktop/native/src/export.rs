@@ -27,7 +27,8 @@ use crate::lut::{SharedLuts, clone_luts};
 use crate::raw::{DecodeRequest, develop_file, ffi_result, ffi_string};
 use crate::recipe::Edit;
 use crate::render::color_space::{OutputColorSpace, srgb_decode, srgb_encode};
-use crate::renderer::{Renderer, SourceColor, Viewing, vulkan_instance};
+use crate::render::hdr::{REFERENCE_WHITE_NITS, pq_from_nits};
+use crate::renderer::{HDR_EXPORT_HEADROOM, Renderer, SourceColor, Viewing, vulkan_instance};
 use crate::tiff_metadata::{write_main_ifd, write_sub_ifd};
 
 pub(crate) struct ExportSource {
@@ -122,6 +123,7 @@ pub(crate) enum FileFormat {
     Jpeg,
     Tiff,
     Png,
+    HdrPng,
 }
 
 impl FileFormat {
@@ -130,6 +132,7 @@ impl FileFormat {
             0 => Ok(Self::Jpeg),
             1 => Ok(Self::Tiff),
             2 => Ok(Self::Png),
+            3 => Ok(Self::HdrPng),
             _ => Err(anyhow!("Unsupported export format.")),
         }
     }
@@ -139,6 +142,7 @@ impl FileFormat {
             Self::Jpeg => "JPEG RGB8",
             Self::Tiff => "TIFF RGB16",
             Self::Png => "PNG RGB16",
+            Self::HdrPng => "PNG RGB16 PQ",
         }
     }
 }
@@ -292,7 +296,9 @@ pub(crate) fn export(
         check_cancel,
     )
     .context("Could not apply the healing strokes.")?;
-    let renderer = Renderer::new(&device, wgpu::TextureFormat::Rgba32Float, options.entry_point, luts);
+    let hdr = matches!(options.format, FileFormat::HdrPng);
+    let entry_point = if hdr { "hdr_export_main" } else { options.entry_point };
+    let renderer = Renderer::new(&device, wgpu::TextureFormat::Rgba32Float, entry_point, luts);
     let mut picture = renderer.picture(
         &device,
         source.width,
@@ -370,13 +376,16 @@ pub(crate) fn export(
     check_cancel()?;
     let mapped = readback.slice(..).get_mapped_range();
     let (output_width, output_height) = fit_longest_edge(width, height, options.longest_edge);
+    // Scale into the resampler's normalized f32 range and restore the HDR
+    // headroom before applying the absolute PQ curve.
+    let peak = if hdr { HDR_EXPORT_HEADROOM } else { 1.0 };
     let resized = if (output_width, output_height) != (width, height) {
         let linear = mapped
             .par_chunks_exact(padded as usize)
             .flat_map_iter(|row| {
                 bytemuck::cast_slice::<u8, [f32; 4]>(&row[..width as usize * 16])
                     .iter()
-                    .flat_map(|pixel| pixel[..3].iter().map(|value| value.clamp(0.0, 1.0)))
+                    .flat_map(|pixel| pixel[..3].iter().map(|value| value.clamp(0.0, peak) / peak))
             })
             .collect();
         let full = Rgb32FImage::from_raw(width, height, linear).context("Invalid export image.")?;
@@ -390,11 +399,11 @@ pub(crate) fn export(
         None
     };
     check_cancel()?;
-    let color_space = options.color_space;
+    let color_space = if hdr { OutputColorSpace::Rec2020 } else { options.color_space };
     let metadata = options.metadata.collect(source_path, [output_width, output_height], color_space);
     check_cancel()?;
     let icc = color_space.icc_profile();
-    let transform = export_color_transform(color_space)?;
+    let transform = if hdr { None } else { export_color_transform(color_space)? };
     let encode_16 = |value: f32| (value * 65535.0).round() as u16;
     let parent = destination
         .parent()
@@ -454,6 +463,31 @@ pub(crate) fn export(
                 output_height,
                 ExtendedColorType::Rgb16,
             )?;
+            writer.flush()?;
+        }
+        FileFormat::HdrPng => {
+            let pq = |value: f32| {
+                encode_16(pq_from_nits(value.clamp(0.0, peak) * REFERENCE_WHITE_NITS)).to_be_bytes()
+            };
+            let bytes = match resized.as_ref() {
+                Some(image) => image.as_raw().par_iter().map(|value| pq(value * peak)).collect::<Vec<_>>(),
+                None => mapped.par_chunks_exact(padded as usize).flat_map_iter(|row| {
+                    bytemuck::cast_slice::<u8, [f32; 4]>(&row[..width as usize * 16]).iter()
+                        .flat_map(|pixel| pixel[..3].iter().map(|value| pq(*value)))
+                }).collect(),
+            };
+            check_cancel()?;
+            let mut info = png::Info::with_size(output_width, output_height);
+            info.color_type = png::ColorType::Rgb;
+            info.bit_depth = png::BitDepth::Sixteen;
+            info.exif_metadata = metadata.map(|value| value.encode().map(Into::into)).transpose()?;
+            let mut writer = BufWriter::new(file.as_file_mut());
+            let mut output = png::Encoder::with_info(&mut writer, info)?.write_header()?;
+            // png 0.18 reads cICP into Info, but does not serialize it from Info.
+            // BT.2100 PQ, Rec. 2020 primaries, RGB, full range.
+            output.write_chunk(png::chunk::cICP, &[9, 16, 0, 1])?;
+            output.write_image_data(bytemuck::cast_slice(&bytes))?;
+            output.finish()?;
             writer.flush()?;
         }
     }

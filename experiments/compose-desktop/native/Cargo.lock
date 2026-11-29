@@ -1805,6 +1805,7 @@ dependencies = [
  "moxcms",
  "ndarray",
  "ort",
+ "png",
  "pollster",
  "quick-xml 0.41.0",
  "raw-window-handle",

@@ -16,6 +16,8 @@ use crate::render::color_space::{
     OutputTransform, compression_uniform, wgsl_mat3, with_shader_prelude,
 };
 
+pub(crate) const HDR_EXPORT_HEADROOM: f32 = 4.0;
+
 pub(crate) fn photo_matte(dim: f32) -> wgpu::Color {
     let gray = f64::from(crate::render::color_space::srgb_decode((35.0 / 255.0) * (1.0 - dim)));
     wgpu::Color {
@@ -61,7 +63,7 @@ pub(crate) fn photo_shader(device: &wgpu::Device) -> wgpu::ShaderModule {
     let rgb_lms = rgb_to_lms();
     let gamut = compression_uniform(&OutputTransform::srgb(true).compression);
     let source = with_shader_prelude(&format!(
-        "{}{}\nconst WB_RGB_TO_LMS = {};\nconst WB_LMS_TO_RGB = {};\nconst OUTPUT_GAMUT = vec4f({:?}, {:?}, {:?}, {:?});\nconst CURVE_SAMPLES = {}u;\n{}{}{}{}{}{}{}{}{}{}{}",
+        "{}{}\nconst WB_RGB_TO_LMS = {};\nconst WB_LMS_TO_RGB = {};\nconst OUTPUT_GAMUT = vec4f({:?}, {:?}, {:?}, {:?});\nconst CURVE_SAMPLES = {}u;\nconst HDR_EXPORT_HEADROOM: f32 = {HDR_EXPORT_HEADROOM:?};\n{}{}{}{}{}{}{}{}{}{}{}",
         crate::render::agx::agx().shader_constants(),
         crate::render::hdr::shader_constants(),
         wgsl_mat3(rgb_lms),

@@ -513,10 +513,10 @@ fn local_adjustments(input: vec3f, uv: vec2f) -> vec3f {
 }
 
 fn edited_pixel(uv: vec2f) -> vec4f {
-    return edited_pixel_at_stage(uv, false);
+    return edited_pixel_at_stage(uv, false, 1.0);
 }
 
-fn edited_pixel_at_stage(uv: vec2f, profile_input: bool) -> vec4f {
+fn edited_pixel_at_stage(uv: vec2f, profile_input: bool, headroom: f32) -> vec4f {
     if settings.flags.x == 1.0 {
         return vec4f(test_pattern(uv) * exp2(settings.tone.x), 1.0);
     }
@@ -549,6 +549,34 @@ fn edited_pixel_at_stage(uv: vec2f, profile_input: bool) -> vec4f {
     var display_linear = adjusted;
     if raw {
         display_linear = raw_display_linear(adjusted);
+    }
+    if headroom > 1.0 {
+        // Preserve linear Rec. 2020 up to the PQ encoder. Display-referred tools
+        // use their sRGB look on the base rendition and retain the highlight gain.
+        var extended = adjusted;
+        if raw {
+            if settings.flags.w == 1.0 {
+                extended = agx_working_linear(adjusted, headroom);
+            } else {
+                let base = srgb_to_linear(basic_raw_curve(max(adjusted, vec3f(0.0))));
+                let highlight = max(adjusted, vec3f(0.0)) * (BASIC_HDR_KNEE_LINEAR / BASIC_HDR_KNEE_SCENE);
+                extended = select(hdr_soft_clip(highlight, headroom), base, adjusted <= vec3f(BASIC_HDR_KNEE_SCENE));
+            }
+        }
+        extended = finish_sdr(extended, LUMA_COEFF, false);
+        let canon = raw && settings.flags.w >= 2.0;
+        if canon || settings.detail.w != 0.0 || settings.lut_min_strength.w > 0.0 || settings.monochrome_weights.w > 0.0 {
+            var base = fit_gamut(WORKING_TO_SRGB * finish_sdr(display_linear, LUMA_COEFF, false), OUTPUT_GAMUT.w, OUTPUT_GAMUT.xyz);
+            if canon {
+                base = finish_sdr(canon_display_linear(display_linear), SRGB_LUMA_COEFF, true);
+            }
+            if settings.lut_min_strength.w > 0.0 && settings.lut_scale_mode.w != 0.0 {
+                base = blend_lut(base, linear_to_vlog(WORKING_TO_SRGB * adjusted));
+            }
+            let gain = max(1.0, dot(extended, LUMA_COEFF));
+            extended = SRGB_TO_WORKING * finish_color(base) * gain;
+        }
+        return vec4f(clamp(fit_gamut(extended, 0.0, vec3f(0.0)), vec3f(0.0), vec3f(headroom)), source.a);
     }
     if profile_input {
         return vec4f(canon_profile_input(display_linear), source.a);
@@ -780,7 +808,13 @@ fn export_main(input: VertexOutput) -> @location(0) vec4f {
 
 @fragment
 fn profile_input_main(input: VertexOutput) -> @location(0) vec4f {
-    let pixel = edited_pixel_at_stage(input.uv, true);
+    let pixel = edited_pixel_at_stage(input.uv, true, 1.0);
+    return vec4f(pixel.rgb * pixel.a, 1.0);
+}
+
+@fragment
+fn hdr_export_main(input: VertexOutput) -> @location(0) vec4f {
+    let pixel = edited_pixel_at_stage(input.uv, false, HDR_EXPORT_HEADROOM);
     return vec4f(pixel.rgb * pixel.a, 1.0);
 }
 

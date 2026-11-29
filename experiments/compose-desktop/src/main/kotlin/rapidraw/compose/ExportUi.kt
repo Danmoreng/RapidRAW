@@ -182,7 +182,9 @@ internal fun ExportPanel(
             EditSlider("JPEG quality", options.jpegQuality.toFloat(), 1f..100f, SliderFormat.Number, {},
                 defaultValue = defaultJpegQuality.toFloat()) { export.options = options.copy(jpegQuality = it.roundToInt()) }
         }
-        Box {
+        if (options.format == ExportFormat.HdrPng) {
+            Detail("16-bit Rec. 2020 · PQ · 2 stops above reference white. View on an HDR-capable display.")
+        } else Box {
             Action("Color space · ${options.colorSpace.label} ▾", { colorSpaceOpen = true })
             EditorDropdown(colorSpaceOpen, { colorSpaceOpen = false }, viewport, Modifier.widthIn(min = 154.dp)) {
                 for (colorSpace in ExportColorSpace.entries) EditorDropdownItem(colorSpace.label,

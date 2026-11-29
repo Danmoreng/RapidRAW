@@ -2,6 +2,23 @@ use crate::render::color_space::TransferCurve;
 
 pub const MIDDLE_GREY: f32 = 0.18;
 pub const REFERENCE_WHITE_NITS: f32 = 203.0;
+pub(crate) const PQ_PEAK_NITS: f32 = 10000.0;
+const PQ_M1: f32 = 2610.0 / 16384.0;
+const PQ_M2: f32 = 2523.0 / 4096.0 * 128.0;
+const PQ_C1: f32 = 3424.0 / 4096.0;
+const PQ_C2: f32 = 2413.0 / 4096.0 * 32.0;
+const PQ_C3: f32 = 2392.0 / 4096.0 * 32.0;
+
+pub fn pq_to_relative(encoded: f32) -> f32 {
+    let power = encoded.clamp(0.0, 1.0).powf(1.0 / PQ_M2);
+    let linear = ((power - PQ_C1).max(0.0) / (PQ_C2 - PQ_C3 * power)).powf(1.0 / PQ_M1);
+    linear * PQ_PEAK_NITS / REFERENCE_WHITE_NITS
+}
+
+pub fn pq_from_nits(nits: f32) -> f32 {
+    let power = (nits / PQ_PEAK_NITS).clamp(0.0, 1.0).powf(PQ_M1);
+    ((PQ_C1 + PQ_C2 * power) / (1.0 + PQ_C3 * power)).powf(PQ_M2)
+}
 
 const BASIC_BRIGHTNESS_GAMMA: f32 = 1.1;
 const BASIC_CONTRAST_MIX: f32 = 0.75;

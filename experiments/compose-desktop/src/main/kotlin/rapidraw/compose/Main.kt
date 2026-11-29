@@ -84,12 +84,13 @@ fun main(args: Array<String>) {
 internal enum class ExportFormat(val label: String, val extension: String, val code: Int) {
     Jpeg("JPEG", "jpg", 0),
     Tiff("16-bit TIFF", "tiff", 1),
-    Png("16-bit PNG", "png", 2);
+    Png("16-bit PNG", "png", 2),
+    HdrPng("HDR PNG (PQ)", "png", 3);
 
     fun acceptsExtension(suffix: String): Boolean = when (this) {
         Jpeg -> suffix.equals("jpg", true) || suffix.equals("jpeg", true)
         Tiff -> suffix.equals("tiff", true) || suffix.equals("tif", true)
-        Png -> suffix.equals("png", true)
+        Png, HdrPng -> suffix.equals("png", true)
     }
 }
 

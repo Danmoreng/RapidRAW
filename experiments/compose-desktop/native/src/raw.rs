@@ -64,7 +64,7 @@ pub(crate) struct RawFrame {
     pub height: u32,
     pub rgba: Vec<[f16; 4]>,
     pub color: SourceColor,
-    lens: LensInspection,
+    pub lens: LensInspection,
 }
 
 pub(crate) type DecodeRequest = Arc<AtomicUsize>;

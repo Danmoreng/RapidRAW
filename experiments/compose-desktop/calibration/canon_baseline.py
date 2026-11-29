@@ -32,6 +32,7 @@ KNOWN_STYLES = {"Auto", "Standard", "Neutral", "Portrait", "Landscape",
                 "Faithful", "Monochrome", "Fine Detail"}
 SOURCES = {"camera_jpeg", "camera_redevelopment", "embedded_camera_jpeg", "dpp"}
 ROLES = {"comparison", "pilot", "train", "holdout"}
+METRICS = ("mean_absolute_rgb_code_error", "oklab_euclidean_median", "oklab_euclidean_p95")
 
 
 @cache
@@ -419,21 +420,20 @@ def evaluate(args):
         outcome.update(status="measured", metrics=metrics)
         by_scene[pair["scene"]].append(metrics)
 
-    keys = ("mean_absolute_rgb_code_error", "oklab_euclidean_median", "oklab_euclidean_p95")
     model_names = [*rivals, "greycard"]
     scene_metrics = {
-        scene: {name: {key: mean(frame[name][key] for frame in rows) for key in keys}
+        scene: {name: {key: mean(frame[name][key] for frame in rows) for key in METRICS}
                 for name in model_names} for scene, rows in by_scene.items()
     }
     summary = {
-        name: {key: median(scene[name][key] for scene in scene_metrics.values()) for key in keys}
+        name: {key: median(scene[name][key] for scene in scene_metrics.values()) for key in METRICS}
         for name in model_names
     } if scene_metrics else {}
     compare_to = ["agx", *[p for p in rivals if p.endswith("-v1")]]
     comparisons = {
         name: {
-            "improves_scene_median_oklab": summary["greycard"][keys[1]] < summary[name][keys[1]],
-            "all_scene_p95_at_or_below_rival": all(s["greycard"][keys[2]] <= s[name][keys[2]]
+            "improves_scene_median_oklab": summary["greycard"][METRICS[1]] < summary[name][METRICS[1]],
+            "all_scene_p95_at_or_below_rival": all(s["greycard"][METRICS[2]] <= s[name][METRICS[2]]
                                                     for s in scene_metrics.values()),
         } for name in compare_to
     } if scene_metrics else {}
@@ -443,6 +443,71 @@ def evaluate(args):
         "frames": outcomes, "pipeline_stage": "display_srgb_creative_lut",
     })
     print(args.work / "evaluation.json")
+
+
+def cross_validate(args):
+    manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
+    baseline = json.loads(args.baselines.read_text(encoding="utf-8"))
+    if manifest["schema"] != 1 or baseline["manifest_sha256"] != digest(args.manifest):
+        raise ValueError("The baseline must come from this manifest")
+
+    pairs = [pair for pair in manifest["pairs"]
+             if pair["style"] == args.style and pair["source"] == args.source
+             and pair["role"] in {"train", "holdout"}]
+    scenes_by_capture = defaultdict(set)
+    for pair in pairs:
+        scenes_by_capture[pair["capture"]].add(pair["scene"])
+    if any(len(scenes) != 1 for scenes in scenes_by_capture.values()):
+        raise ValueError("A capture belongs to multiple scenes")
+    scenes = sorted({pair["scene"] for pair in pairs})
+    if len(scenes) < 3:
+        raise ValueError("Cross-validation requires at least three assigned scenes")
+
+    args.work.mkdir(parents=True, exist_ok=False, mode=0o700)
+    results = []
+    for index, scene in enumerate(scenes, start=1):
+        fold = args.work / f"fold-{index:02d}"
+        fold.mkdir()
+        fold_manifest = fold / "manifest.json"
+        fold_baseline = fold / "baseline.json"
+        write_json(fold_manifest, {**manifest, "pairs": [
+            {**pair, "role": "holdout" if pair["scene"] == scene else "train"} for pair in pairs
+        ]})
+        write_json(fold_baseline, {**baseline, "manifest_sha256": digest(fold_manifest)})
+
+        inputs = dict(manifest=fold_manifest, baselines=fold_baseline,
+                      renderer=args.renderer, matcher=args.matcher)
+        fit(argparse.Namespace(**inputs, work=fold / "fit", style=args.style, source=args.source,
+                               engine_revision=args.engine_revision, role="train", exposure_diagnostic=False))
+        fit_path = fold / "fit" / "fit.json"
+        fitted = json.loads(fit_path.read_text(encoding="utf-8"))
+        trained = json.loads((fold / "fit" / "pairs.json").read_text(encoding="utf-8"))
+        rejected_training = sum(row["status"] != "accepted" for row in trained)
+        result = {"scene": scene, "folder": fold.name, "status": fitted["status"],
+                  "rejected_training_pairs": rejected_training}
+        if "cube_sha256" in fitted:
+            evaluate(argparse.Namespace(**inputs, fit=fit_path, work=fold / "evaluation"))
+            measured = json.loads((fold / "evaluation" / "evaluation.json").read_text(encoding="utf-8"))
+            metrics = measured["holdout_scenes"].get(scene)
+            status = "measured"
+            if rejected_training:
+                status = "incomplete_training"
+            elif not metrics or any(row["status"] != "measured" for row in measured["frames"]):
+                status = "incomplete_holdout"
+            result.update(status=status, variant=fitted["variant"], metrics=metrics,
+                          comparisons=measured["comparisons"])
+        results.append(result)
+
+    complete = [fold["metrics"] for fold in results if fold["status"] == "measured"]
+    summary = {
+        model: {key: median(scene[model][key] for scene in complete) for key in METRICS}
+        for model in complete[0]
+    } if complete else {}
+    report = args.work / "cross-validation.json"
+    write_json(report, {"style": args.style, "source": args.source, "folds": results,
+                         "manifest_sha256": digest(args.manifest), "renderer_sha256": baseline["renderer_sha256"],
+                         "complete_fold_count": len(complete), "scene_median": summary})
+    print(report)
 
 
 def main():
@@ -484,6 +549,16 @@ def main():
     holdout.add_argument("--renderer", required=True, type=Path)
     holdout.add_argument("--matcher", required=True, type=Path)
     holdout.set_defaults(run=evaluate)
+    validation = commands.add_parser("cross-validate", help="Fit and test once for each held-out scene")
+    validation.add_argument("manifest", type=Path)
+    validation.add_argument("baselines", type=Path)
+    validation.add_argument("work", type=Path)
+    validation.add_argument("--renderer", required=True, type=Path)
+    validation.add_argument("--matcher", required=True, type=Path)
+    validation.add_argument("--engine-revision", required=True)
+    validation.add_argument("--style", choices=FIT_STYLES, required=True)
+    validation.add_argument("--source", choices=sorted(SOURCES), required=True)
+    validation.set_defaults(run=cross_validate)
     args = cli.parse_args()
     args.run(args)
 

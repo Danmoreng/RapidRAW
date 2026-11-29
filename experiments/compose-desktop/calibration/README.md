@@ -49,6 +49,14 @@ The fitter registers each pair and samples flat, unclipped blocks with equal tot
 
 Holdout evaluation uses the AgX registration for all renderings of a capture. It records mean absolute RGB error in eight-bit sRGB code values and median and 95th percentile Euclidean Oklab distances on the 0–1 lightness scale. The candidate uses the existing Compose **Display sRGB** LUT import at 100%. The tool reports results for a private candidate and assigns no built-in camera profile ID.
 
+Use `cross-validate` to repeat the comparison with each assigned scene held out in turn. Each run refits the other scenes using the same neutral controls and grey-axis guard. Captures from the same scene stay together. The report lists all folds and computes medians over complete folds. Check `complete_fold_count` before comparing those medians across styles. The command reuses the existing baseline TIFFs and writes one candidate TIFF per measured holdout capture, so allow disk space for those renders.
+
+```sh
+python3 calibration/canon_baseline.py cross-validate /private/run/inventory/manifest.json /private/run/baseline/baseline.json \
+  /private/run/standard-cross-validation --renderer "$renderer" --matcher "$matcher" \
+  --engine-revision "$(git rev-parse HEAD)" --style Standard --source camera_redevelopment
+```
+
 ```sh
 python3 calibration/verify_display_lut.py "$renderer" /private/run/lut-validation /private/run/standard/candidate.cube
 "$renderer" /path/to/frame.CR3 /private/run/profile-input.tiff agx-profile-input

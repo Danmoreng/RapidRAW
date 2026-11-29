@@ -36,6 +36,7 @@ mod lut;
 mod lens_profile;
 #[path = "../../../../src-tauri/src/render/lens_warp.rs"]
 mod lens_warp;
+mod live_scopes;
 #[path = "../../../../src-tauri/src/adjustments/line_math.rs"]
 mod line_math;
 mod monitor;
@@ -50,9 +51,9 @@ mod render;
 mod renderer;
 #[cfg(feature = "calibration")]
 mod scope_capture;
-#[cfg(feature = "calibration")]
 #[path = "../../../../src-tauri/src/render/scope_analysis.rs"]
 mod scope_analysis;
+mod scope_sampler;
 mod semantic;
 mod segmentation;
 mod sidecar;
@@ -111,6 +112,7 @@ struct Preview {
     cull: [Option<CullPicture>; MAX_CULL_PHOTOS],
     monitor: MonitorLut,
     histogram: Histogram,
+    scopes: Option<live_scopes::LiveScopes>,
     modal_dim: f32,
     configured: bool,
     device_lost: Arc<AtomicBool>,
@@ -252,6 +254,7 @@ impl Preview {
             camera: None,
             monitor,
             histogram,
+            scopes: None,
             modal_dim: 0.0,
             configured: false,
             device_lost,
@@ -1071,6 +1074,86 @@ unsafe extern "C" fn preview_poll_histogram(
                 .poll(&preview.device, unsafe { &mut *destination })
         })?;
         Ok(i32::from(ready))
+    })
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn preview_start_scope(
+    preview: *mut Preview,
+    settings: *const f32,
+    edit_length: usize,
+    mode: c_int,
+    compare: c_int,
+    kind: c_int,
+    mask: c_int,
+) -> c_int {
+    ffi_result(1, || {
+        ensure!(
+            !preview.is_null() && !settings.is_null() && Edit::accepts_length(edit_length)
+                && (2..=4).contains(&mode) && mask >= -1,
+            "Invalid scope request."
+        );
+        let preview = unsafe { &mut *preview };
+        preview.check_device()?;
+        let edit = unsafe { Edit::read_wire(settings, edit_length) }?;
+        let compare = Compare::from_code(compare)?;
+        let kind = live_scopes::ScopeKind::from_code(kind)?;
+        let mask = usize::try_from(mask).ok();
+        ensure!(mask.is_none_or(|index| index < preview.renderer.local_mask_count()) &&
+            (mask.is_none() || !matches!(compare, Compare::Before | Compare::Camera)),
+            "The requested mask is unavailable for this comparison.");
+        let (picture, edit, mode) = match compare {
+            Compare::Before => (&preview.picture, Preview::reference_edit(edit, false), mode as u32),
+            Compare::Camera => (
+                preview.camera.as_ref().context("The camera JPEG is still loading.")?,
+                Preview::reference_edit(edit, true),
+                5,
+            ),
+            _ => (preview.denoised.as_ref().unwrap_or(&preview.picture), edit, mode as u32),
+        };
+        let geometry = [preview.picture.extent.width, preview.picture.extent.height];
+        let size = scope_sampler::sample_size(edit, geometry[0], geometry[1]);
+        let _ready_lut = preview.renderer.prepare_preview_lut(edit.lut);
+        preview.renderer.update(
+            &preview.queue, size, picture, edit,
+            Viewing {
+                geometry: Some(geometry),
+                analysis_mask: mask,
+                silence_masks: compare == Compare::Before || mode == 5,
+                ..Viewing::default()
+            },
+            mode,
+        );
+        let device = &preview.device;
+        let scopes = preview.scopes.get_or_insert_with(|| live_scopes::LiveScopes::new(device));
+        trace_vulkan(preview.trace_vulkan_calls, "scope.submit", || {
+            scopes.start(device, &preview.queue, &preview.renderer, picture, compare == Compare::Before, size, kind)
+        })?;
+        Ok(0)
+    })
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn preview_poll_scope(
+    preview: *mut Preview,
+    destination: *mut u8,
+    length: usize,
+    counters: *mut [f64; 3],
+) -> c_int {
+    ffi_result(-1, || {
+        ensure!(!preview.is_null() && !destination.is_null() && !counters.is_null()
+            && length == live_scopes::PLANE_BYTES, "Invalid scope output.");
+        let preview = unsafe { &mut *preview };
+        preview.check_device()?;
+        let Some(scopes) = preview.scopes.as_mut() else { return Ok(0) };
+        let result = trace_vulkan(preview.trace_vulkan_calls, "scope.poll", || scopes.poll(&preview.device))?;
+        let Some(plane) = result else { return Ok(0) };
+        ensure!(plane.rgba.len() == length, "Invalid scope plane size.");
+        unsafe {
+            ptr::copy_nonoverlapping(plane.rgba.as_ptr(), destination, length);
+            *counters = [plane.readback_bytes as f64, plane.valid_pixels as f64, plane.covered_pixels];
+        }
+        Ok(1)
     })
 }
 

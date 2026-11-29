@@ -64,3 +64,7 @@ native/target/debug/examples/calibration-scopes /path/to/frame.CR3 /private/run/
 ```
 
 The configuration accepts an `edit` object and a `work` object with the existing native mask and healing format. The optional zero-based `mask_index` selects a mask in that same recipe snapshot. Disabled masks carry zero weight. Active masks use their effective coverage including inversion and opacity. Provide `lut_directory` for a recipe that references a saved LUT. The JSON report includes sample size, bytes read back, validity and effective coverage, bin totals before display normalization, and processing times.
+
+The Compose viewport exposes a live result through `NativeViewport.selectScope`. It uses the active Vulkan preview and samples before the monitor transform and editing overlays. Each request chooses one of the same four scopes. It may also choose the selected mask in the editor. Requests coalesce during interaction, and the viewport discards a result if a newer request has replaced it.
+
+Set `RAPIDRAW_COMPOSE_SCOPE_PROBE` to `rgb`, `luma`, `parade` or `vectorscope` when starting Compose to log accepted sample sizes, coverage and result hashes. Add `:mask` to sample the selected editor mask. Without a scope consumer or a probe, the viewport does not submit scope sampling work.

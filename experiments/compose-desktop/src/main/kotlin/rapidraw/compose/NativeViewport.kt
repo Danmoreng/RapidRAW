@@ -4,6 +4,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Rect
+import com.sun.jna.Memory
 import com.sun.jna.Native
 import com.sun.jna.Pointer
 import java.awt.Canvas
@@ -17,6 +18,7 @@ import java.awt.event.ComponentEvent
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
 import java.awt.event.MouseWheelEvent
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.atomic.AtomicLong
 import javax.swing.Timer
@@ -65,6 +67,20 @@ internal data class CullPreview(val photo: PhotoId, val image: PreviewImage?, va
 
 internal data class CullView(val generation: Long, val previews: List<CullPreview>, val focused: Int)
 
+internal enum class ScopeKind(val code: Int) { Rgb(0), Luma(1), Parade(2), Vectorscope(3) }
+
+internal data class ScopeSelection(val kind: ScopeKind, val selectedMaskOnly: Boolean = false)
+
+internal data class PhotoScope(
+    val selection: ScopeSelection, val mask: Int?, val rgba: ByteArray,
+    val readbackBytes: Long, val validPixels: Int, val coveredPixels: Double,
+) {
+    companion object {
+        const val SIDE = 256
+        const val BYTES = SIDE * SIDE * 4
+    }
+}
+
 internal data class ViewportState(
     val image: PreviewImage? = null,
     val denoised: DenoisedPreview? = null,
@@ -73,6 +89,7 @@ internal data class ViewportState(
     val edit: Edit = Edit(),
     val healing: HealingRecipe = HealingRecipe.Empty,
     val masks: List<LocalMask> = emptyList(),
+    val selectedScopeMask: Int? = null,
     val maskOverlay: Int? = null,
     val maskDrawing: MaskKind? = null,
     val brushRadius: Float? = null,
@@ -120,7 +137,7 @@ internal class NativeViewport(
         val width: Int, val height: Int, val surfaceWidth: Int, val surfaceHeight: Int,
         val state: ViewportState, val queuedAt: Long, val brush: Point?,
         val healing: HealingPatch?, val cullHealing: List<HealingPatch?>, val maskGuide: HorizonLine?,
-        val modalDim: Float,
+        val modalDim: Float, val scope: ScopeTicket?,
     )
     private data class Point(val x: Float, val y: Float) {
         fun along(axis: CompareAxis): Float = if (axis == CompareAxis.X) x else y
@@ -157,8 +174,21 @@ internal class NativeViewport(
         val image: PreviewImage, val denoised: DenoisedPreview?, val edit: Edit, val comparison: Comparison, val healing: HealingPatch?,
         val masks: List<LocalMask>,
     )
+    private data class ScopeRequest(
+        val selection: ScopeSelection, val photo: PhotoId?, val image: PreviewImage, val denoised: DenoisedPreview?,
+        val edit: Edit, val comparison: Comparison, val camera: PreviewPixels?, val healing: HealingPatch?,
+        val masks: List<LocalMask>, val mask: Int?, val width: Int, val height: Int, val transform: PreviewTransform,
+    )
+    private data class ScopeTicket(val generation: Long, val request: ScopeRequest)
 
     private val pending = AtomicReference<Frame?>(null)
+    private val latestScope = AtomicReference<ScopeTicket?>(null)
+    private var scopeGeneration = 0L
+    private val scopeProbe = System.getenv("RAPIDRAW_COMPOSE_SCOPE_PROBE")?.split(':', limit = 2)?.let { names ->
+        ScopeKind.entries.firstOrNull { it.name.equals(names[0], ignoreCase = true) }
+            ?.let { ScopeSelection(it, selectedMaskOnly = names.getOrNull(1) == "mask") }
+    }
+    private var scopeSelection: ScopeSelection? = scopeProbe
     private val wake = Channel<Unit>(Channel.CONFLATED)
     private val nativeSince = AtomicLong()
     private val watchdog = Timer(500) {
@@ -186,6 +216,15 @@ internal class NativeViewport(
 
     var histogram by mutableStateOf<PhotoHistogram?>(null)
         private set
+    var scope by mutableStateOf<PhotoScope?>(null)
+        private set
+
+    fun selectScope(selection: ScopeSelection?) {
+        if (scopeSelection == selection) return
+        scopeSelection = selection
+        scope = null
+        publish()
+    }
 
     private val canvas: Canvas = object : Canvas() {
         override fun paint(graphics: Graphics) = publish()
@@ -726,12 +765,31 @@ internal class NativeViewport(
         if (closing || !canvas.isShowing || canvas.width <= 0 || canvas.height <= 0) return
         if (component.width <= 0 || component.height <= 0) return
         val transform = canvas.graphicsConfiguration.defaultTransform
+        val width = (component.width * transform.scaleX).roundToInt()
+        val height = (component.height * transform.scaleY).roundToInt()
         val guide = stroke?.takeIf { it.size >= 2 && state.maskDrawing?.dragGuide == true }
             ?.let { HorizonLine(it.first().x, it.first().y, it.last().x, it.last().y) }
+        val request = scopeSelection?.let { selection ->
+            val image = state.image ?: return@let null
+            if (state.cull != null) return@let null
+            val mask = if (selection.selectedMaskOnly) {
+                if (state.comparison == Comparison.Before || state.comparison == Comparison.Camera) return@let null
+                state.selectedScopeMask?.takeIf { it in state.masks.indices } ?: return@let null
+            } else null
+            ScopeRequest(selection, state.photo, image, state.denoised, state.displayedEdit, state.comparison,
+                state.camera, healing.patch, state.masks, mask, width, height, state.transform)
+        }
+        val previousScope = latestScope.get()
+        val ticket = if (previousScope?.request == request) previousScope
+            else request?.let { ScopeTicket(++scopeGeneration, it) }
+        if (previousScope != ticket) {
+            latestScope.set(ticket)
+            scope = null
+        }
         pending.set(Frame(
-            (component.width * transform.scaleX).roundToInt(), (component.height * transform.scaleY).roundToInt(),
+            width, height,
             (canvas.width * transform.scaleX).roundToInt(), (canvas.height * transform.scaleY).roundToInt(),
-            state, System.nanoTime(), brushCursor, healing.patch, cullHealing.map { it.patch }, guide, modalDim,
+            state, System.nanoTime(), brushCursor, healing.patch, cullHealing.map { it.patch }, guide, modalDim, ticket,
         ))
         wake.trySend(Unit)
     }
@@ -791,6 +849,7 @@ internal class NativeViewport(
             ?: error(nativeImages.image_error()?.takeIf { it.isNotBlank() } ?: "Could not initialize the Vulkan viewport.")
         textureLimit = nativeCall { nativeImages.preview_texture_limit(preview) }
         val trace = System.getenv("RAPIDRAW_COMPOSE_TRACE") != null
+        val scopeDeviceActive = AtomicBoolean(true)
         try {
             var uploaded: PreviewImage? = null
             var uploadedDenoised: DenoisedPreview? = null
@@ -803,10 +862,60 @@ internal class NativeViewport(
             val cullHealingUploaded = arrayOfNulls<HealingPatch>(maxComparisonPhotos)
             val cullMasksUploaded = arrayOfNulls<List<LocalMask>>(maxComparisonPhotos)
             var lastHistogram: HistogramRequest? = null
+            var lastScope: ScopeTicket? = null
             var drawn: Frame? = null
             var appliedModalDim = 0f
             runBlocking {
                 val histogramRequests = Channel<HistogramRequest>(Channel.CONFLATED)
+                val scopeRequests = Channel<ScopeTicket>(Channel.CONFLATED)
+                val scopeAnalytics = launch {
+                    try {
+                        for (ticket in scopeRequests) {
+                            val sample = ticket.request
+                            if (latestScope.get() != ticket || cullGeneration != null || sample.image !== uploaded ||
+                                sample.denoised !== uploadedDenoised || sample.healing !== healingUploaded ||
+                                sample.masks != masksUploaded?.first ||
+                                (sample.comparison.camera && sample.camera !== cameraUploaded)) continue
+                            val counters = DoubleArray(3)
+                            Memory(PhotoScope.BYTES.toLong()).use { output ->
+                                checkNative(nativeCall {
+                                    nativeImages.preview_start_scope(preview, sample.edit.native(), Edit.NATIVE_LENGTH.toLong(),
+                                        sample.image.mode, sample.comparison.code, sample.selection.kind.code, sample.mask ?: -1)
+                                }, "Could not start the scope.")
+                                var status = nativeCall { nativeImages.preview_poll_scope(preview, output, output.size(), counters) }
+                                while (status == 0) {
+                                    delay(8)
+                                    status = nativeCall { nativeImages.preview_poll_scope(preview, output, output.size(), counters) }
+                                }
+                                checkNative(status - 1, "Could not read the scope.")
+                                if (latestScope.get() == ticket) {
+                                    val result = PhotoScope(sample.selection, sample.mask,
+                                        output.getByteArray(0, PhotoScope.BYTES), counters[0].toLong(),
+                                        counters[1].toInt(), counters[2])
+                                    EventQueue.invokeLater {
+                                        if (!closing && scopeDeviceActive.get() && latestScope.get() == ticket) {
+                                            scope = result
+                                            if (scopeProbe != null) {
+                                                System.err.println("Live scope ${sample.selection.kind}: photo=${sample.photo?.name} " +
+                                                    "generation=${ticket.generation} mask=${sample.mask} exposure=${sample.edit.exposure} " +
+                                                    "viewport=${sample.width}x${sample.height} " +
+                                                    "bytes=${result.readbackBytes} valid=${result.validPixels} covered=${result.coveredPixels} " +
+                                                    "rgba=${result.rgba.contentHashCode()}")
+                                            }
+                                        }
+                                    }
+                                } else if (scopeProbe != null) {
+                                    System.err.println("Live scope result discarded after a newer viewport request")
+                                }
+                            }
+                            delay(75)
+                        }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (failure: Exception) {
+                        System.err.println("Preview scopes failed: ${failure.message}")
+                    }
+                }
                 val analytics = launch {
                     try {
                         for (sample in histogramRequests) {
@@ -918,6 +1027,7 @@ internal class NativeViewport(
                     val available = Point(frame.width.toFloat(), frame.height.toFloat())
                     val viewedCull = view.cull
                     if (viewedCull != null) {
+                        lastScope = null
                         for ((index, entry) in viewedCull.previews.withIndex()) {
                             if (entry.image == null) continue
                             val patch = frame.cullHealing[index]
@@ -991,13 +1101,17 @@ internal class NativeViewport(
                     val sample = image?.let { HistogramRequest(it, view.denoised, view.edit, view.comparison, frame.healing, view.masks) }
                     if (sample != null && sample != lastHistogram) histogramRequests.trySend(sample)
                     lastHistogram = sample
+                    if (frame.scope != null && frame.scope != lastScope) scopeRequests.trySend(frame.scope)
+                    lastScope = frame.scope
                     if (trace && view.edit.exposure != 0f && image is DevelopedRaw) {
                         System.err.println("RAW request-to-submit: ${(System.nanoTime() - frame.queuedAt) / 1_000_000.0} ms")
                     }
                 }
                 analytics.cancel()
+                scopeAnalytics.cancel()
             }
         } finally {
+            scopeDeviceActive.set(false)
             nativeCall { nativeImages.preview_destroy(preview) }
         }
     }

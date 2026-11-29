@@ -33,7 +33,7 @@ struct Parameters {
     monochrome_controls: vec4f, // toning balance
     lut_min_strength: vec4f, // domain minimum and normalized strength
     lut_scale_mode: vec4f, // inverse domain range and scene-referred flag
-    local_options: vec4f, // mask count, 1-based overlay layer
+    local_options: vec4f, // mask count, 1-based overlay layer, mask guide, 1-based scope mask layer
     local_layers: array<vec4f, 16>, // tone and color settings in pairs
     local_ranges: array<vec4f, 16>, // color and luminance sample UV, tolerance, enabled
     chromatic_correction: vec4f, // red/cyan and blue/yellow shifts, purple and green defringe strengths
@@ -774,8 +774,8 @@ fn scope_main(@builtin(global_invocation_id) id: vec3u) {
     let encoded = vec3u(round(linear_to_srgb(clamp(pixel.rgb * pixel.a, vec3f(0.0), vec3f(1.0))) * 255.0));
     let alpha = select(0u, 255u, valid);
     var coverage = 1.0;
-    if settings.local_options.y > 0.0 && valid {
-        let index = u32(settings.local_options.y) - 1u;
+    if settings.local_options.w > 0.0 && valid {
+        let index = u32(settings.local_options.w) - 1u;
         let opacity = settings.local_layers[index * 2u + 1u].y;
         coverage = mask_influence(mask_source_uv(photo_source_uv(uv)), index) * opacity;
     }

@@ -40,6 +40,9 @@ interface PreviewLibrary : Library {
         edit: FloatArray, editLength: Long, view: FloatArray, mode: Int, flags: Int, compare: Int): Int
     fun preview_start_histogram_v3(preview: Pointer, edit: FloatArray, editLength: Long, mode: Int, compare: Int): Int
     fun preview_poll_histogram(preview: Pointer, counts: IntArray): Int
+    fun preview_start_scope(preview: Pointer, edit: FloatArray, editLength: Long, mode: Int,
+        compare: Int, kind: Int, mask: Int): Int
+    fun preview_poll_scope(preview: Pointer, output: Pointer, length: Long, counters: DoubleArray): Int
     fun preview_destroy(preview: Pointer)
     fun windows_choose_folder(owner: Pointer, title: String, initial: String?, accept: String,
         output: PointerByReference): Int

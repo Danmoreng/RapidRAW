@@ -80,6 +80,7 @@ internal fun PhotoGrid(
     val focus = remember { FocusRequester() }
     val searchFocus = remember { FocusRequester() }
     val table = workspace.layout.photoTable
+    val thumbnailSize = workspace.layout.galleryThumbnailSize
     val contentSearch = state.semantic.visible
     val catalogue = state.catalogue
     val catalogueScope = catalogue.scope
@@ -126,8 +127,8 @@ internal fun PhotoGrid(
                     }
                     if (catalogueScope == null && !contentSearch) {
                         SortPhotosMenu(state, viewport)
-                        GalleryViewMenu(workspace, viewport)
                     }
+                    GalleryViewMenu(workspace, viewport, allowList = catalogueScope == null && !contentSearch)
                     EditorIconButton(EditorIcon.Settings, "Settings", showSettings)
                 }
                 if (state.catalogExpanded) CatalogPanel(state, relinkCatalog, backupCatalog, restoreCatalog)
@@ -149,12 +150,12 @@ internal fun PhotoGrid(
                 if (contentSearch) SemanticControls(state, showSettings)
                 val content = Modifier.weight(1f).fillMaxWidth()
                 when {
-                    contentSearch -> SemanticResults(state, content)
-                    metadataSearch -> CatalogueResults(state, focus, content)
+                    contentSearch -> SemanticResults(state, thumbnailSize, content)
+                    metadataSearch -> CatalogueResults(state, thumbnailSize, focus, content)
                     state.photos.isEmpty() -> Text(state.message ?: "Open a photo folder.", content,
                         color = colors.onSurfaceVariant)
                     table -> PhotoTable(state, focus, content)
-                    else -> GalleryTiles(state, focus, content)
+                    else -> GalleryTiles(state, thumbnailSize, focus, content)
                 }
                 if (catalogueScope == null && !contentSearch && !table) {
                     state.selected?.let(state::metadataOf)?.let { metadata ->
@@ -185,19 +186,28 @@ internal fun PhotoGrid(
 }
 
 @Composable
-private fun GalleryViewMenu(workspace: WorkspaceUi, viewport: Container) {
-    val table = workspace.layout.photoTable
+private fun GalleryViewMenu(workspace: WorkspaceUi, viewport: Container, allowList: Boolean) {
+    val table = allowList && workspace.layout.photoTable
     var open by remember { mutableStateOf(false) }
     Box {
         Action(if (table) "List view ▾" else "Grid view ▾", { open = true }, selected = open)
-        EditorDropdown(open, { open = false }, viewport, Modifier.width(140.dp)) {
-            EditorDropdownItem("Grid view", selected = !table) {
-                open = false
-                workspace.update { copy(photoTable = false) }
+        EditorDropdown(open, { open = false }, viewport, Modifier.width(170.dp)) {
+            if (allowList) {
+                EditorDropdownItem("Grid view", selected = !table) {
+                    open = false
+                    workspace.update { copy(photoTable = false) }
+                }
+                EditorDropdownItem("List view", selected = table) {
+                    open = false
+                    workspace.update { copy(photoTable = true) }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             }
-            EditorDropdownItem("List view", selected = table) {
-                open = false
-                workspace.update { copy(photoTable = true) }
+            for (size in GalleryThumbnailSize.entries) {
+                EditorDropdownItem(size.label, selected = !table && workspace.layout.galleryThumbnailSize == size) {
+                    open = false
+                    workspace.update { copy(photoTable = if (allowList) false else photoTable, galleryThumbnailSize = size) }
+                }
             }
         }
     }
@@ -308,11 +318,11 @@ private fun GalleryFlagMenu(state: EditorState, viewport: Container) {
 }
 
 @Composable
-private fun GalleryTiles(state: EditorState, focus: FocusRequester, modifier: Modifier) {
+private fun GalleryTiles(state: EditorState, size: GalleryThumbnailSize, focus: FocusRequester, modifier: Modifier) {
     val scroll = rememberLazyGridState()
     BoxWithConstraints(modifier) {
-        val columns = ((maxWidth - 20.dp) / 178.dp).toInt().coerceAtLeast(1)
-        val cellHeight = (((maxWidth - 20.dp) / columns) * 0.74f).coerceIn(105.dp, 260.dp)
+        val columns = ((maxWidth - 20.dp) / size.width.dp).toInt().coerceAtLeast(1)
+        val cellHeight = (((maxWidth - 20.dp) / columns) * 0.74f).coerceIn(88.dp, 260.dp)
         LazyVerticalGrid(
             columns = GridCells.Fixed(columns),
             state = scroll,
@@ -340,7 +350,7 @@ private fun GalleryTiles(state: EditorState, focus: FocusRequester, modifier: Mo
         }
         VerticalScrollbar(rememberScrollbarAdapter(scroll), Modifier.align(Alignment.CenterEnd).fillMaxHeight())
     }
-    LaunchedEffect(state.selectedIndex, state.photos) {
+    LaunchedEffect(state.selectedIndex, state.photos, size) {
         val index = state.selectedIndex
         if (index in state.photos.indices && scroll.layoutInfo.visibleItemsInfo.none { it.index == index }) {
             scroll.scrollToItem(index)

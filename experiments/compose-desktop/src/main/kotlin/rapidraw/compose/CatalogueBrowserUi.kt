@@ -170,7 +170,7 @@ internal fun AlbumSelectionMenu(browser: CatalogueBrowser, selection: List<Photo
 }
 
 @Composable
-internal fun CatalogueResults(state: EditorState, focus: FocusRequester, modifier: Modifier) {
+internal fun CatalogueResults(state: EditorState, size: GalleryThumbnailSize, focus: FocusRequester, modifier: Modifier) {
     val browser = state.catalogue
     if (browser.searchError != null || browser.photos.isEmpty() || browser.loading && browser.nextOffset == null) {
         val error = browser.searchError
@@ -190,7 +190,7 @@ internal fun CatalogueResults(state: EditorState, focus: FocusRequester, modifie
     val scroll = rememberLazyGridState()
     val selectionIndex = browser.photos.indexOfFirst { it.id == browser.selected?.id }
     BoxWithConstraints(modifier) {
-        val columns = ((maxWidth + 6.dp) / 176.dp).toInt().coerceAtLeast(1)
+        val columns = ((maxWidth + 6.dp) / size.width.dp).toInt().coerceAtLeast(1)
         LazyVerticalGrid(
             columns = GridCells.Fixed(columns), state = scroll,
             modifier = Modifier.fillMaxWidth().onPreviewKeyEvent { event ->
@@ -216,7 +216,7 @@ internal fun CatalogueResults(state: EditorState, focus: FocusRequester, modifie
             items(browser.photos, key = Photo::id) { photo ->
                 var keys by remember { mutableStateOf(false to false) }
                 val selected = photo.id in browser.marked || (browser.marked.isEmpty() && browser.selected?.id == photo.id)
-                Thumbnail(state, photo, selected, Modifier.height(130.dp).captureSelectionModifiers(photo.id) { keys = it },
+                Thumbnail(state, photo, selected, Modifier.height(size.height.dp).captureSelectionModifiers(photo.id) { keys = it },
                     onOpen = { state.openCataloguePhoto(photo) },
                     onSelect = {
                         focus.requestFocus()
@@ -225,7 +225,7 @@ internal fun CatalogueResults(state: EditorState, focus: FocusRequester, modifie
                     })
             }
         }
-        LaunchedEffect(selectionIndex) {
+        LaunchedEffect(selectionIndex, size) {
             if (selectionIndex >= 0 && scroll.layoutInfo.visibleItemsInfo.none { it.index == selectionIndex }) {
                 scroll.scrollToItem(selectionIndex)
             }

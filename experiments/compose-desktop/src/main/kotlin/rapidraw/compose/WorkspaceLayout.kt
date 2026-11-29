@@ -30,6 +30,12 @@ internal enum class DockPanel(val label: String) {
     Library("library"), Adjustments("adjustments"), Filmstrip("filmstrip"),
 }
 
+internal enum class GalleryThumbnailSize(val label: String, val width: Int, val height: Int) {
+    Small("Small thumbnails", 120, 93),
+    Medium("Medium thumbnails", 178, 130),
+    Large("Large thumbnails", 255, 190),
+}
+
 internal val filmstripHeightRange = 64f..240f
 
 internal data class WorkspaceLayout(
@@ -47,6 +53,7 @@ internal data class WorkspaceLayout(
     val photo: String? = null,
     val sources: List<Path> = emptyList(),
     val photoTable: Boolean = false,
+    val galleryThumbnailSize: GalleryThumbnailSize = GalleryThumbnailSize.Medium,
     val adjustmentPage: AdjustmentPage = AdjustmentPage.Light,
     val soloAdjustmentGroups: Boolean = false,
 ) {
@@ -91,6 +98,8 @@ internal data class WorkspaceLayout(
                 photo = values.getProperty("photo"),
                 sources = sources,
                 photoTable = values.getProperty("photoTable") == "true",
+                galleryThumbnailSize = GalleryThumbnailSize.entries.find { it.name == values.getProperty("galleryThumbnailSize") }
+                    ?: defaults.galleryThumbnailSize,
                 adjustmentPage = AdjustmentPage.entries.find { it.name == values.getProperty("adjustmentPage") }
                     ?: defaults.adjustmentPage,
                 soloAdjustmentGroups = values.getProperty("soloAdjustmentGroups") == "true",
@@ -116,6 +125,7 @@ internal data class WorkspaceLayout(
             setProperty("sourceCount", sources.size.toString())
             for ((index, source) in sources.withIndex()) setProperty("source.$index", source.toString())
             setProperty("photoTable", photoTable.toString())
+            setProperty("galleryThumbnailSize", galleryThumbnailSize.name)
             setProperty("adjustmentPage", adjustmentPage.name)
             setProperty("soloAdjustmentGroups", soloAdjustmentGroups.toString())
         }

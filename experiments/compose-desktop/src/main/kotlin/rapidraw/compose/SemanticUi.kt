@@ -113,7 +113,7 @@ internal fun SemanticControls(state: EditorState, openSettings: () -> Unit) {
 }
 
 @Composable
-internal fun SemanticResults(state: EditorState, modifier: Modifier) {
+internal fun SemanticResults(state: EditorState, size: GalleryThumbnailSize, modifier: Modifier) {
     val search = state.semantic
     val status = search.status
     if (search.searchError != null || search.photoResults.isEmpty()) {
@@ -131,7 +131,7 @@ internal fun SemanticResults(state: EditorState, modifier: Modifier) {
         return
     }
     LazyVerticalGrid(
-        columns = GridCells.Adaptive(170.dp),
+        columns = GridCells.Adaptive(size.width.dp),
         modifier = modifier,
         contentPadding = PaddingValues(bottom = 6.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -139,7 +139,7 @@ internal fun SemanticResults(state: EditorState, modifier: Modifier) {
     ) {
         items(search.photoResults, key = { it.id }) { photo ->
             Thumbnail(
-                state, photo, selected = search.selected?.id == photo.id, modifier = Modifier.height(130.dp),
+                state, photo, selected = search.selected?.id == photo.id, modifier = Modifier.height(size.height.dp),
                 onOpen = { if (!search.searching) state.openCataloguePhoto(photo) },
                 onSelect = { if (!search.searching) search.select(photo) },
             )

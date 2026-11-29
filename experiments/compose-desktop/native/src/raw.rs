@@ -195,6 +195,14 @@ unsafe extern "C" fn raw_thumbnail(
     })
 }
 
+pub(crate) fn read_lens_metadata(source: &RawSource) -> rawler::Result<(bool, LensInspection)> {
+    let decoder = rawler::get_decoder(source)?;
+    let metadata = decoder.raw_metadata(source, &Default::default())?;
+    let canon_r6m3 = metadata.make == "Canon" && metadata.model == "EOS R6 Mark III";
+    let measured = canon_r6m3.then(|| canon_level_focal(decoder.as_ref())).flatten();
+    Ok((canon_r6m3, LensInspection::from_metadata(&metadata, measured)))
+}
+
 pub(crate) fn develop_file(
     path: &Path,
     cancel: Option<(DecodeRequest, usize)>,
@@ -210,13 +218,9 @@ pub(crate) fn develop_file(
         baseline_exposure: Some(0.7),
         compensate_highlight_preservation: true,
     });
-    let (canon_r6m3, lens) = catch_unwind(AssertUnwindSafe(|| -> rawler::Result<_> {
+    let (canon_r6m3, lens) = catch_unwind(AssertUnwindSafe(|| {
         let source = RawSource::new_from_slice(&bytes);
-        let decoder = rawler::get_decoder(&source)?;
-        let metadata = decoder.raw_metadata(&source, &Default::default())?;
-        let canon_r6m3 = metadata.make == "Canon" && metadata.model == "EOS R6 Mark III";
-        let measured = canon_r6m3.then(|| canon_level_focal(decoder.as_ref())).flatten();
-        Ok((canon_r6m3, LensInspection::from_metadata(&metadata, measured)))
+        read_lens_metadata(&source)
     })).ok().and_then(Result::ok).unwrap_or_default();
     Ok((
         image.into_rgb32f(),
@@ -322,6 +326,11 @@ unsafe extern "C" fn raw_lens_info(frame: *const RawFrame, values: *mut [f32; 3]
     let (lo, hi) = lens.range.unwrap_or_default();
     unsafe { *values = [lens.focal.unwrap_or_default(), lo, hi] };
     i32::from(lens.available())
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn raw_lens_calibration_focal(frame: &RawFrame) -> f32 {
+    frame.lens.macro_calibration_focal().unwrap_or_default()
 }
 
 #[unsafe(no_mangle)]

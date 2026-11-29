@@ -717,8 +717,16 @@ unsafe extern "C" fn preview_upload_bm3d(
     ffi_result(1, || {
         let preview = unsafe { preview.as_mut() }.context("The viewport is unavailable.")?;
         if let Some(frame) = unsafe { frame.as_ref() } {
+            // BM3D caches sensor pixels independently of corrections. Use the
+            // current RAW lens profile even when a cached frame predates it.
+            let color = frame.color.map(|mut color| {
+                if let Some(raw) = preview.picture.color {
+                    color.lens = raw.lens;
+                }
+                color
+            });
             preview.upload(frame.width, frame.height, bytemuck::cast_slice(&frame.rgba),
-                frame.color, SourceSlot::Denoised)?;
+                color, SourceSlot::Denoised)?;
         } else {
             preview.denoised = None;
         }

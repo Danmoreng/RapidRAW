@@ -8,12 +8,13 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use half::f16;
+use rawler::rawsource::RawSource;
 use serde::{Deserialize, Serialize};
 
 use crate::{
     denoise::DenoisedFrame,
     lens::LensInspection,
-    raw::{RawFrame, ffi_result, ffi_string},
+    raw::{RawFrame, ffi_result, ffi_string, read_lens_metadata},
     renderer::SourceColor,
 };
 
@@ -141,12 +142,23 @@ fn frame_hash(header: &[u8], bytes: &[u8]) -> [u8; 32] {
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn raw_read_cached(path: *const c_char) -> *mut RawFrame {
+unsafe extern "C" fn raw_read_cached(path: *const c_char, source: *const c_char) -> *mut RawFrame {
     ffi_result(ptr::null_mut(), || {
         let (header, rgba) = read(Path::new(unsafe { ffi_string(path)? }))?;
-        let Metadata::Raw { color, lens } = header.metadata else {
+        let Metadata::Raw { mut color, mut lens } = header.metadata else {
             bail!("Expected a cached RAW frame.");
         };
+        // Older entries have the correct pixels but lack the macro lens profile.
+        // Re-read the exposure metadata to recover aperture and focus distance.
+        if lens.profile.is_none()
+            && lens.macro_calibration_focal().is_some()
+            && let Ok(source) = RawSource::new(Path::new(unsafe { ffi_string(source)? }))
+            && let Ok((_, refreshed)) = read_lens_metadata(&source)
+            && refreshed.profile.is_some()
+        {
+            color.lens = refreshed.profile;
+            lens = refreshed;
+        }
         Ok(Box::into_raw(Box::new(RawFrame {
             width: header.width,
             height: header.height,

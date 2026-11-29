@@ -37,7 +37,9 @@ internal class PreviewFrameCache : AutoCloseable {
             return it
         }
         val file = cachePath("raw", stamp.toString())
-        val cached = read(file) { nativeImages.raw_read_cached(it)?.let { frame -> DevelopedRaw(frame, stamp) } }
+        val cached = read(file) { path ->
+            nativeImages.raw_read_cached(path, stamp.source.toString())?.let { frame -> DevelopedRaw(frame, stamp) }
+        }
         if (cached != null) {
             rawMemory.remember(stamp, cached)
             if (trace) System.err.println("RAW preview disk cache hit")

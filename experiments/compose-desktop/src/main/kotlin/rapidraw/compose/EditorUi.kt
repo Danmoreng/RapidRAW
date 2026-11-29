@@ -1293,6 +1293,7 @@ private fun LensPanel(state: EditorState, lens: LensInfo) {
     if (range != null) Detail("Measured ${millimeters(range.start)}–${millimeters(range.endInclusive)} mm")
     val mask = state.edit.lensCorrections
     val active = mask and lens.available
+    if (lens.available != 0) lens.calibrationFocal?.let { Detail("Approximation using ${millimeters(it)} mm calibration") }
     if (lens.available == 0) {
         Detail(when {
             range == null -> "No calibrated profile"

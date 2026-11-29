@@ -87,13 +87,14 @@ interface PreviewLibrary : Library {
     fun raw_request_update(request: Pointer, generation: Long)
     fun raw_request_destroy(request: Pointer)
     fun raw_load(path: String, request: Pointer, generation: Long): Pointer?
-    fun raw_read_cached(path: String): Pointer?
+    fun raw_read_cached(path: String, source: String): Pointer?
     fun raw_write_cached(path: String, frame: Pointer): Int
     fun raw_width(frame: Pointer): Int
     fun raw_height(frame: Pointer): Int
     fun raw_has_canon_profiles(frame: Pointer): Int
     fun raw_lens_name(frame: Pointer): String
     fun raw_lens_info(frame: Pointer, values: FloatArray): Int
+    fun raw_lens_calibration_focal(frame: Pointer): Float
     fun raw_pick_white_balance(frame: Pointer, u: Float, v: Float, edit: FloatArray, editLength: Long, values: FloatArray): Int
     fun raw_straighten_angle_v2(frame: Pointer, turns: Int, lensFlags: Int, guides: FloatArray, angle: FloatArray): Int
     fun raster_straighten_angle_v2(rgba: ByteArray, length: Long, width: Int, height: Int, turns: Int,
@@ -176,6 +177,7 @@ internal class DevelopedRaw(private val frame: Pointer, val sourceStamp: ImageSo
         LensInfo(
             nativeImages.raw_lens_name(frame), values[0].takeIf { it > 0f },
             (values[1]..values[2]).takeIf { it.start > 0f }, available,
+            nativeImages.raw_lens_calibration_focal(frame).takeIf { it > 0f },
         )
     }
     override val sourceWidth: Int get() = width
@@ -229,6 +231,7 @@ internal data class LensInfo(
     val focal: Float?,
     val range: ClosedFloatingPointRange<Float>?,
     val available: Int,
+    val calibrationFocal: Float?,
 )
 
 internal enum class LensCorrection(val bit: Int, val label: String) {

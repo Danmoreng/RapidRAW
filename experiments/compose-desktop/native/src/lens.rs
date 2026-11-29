@@ -72,6 +72,15 @@ impl LensInspection {
         self.profile.map_or(0, available)
     }
 
+    pub(crate) fn macro_calibration_focal(&self) -> Option<f32> {
+        // This EF zoom can record 80 mm in its close-focus position. Reuse the
+        // 70 mm endpoint of the matched lens and retain the recorded focal length.
+        let (_, measured_max) = self.range?;
+        (self.focal == Some(80.0) && measured_max == 70.0
+            && self.name.as_c_str() == c"Canon EF 24-70mm f/4L IS USM")
+            .then_some(measured_max)
+    }
+
     pub(crate) fn from_metadata(metadata: &RawMetadata, measured_focal: Option<f32>) -> Self {
         let exif = &metadata.exif;
         let positive = |value: f32| (value.is_finite() && value > 0.0).then_some(value);
@@ -91,16 +100,23 @@ impl LensInspection {
             }),
             distance: exif.subject_distance.and_then(|r| positive(r.as_f32())),
         };
+        Self::from_shot(shot)
+    }
+
+    fn from_shot(mut shot: Shot) -> Self {
         let resolved = calibrated_lens(database(), &shot);
         let name = resolved.map_or(shot.lens_model.clone(), |(lens, _)| {
             lens.get_full_model_name()
         });
-        Self {
+        let mut inspection = Self {
             name: CString::new(name.replace('\0', "")).unwrap_or_default(),
             focal: shot.focal,
             range: resolved.and_then(|(lens, _)| measured_range(lens)),
-            profile: resolved.and_then(|(lens, crop)| calibrated_profile(lens, &shot, crop)),
-        }
+            profile: None,
+        };
+        shot.focal = inspection.macro_calibration_focal().or(shot.focal);
+        inspection.profile = resolved.and_then(|(lens, crop)| calibrated_profile(lens, &shot, crop));
+        inspection
     }
 }
 
@@ -263,5 +279,37 @@ impl LensWarp {
             .map(f64::from);
         let factor = radial_polynomial(f64::from(radius), terms) as f32;
         [center[0] + x * factor, center[1] + y * factor]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn canon_ef_24_70_macro_uses_the_matched_70_mm_profile() {
+        let mut shot = Shot {
+            make: "Canon".into(),
+            model: "EOS R6 Mark III".into(),
+            lens_model: "EF 24-70mm f/4L IS USM".into(),
+            focal: Some(70.0),
+            aperture: Some(5.6),
+            distance: Some(0.25),
+        };
+        let normal = LensInspection::from_shot(shot.clone());
+        shot.focal = Some(80.0);
+        let close = LensInspection::from_shot(shot.clone());
+        assert_eq!(close.focal, Some(80.0));
+        assert_eq!(close.macro_calibration_focal(), Some(70.0));
+        assert_eq!(close.available(), ALL);
+        assert_eq!(close.profile, normal.profile);
+
+        shot.focal = Some(81.0);
+        assert_eq!(LensInspection::from_shot(shot.clone()).available(), 0);
+        shot.focal = Some(80.0);
+        shot.lens_model = "EF 24-70mm f/2.8L II USM".into();
+        let other = LensInspection::from_shot(shot);
+        assert_eq!(other.range, Some((24.0, 70.0)));
+        assert_eq!(other.available(), 0);
     }
 }

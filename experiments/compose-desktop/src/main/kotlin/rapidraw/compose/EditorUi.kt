@@ -172,7 +172,7 @@ internal fun EditorScreen(
     chooseModel: () -> Unit,
     toggleFullscreen: () -> Unit,
 ) {
-    IslandsTheme {
+    IslandsTheme(showEditedBadges = workspace.layout.showEditedBadges) {
         val colors = MaterialTheme.colorScheme
         val showExport = { exportUi.open() }
         val photoContext = LocalPhotoContext.current
@@ -407,7 +407,7 @@ private fun EditorPanels(
                     .coerceIn(filmstripHeightRange.start.dp, filmstripHeightRange.endInclusive.dp)
                 Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     PreviewPanel(state, viewport, Modifier.weight(1f).fillMaxWidth(), { exportUi.open() }, toggleFullscreen)
-                    if (state.photos.isNotEmpty()) FilmstripDock(state, workspace, maxFilmstripHeight)
+                    if (state.folderPhotoCount > 0) FilmstripDock(state, workspace, viewport.component, maxFilmstripHeight)
                 }
             }
             val adjustmentLimit = (availablePanelsWidth - libraryWidth).coerceAtLeast(minimumAdjustmentWidth)
@@ -1508,7 +1508,7 @@ internal fun FullLabelTooltip(label: String, content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun FilmstripDock(state: EditorState, workspace: WorkspaceUi, maxHeight: Dp) {
+private fun FilmstripDock(state: EditorState, workspace: WorkspaceUi, viewport: Container, maxHeight: Dp) {
     val minHeight = filmstripHeightRange.start.dp
     val height = workspace.layout.filmstripHeight.dp.coerceIn(minHeight, maxHeight)
     Column(Modifier.fillMaxWidth()) {
@@ -1516,12 +1516,12 @@ private fun FilmstripDock(state: EditorState, workspace: WorkspaceUi, maxHeight:
             height, minHeight..maxHeight) { newHeight ->
             workspace.update { copy(filmstripHeight = newHeight.value) }
         }
-        if (DockPanel.Filmstrip !in workspace.layout.hiddenDocks) Filmstrip(state, height)
+        if (DockPanel.Filmstrip !in workspace.layout.hiddenDocks) Filmstrip(state, viewport, height, workspace.layout.showFilmstripNames)
     }
 }
 
 @Composable
-private fun Filmstrip(state: EditorState, height: Dp) {
+private fun Filmstrip(state: EditorState, viewport: Container, height: Dp, showNames: Boolean) {
     val stripState = rememberLazyListState()
     val selection = state.selected?.let { "${state.selectedIndex}:${it.id}" }
     var revealedSelection by rememberSaveable { mutableStateOf<String?>(null) }
@@ -1591,7 +1591,7 @@ private fun Filmstrip(state: EditorState, height: Dp) {
                 itemsIndexed(state.photos, key = { _, photo -> photo.id }) { index, photo ->
                     val select = { state.select(index) }
                     PhotoContextArea(photo, select) {
-                        FilmstripPhoto(state, photo, index == state.selectedIndex, photoHeight, select)
+                        FilmstripPhoto(state, photo, index == state.selectedIndex, photoHeight, showNames, select)
                     }
                 }
             }
@@ -1600,6 +1600,7 @@ private fun Filmstrip(state: EditorState, height: Dp) {
         Row(Modifier.fillMaxWidth().height(28.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically) {
             state.selected?.let { FilmstripRating(state, it) }
+            FilmstripFilters(state, viewport)
             Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
                 Box(Modifier.fillMaxWidth().height(scrollbar.thickness).clip(scrollbar.shape).background(colors.background))
                 HorizontalScrollbar(
@@ -1634,7 +1635,9 @@ private fun FilmstripStep(state: EditorState, direction: Int) {
 }
 
 @Composable
-private fun FilmstripPhoto(state: EditorState, photo: Photo, selected: Boolean, height: Dp, onSelect: () -> Unit) {
+private fun FilmstripPhoto(
+    state: EditorState, photo: Photo, selected: Boolean, height: Dp, showName: Boolean, onSelect: () -> Unit,
+) {
     val thumbnailEdit = if (photo.editable) state.thumbnailEditOf(photo) else null
     val (fallback, edited) = photoThumbnails(state, photo, thumbnailEdit)
     val active = (edited ?: fallback).takeIf { photo.available }
@@ -1665,19 +1668,29 @@ private fun FilmstripPhoto(state: EditorState, photo: Photo, selected: Boolean, 
         } else {
             Detail(photo.format.label)
         }
-        if (rating > 0 || flag != PhotoFlag.None || state.organizationOf(photo).color != PhotoColorLabel.None) {
+        val label = state.organizationOf(photo).color
+        val hasEdits = LocalShowEditedBadges.current && photo.editable && state.hasPhotoEdits(photo)
+        if (rating > 0 || flag != PhotoFlag.None || label != PhotoColorLabel.None) {
             Row(Modifier.align(Alignment.TopEnd).background(matte.copy(alpha = 0.8f)).padding(horizontal = 3.dp),
                 horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
-                ColorLabelDot(state.organizationOf(photo).color)
+                ColorLabelDot(label)
                 FlagBadge(flag)
                 if (rating > 0) Detail("$rating★", numeric = true)
             }
         }
-        if (hovered || focused) {
-            Text(photo.name, Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+        if (showName || hovered || focused) {
+            Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
                 .background(matte.copy(alpha = 0.8f)).padding(horizontal = 3.dp),
-                color = colors.onSurface, style = MaterialTheme.typography.bodySmall,
-                maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(photo.name, Modifier.weight(1f), color = colors.onSurface, style = MaterialTheme.typography.bodySmall,
+                    maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+                if (hasEdits) EditedPhotoBadge()
+            }
+        } else if (hasEdits) {
+            Box(Modifier.align(Alignment.BottomStart).background(matte.copy(alpha = 0.8f)).padding(horizontal = 2.dp)) {
+                EditedPhotoBadge()
+            }
         }
     }
 }
@@ -1756,11 +1769,18 @@ internal fun Thumbnail(
                     overflow = TextOverflow.MiddleEllipsis,
                 )
                 if (photo.id.copy > 0) Detail("VC ${photo.id.copy}", numeric = true)
+                if (LocalShowEditedBadges.current && photo.editable && state.hasPhotoEdits(photo)) EditedPhotoBadge()
                 FlagBadge(flag)
                 if (rating > 0) Detail("$rating★", numeric = true)
             }
         }
     }
+}
+
+@Composable
+private fun EditedPhotoBadge() {
+    EditorGlyph(EditorIcon.Edits, MaterialTheme.colorScheme.onSurface,
+        Modifier.size(14.dp).semantics { contentDescription = "Edited photo" })
 }
 
 @Composable

@@ -46,6 +46,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.graphics.Color as ComposeColor
 import java.awt.Color
 import java.awt.KeyboardFocusManager
 import java.awt.Toolkit
@@ -78,6 +79,7 @@ internal enum class EditorIcon(outline: String) {
     Star("M12 3 L14.8 8.7 L21 9.6 L16.5 14 L17.6 20.2 L12 17.3 L6.4 20.2 L7.5 14 L3 9.6 L9.2 8.7 Z"),
     Pick("M5 21 V4 C10 0 14 8 20 4 V14 C14 18 10 10 5 14"),
     Reject("M5 5 L19 19 M19 5 L5 19"),
+    Filter("M3 5 H21 L14 13 V20 L10 18 V13 Z"),
     Tag("M3 5 A2 2 0 0 1 5 3 H11 L21 13 L13 21 L3 11 Z M7 7 H7.1"),
     Edits("M4 6 H20 M4 12 H20 M4 18 H20 M8 4 V8 M16 10 V14 M11 16 V20"),
     Settings("M10 2 H14 L14.7 5.1 L17 6.4 L20 5.5 L22 9 L19.7 11 V13 L22 15 L20 18.5 L17 17.6 L14.7 18.9 L14 22 H10 L9.3 18.9 L7 17.6 L4 18.5 L2 15 L4.3 13 V11 L2 9 L4 5.5 L7 6.4 L9.3 5.1 Z M15 12 A3 3 0 1 1 9 12 A3 3 0 1 1 15 12 Z"),
@@ -139,16 +141,7 @@ internal fun EditorIconButton(
         horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
     ) {
         val tint = (if (emphasized) colors.onPrimary else colors.onSurface).copy(alpha = if (enabled) 1f else 0.36f)
-        Canvas(Modifier.size(iconSize)) {
-            scale(size.width / 24f, size.height / 24f, Offset.Zero) {
-                drawPath(
-                    icon.path,
-                    tint,
-                    style = if (icon == EditorIcon.Star && selected) Fill
-                        else Stroke(1.7f, cap = StrokeCap.Round, join = StrokeJoin.Round),
-                )
-            }
-        }
+        EditorGlyph(icon, tint, Modifier.size(iconSize), filled = icon == EditorIcon.Star && selected)
         if (value != null) Text(value, color = tint, style = MaterialTheme.typography.labelMedium)
     }
     if (showHint && hintAllowed) {
@@ -190,6 +183,16 @@ internal fun EditorIconButton(
                 isVisible = true
             }
             onDispose { tooltip.dispose() }
+        }
+    }
+}
+
+
+@Composable
+internal fun EditorGlyph(icon: EditorIcon, tint: ComposeColor, modifier: Modifier, filled: Boolean = false) {
+    Canvas(modifier) {
+        scale(size.width / 24f, size.height / 24f, Offset.Zero) {
+            drawPath(icon.path, tint, style = if (filled) Fill else Stroke(1.7f, cap = StrokeCap.Round, join = StrokeJoin.Round))
         }
     }
 }

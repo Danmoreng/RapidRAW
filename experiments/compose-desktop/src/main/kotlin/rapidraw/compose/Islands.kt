@@ -23,6 +23,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -71,9 +73,13 @@ private val desktopTypography = Typography(
 
 internal val islandGap = 8.dp
 
+internal val LocalShowEditedBadges = staticCompositionLocalOf { true }
+
 @Composable
-internal fun IslandsTheme(content: @Composable () -> Unit) {
-    MaterialTheme(colorScheme = darkIslands, typography = desktopTypography, content = content)
+internal fun IslandsTheme(showEditedBadges: Boolean, content: @Composable () -> Unit) {
+    CompositionLocalProvider(LocalShowEditedBadges provides showEditedBadges) {
+        MaterialTheme(colorScheme = darkIslands, typography = desktopTypography, content = content)
+    }
 }
 
 @Composable

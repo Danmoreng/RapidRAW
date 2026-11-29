@@ -63,6 +63,8 @@ internal data class WorkspaceLayout(
     val galleryThumbnailSize: GalleryThumbnailSize = GalleryThumbnailSize.Medium,
     val adjustmentPage: AdjustmentPage = AdjustmentPage.Light,
     val soloAdjustmentGroups: Boolean = false,
+    val showEditedBadges: Boolean = true,
+    val showFilmstripNames: Boolean = false,
 ) {
     fun withSource(path: Path): WorkspaceLayout {
         val source = path.toAbsolutePath().normalize()
@@ -132,6 +134,8 @@ internal data class WorkspaceLayout(
                 adjustmentPage = AdjustmentPage.entries.find { it.name == values.getProperty("adjustmentPage") }
                     ?: defaults.adjustmentPage,
                 soloAdjustmentGroups = values.getProperty("soloAdjustmentGroups") == "true",
+                showEditedBadges = values.getProperty("showEditedBadges")?.toBooleanStrictOrNull() ?: defaults.showEditedBadges,
+                showFilmstripNames = values.getProperty("showFilmstripNames") == "true",
             )
         }
     }
@@ -168,6 +172,8 @@ internal data class WorkspaceLayout(
             setProperty("galleryThumbnailSize", galleryThumbnailSize.name)
             setProperty("adjustmentPage", adjustmentPage.name)
             setProperty("soloAdjustmentGroups", soloAdjustmentGroups.toString())
+            setProperty("showEditedBadges", showEditedBadges.toString())
+            setProperty("showFilmstripNames", showFilmstripNames.toString())
         }
         writeProperties(destination, values, "RapidRAW Compose workspace")
     }

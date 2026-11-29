@@ -69,6 +69,13 @@ internal fun SettingsScreen(
                         { workspace.update { copy(soloAdjustmentGroups = !soloAdjustmentGroups) } },
                         selected = workspace.layout.soloAdjustmentGroups)
                 }
+                Island(Modifier.fillMaxWidth()) {
+                    PanelTitle("Thumbnails")
+                    CompactCheckOption("Show edited badges", workspace.layout.showEditedBadges,
+                        { value -> workspace.update { copy(showEditedBadges = value) } })
+                    CompactCheckOption("Always show filenames in the filmstrip", workspace.layout.showFilmstripNames,
+                        { value -> workspace.update { copy(showFilmstripNames = value) } })
+                }
             } else if (page == SettingsPage.CatalogueData) {
                 CatalogueDataSettings(state, chooseCatalogueDirectory, relinkCatalog, backupCatalog, restoreCatalog)
                 Island(Modifier.fillMaxWidth().bringIntoViewRequester(masks)) {

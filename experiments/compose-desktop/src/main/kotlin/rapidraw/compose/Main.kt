@@ -1119,6 +1119,15 @@ internal class EditorState(
     fun organizationOf(photo: Photo): PhotoOrganization =
         sessions[photo.id]?.current?.organization ?: photo.storedOrganization
 
+    fun hasPhotoEdits(photo: Photo): Boolean {
+        val committed = sessions[photo.id]?.committed
+        val edit = committed?.edit ?: photo.storedEdit.takeIf { photo.storedFromSidecar } ?: return false
+        val initial = cameraDefaults.initialEdit(photo.format, metadataOf(photo)?.camera) ?: Edit()
+        val healing = committed?.healing ?: photo.storedHealing
+        val masks = committed?.masks ?: photo.storedMasks
+        return edit != initial || healing != HealingRecipe.Empty || masks.isNotEmpty()
+    }
+
     fun thumbnailEditOf(photo: Photo): ThumbnailEdits? {
         val committed = sessions[photo.id]?.committed
         val edit = committed?.edit ?: if (photo.storedFromSidecar) photo.storedEdit
@@ -1431,10 +1440,14 @@ internal class EditorState(
     }
 
     fun clearGalleryFilters() {
+        captureFilter = CaptureMetadata()
+        clearPhotoLabelFilters()
+    }
+
+    fun clearPhotoLabelFilters() {
         minimumRating = 0
         flagFilter = FlagFilter.All
         colorFilter = null
-        captureFilter = CaptureMetadata()
         if (folderPhotos.isNotEmpty()) updateFilteredPhotos()
     }
 

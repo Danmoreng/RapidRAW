@@ -25,13 +25,24 @@ pub mod raw_processing;
 pub mod white_balance;
 
 mod gpu_fallback {
-    use std::sync::{Arc, Mutex, OnceLock};
+    use std::ffi::c_int;
+    use std::sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    };
     use std::time::Instant;
 
     use anyhow::{Result, ensure};
 
     use super::super::render::gpu::context::DecodeGpu;
     pub(crate) use super::gpu_scope::scoped;
+
+    static PREFER_GPU: AtomicBool = AtomicBool::new(true);
+
+    #[unsafe(no_mangle)]
+    extern "C" fn raw_set_gpu_preference(enabled: c_int) {
+        PREFER_GPU.store(enabled != 0, Ordering::Release);
+    }
 
     pub struct Load {
         pub pixels: usize,
@@ -84,10 +95,7 @@ mod gpu_fallback {
     }
 
     pub fn on_gpu<T>(load: Load, run: impl FnOnce(&DecodeGpu) -> Result<T>) -> Option<T> {
-        static ENABLED: OnceLock<bool> = OnceLock::new();
-        if !*ENABLED
-            .get_or_init(|| std::env::var("RAPIDRAW_RAW_DEVELOPMENT").as_deref() == Ok("vulkan"))
-        {
+        if !PREFER_GPU.load(Ordering::Acquire) {
             return None;
         }
         static WORKER: OnceLock<Option<Mutex<Worker>>> = OnceLock::new();

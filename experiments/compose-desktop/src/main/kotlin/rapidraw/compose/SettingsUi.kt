@@ -65,7 +65,8 @@ internal fun SettingsScreen(
                                 enabled = !state.savingProcessingMode && !state.semantic.indexing && !state.semantic.preparing)
                         }
                     }
-                    Detail("Applies to BM3D, content search and automatic masks. Content search selects an available GPU automatically.")
+                    Detail("Applies to RAW development, BM3D, content search and automatic masks.")
+                    Detail("GPU processing falls back to the CPU when needed.")
                     Detail(adapterName?.let { "Preview device: $it" } ?: "Preview device unavailable")
                 }
                 Island(Modifier.fillMaxWidth()) {

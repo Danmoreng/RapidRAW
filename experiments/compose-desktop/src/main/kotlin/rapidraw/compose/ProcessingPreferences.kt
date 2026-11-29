@@ -17,9 +17,19 @@ internal class ProcessingPreferences {
     private val file = composeConfigDirectory.resolve("processing.properties")
 
     var mode by mutableStateOf(load())
+        private set
+
+    init {
+        apply(mode)
+    }
 
     fun save(mode: ProcessingMode) {
         writeProperties(file, Properties().apply { setProperty("mode", mode.name) }, "RapidRAW processing")
+    }
+
+    fun apply(mode: ProcessingMode) {
+        nativeImages.raw_set_gpu_preference(if (mode == ProcessingMode.PreferGpu) 1 else 0)
+        this.mode = mode
     }
 
     fun inference(webGpuLibrary: Path?): InferenceProvider = when {

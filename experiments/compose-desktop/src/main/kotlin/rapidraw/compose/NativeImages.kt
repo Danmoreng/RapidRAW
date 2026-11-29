@@ -74,6 +74,7 @@ interface PreviewLibrary : Library {
     fun semantic_model_open_v2(directory: String, runtime: String, options: String): Pointer?
     fun semantic_model_status(model: Pointer, output: PointerByReference): Int
     fun semantic_model_close(model: Pointer)
+    fun raw_set_gpu_preference(enabled: Int)
     fun raw_request_create(): Pointer
     fun bm3d_request_create(): Pointer
     fun bm3d_request_cancel(request: Pointer)

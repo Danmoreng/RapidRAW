@@ -1223,7 +1223,7 @@ internal class EditorState(
                 if (closed) return@invokeLater
                 savingProcessingMode = false
                 result.onSuccess {
-                    processing.mode = mode
+                    processing.apply(mode)
                     skippedBm3d = null
                     semantic.processingChanged()
                     refreshViewport()

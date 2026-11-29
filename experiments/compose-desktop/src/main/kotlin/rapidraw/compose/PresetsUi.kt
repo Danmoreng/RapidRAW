@@ -45,7 +45,7 @@ internal fun PresetsPanel(state: EditorState) {
     var presets by remember { mutableStateOf<Map<String, Result<EditSelection>>?>(null) }
     var selected by remember { mutableStateOf<String?>(null) }
     var hovered by remember(photo) { mutableStateOf<String?>(null) }
-    var preview by remember(photo) { mutableStateOf(false) }
+    var preview by remember { mutableStateOf(true) }
     var toMarked by remember(photo) { mutableStateOf(false) }
     var newPreset by remember(photo) { mutableStateOf(false) }
     var confirmation by remember(photo) { mutableStateOf<PresetConfirmation?>(null) }
@@ -72,7 +72,6 @@ internal fun PresetsPanel(state: EditorState) {
             result.onSuccess {
                 presets = it
                 selected = select?.takeIf(it::containsKey)
-                preview = false
                 hovered = null
                 confirmation = null
                 fileAction = null
@@ -85,6 +84,7 @@ internal fun PresetsPanel(state: EditorState) {
     val target = selected
     val loaded = target?.let { presets?.get(it) }
     val selection = loaded?.getOrNull()
+    var previewPausedAfterApply by remember(target, photo, selection) { mutableStateOf(false) }
     var groups by remember(target, selection) { mutableStateOf(selection?.groups.orEmpty()) }
     val availableTools = selection?.selectedTools.orEmpty()
     var tools by remember(target, selection) { mutableStateOf(availableTools) }
@@ -93,9 +93,8 @@ internal fun PresetsPanel(state: EditorState) {
         ?.takeIf { it.selectedTools.isNotEmpty() }
     val appliesSettings = amount > 0f && transfer?.selectedTools?.any { it.blends || amount == 100f } == true
     val ready = state.canPreviewPreset && !working && !newPreset && confirmation == null && fileAction == null
-    val shown = if (!ready) null else when (val highlight = hovered) {
-        null -> transfer.takeIf { preview }
-        target -> transfer
+    val shown = if (!ready || !preview) null else when (val highlight = hovered) {
+        null, target -> transfer.takeUnless { previewPausedAfterApply }
         else -> presets?.get(highlight)?.getOrNull()
     }
     DisposableEffect(state, photo) {
@@ -119,6 +118,7 @@ internal fun PresetsPanel(state: EditorState) {
                             else if (hovered == preset) hovered = null
                         },
                         onSelect = {
+                            previewPausedAfterApply = false
                             selected = preset
                             problem = null
                         })
@@ -197,39 +197,50 @@ internal fun PresetsPanel(state: EditorState) {
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             loaded?.exceptionOrNull()?.let { Detail(it.message ?: "Could not load preset.", error = true) }
             if (selection != null) {
-                AdjustmentGroupChoices(selection.groups, groups, { groups = it }, ready)
-                AdjustmentToolChoices(groups, availableTools, tools, { tools = it }, ready)
-                EditSlider("Preset amount", amount, 0f..100f, SliderFormat.Percent, {}, defaultValue = 100f) { amount = it }
+                AdjustmentGroupChoices(selection.groups, groups, {
+                    groups = it
+                    previewPausedAfterApply = false
+                }, ready)
+                AdjustmentToolChoices(groups, availableTools, tools, {
+                    tools = it
+                    previewPausedAfterApply = false
+                }, ready)
+                EditSlider("Preset amount", amount, 0f..100f, SliderFormat.Percent, {}, defaultValue = 100f) {
+                    amount = it
+                    previewPausedAfterApply = false
+                }
                 if (amount in 0f..<100f && transfer?.selectedTools?.any { !it.blends } == true) {
                     Detail("Curves, profiles and other discrete settings apply at 100%.")
                 }
+                CompactCheckOption("Preview", preview, {
+                    preview = it
+                    previewPausedAfterApply = false
+                }, enabled = ready)
                 val marked = toMarked && state.marked.isNotEmpty()
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Action("Current photo", { toMarked = false }, enabled = ready, selected = !marked)
                     Action("Marked (${state.marked.size})", { toMarked = true },
                         enabled = ready && state.marked.isNotEmpty(), selected = marked)
                 }
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Action("Preview", { preview = !preview }, selected = preview, enabled = ready && transfer != null)
-                    Action("Apply preset", {
-                        preview = false
+                Action("Apply preset", {
+                    if (photo != null && transfer != null) {
+                        // The committed edit becomes the new blend target after Apply.
+                        previewPausedAfterApply = true
                         hovered = null
-                        if (photo != null && transfer != null) {
+                        if (marked) {
                             state.previewPreset(photo, null)
-                            if (marked) state.applyEdits(transfer, toMarked = true, historyLabel = "Preset · $target")
-                            else state.applyPreset(photo, target, transfer)
-                        }
-                    }, enabled = ready && appliesSettings, primary = true)
-                }
+                            state.applyEdits(transfer, toMarked = true, historyLabel = "Preset · $target")
+                        } else state.applyPreset(photo, target, transfer)
+                    }
+                }, enabled = ready && appliesSettings, primary = true)
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Action("Update from current…", { confirmation = PresetConfirmation.Update; preview = false },
+                Action("Update from current…", { confirmation = PresetConfirmation.Update },
                     enabled = ready && selection != null)
-                Action("Remove…", { confirmation = PresetConfirmation.Remove; preview = false }, enabled = !working)
+                Action("Remove…", { confirmation = PresetConfirmation.Remove }, enabled = !working)
                 Action("Export recipe…", {
                     filePath = state.folder?.resolve("$target${Presets.SUFFIX}")?.toString().orEmpty()
                     fileAction = RecipeFileAction.Export
-                    preview = false
                     problem = null
                 }, enabled = !working && selection != null)
             }
@@ -244,13 +255,11 @@ internal fun PresetsPanel(state: EditorState) {
                 newTools = allTools
                 problem = null
                 hovered = null
-                preview = false
                 newPreset = true
             }, enabled = state.canCopyEdits && !working)
             Action("Import recipe…", {
                 filePath = ""
                 fileAction = RecipeFileAction.Import
-                preview = false
                 problem = null
             }, enabled = !working)
         }

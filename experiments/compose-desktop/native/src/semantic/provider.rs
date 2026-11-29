@@ -1,4 +1,5 @@
 use std::{
+    collections::VecDeque,
     fs,
     path::{Path, PathBuf},
     sync::{
@@ -88,7 +89,10 @@ impl Drop for Sessions {
 #[derive(Clone)]
 pub(super) struct Provider {
     environment: Environment,
+    #[cfg(windows)]
+    runtime_path: PathBuf,
     profile_directory: Option<PathBuf>,
+    remaining: VecDeque<(DeviceChoice, String)>,
     pub status: Status,
 }
 
@@ -124,16 +128,116 @@ impl DeviceChoice {
     }
 
     fn prefers_fp16(&self) -> bool {
-        matches!(
-            self,
-            Self::WebGpu { vendor, id } if qualified_embedding_gpu(*vendor, *id)
-        )
+        match self {
+            #[cfg(windows)]
+            Self::Cuda(_) => true,
+            Self::WebGpu { vendor, id } => qualified_embedding_gpu(*vendor, *id),
+            _ => false,
+        }
     }
 }
 
 fn qualified_embedding_gpu(vendor: u32, id: u32) -> bool {
     // Qualified with both graph exports on the RTX 5080 Laptop GPU.
     vendor == 0x10de && id == 0x2c59
+}
+
+#[cfg(windows)]
+fn windows_gpu_order() -> Vec<(u32, u32)> {
+    use windows::Win32::Graphics::Dxgi::{
+        CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
+        IDXGIAdapter1, IDXGIFactory6,
+    };
+    let Ok(factory) = (unsafe { CreateDXGIFactory1::<IDXGIFactory6>() }) else {
+        return Vec::new();
+    };
+    (0..)
+        .map_while(|index| unsafe {
+            factory
+                .EnumAdapterByGpuPreference::<IDXGIAdapter1>(
+                    index,
+                    DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
+                )
+                .ok()
+        })
+        .filter_map(|adapter| unsafe { adapter.GetDesc1().ok() })
+        .filter(|adapter| adapter.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 == 0)
+        .map(|adapter| (adapter.VendorId, adapter.DeviceId))
+        .collect()
+}
+
+#[cfg(windows)]
+fn automatic_cuda(runtime: &Path, options: &Options) -> bool {
+    options.device_id.is_none()
+        && runtime
+            .with_file_name("onnxruntime_providers_cuda.dll")
+            .is_file()
+        && windows_gpu_order()
+            .iter()
+            .any(|(vendor, _)| *vendor == 0x10de)
+}
+
+#[cfg(not(windows))]
+fn automatic_cuda(_runtime: &Path, _options: &Options) -> bool {
+    false
+}
+
+#[cfg(windows)]
+fn load_local_cudnn(runtime: &Path) -> Result<()> {
+    use std::{os::windows::ffi::OsStrExt, sync::OnceLock};
+    use windows::{
+        Win32::System::LibraryLoader::{
+            LOAD_LIBRARY_SEARCH_DEFAULT_DIRS, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LoadLibraryExW,
+        },
+        core::PCWSTR,
+    };
+
+    static LOADED: OnceLock<std::result::Result<(), String>> = OnceLock::new();
+    LOADED
+        .get_or_init(|| {
+            let directory = runtime.parent().expect("runtime has a directory");
+            if !directory.join("cudnn64_9.dll").is_file() {
+                // ORT can also load a system-installed cuDNN through its normal search path.
+                return Ok(());
+            }
+            // cuDNN lazily loads its execution libraries by name. Preload the matching files
+            // from the configured runtime without changing the process-wide DLL search path.
+            for name in [
+                "cudnn64_9.dll",
+                "cudnn_graph64_9.dll",
+                "cudnn_ops64_9.dll",
+                "cudnn_adv64_9.dll",
+                "cudnn_cnn64_9.dll",
+                "cudnn_heuristic64_9.dll",
+                "cudnn_engines_precompiled64_9.dll",
+                "cudnn_engines_runtime_compiled64_9.dll",
+                "cudnn_engines_tensor_ir64_9.dll",
+                "cudnn_ext64_9.dll",
+            ] {
+                let path = directory.join(name);
+                if !path.is_file() {
+                    continue;
+                }
+                let wide: Vec<_> = path
+                    .as_os_str()
+                    .encode_wide()
+                    .chain(std::iter::once(0))
+                    .collect();
+                // These modules must stay loaded for the lifetime of ORT's CUDA sessions.
+                unsafe {
+                    LoadLibraryExW(
+                        PCWSTR(wide.as_ptr()),
+                        None,
+                        LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS,
+                    )
+                }
+                .map_err(|error| format!("Could not load {name} from the CUDA runtime: {error}"))?;
+            }
+            Ok(())
+        })
+        .as_ref()
+        .map(|_| ())
+        .map_err(|reason| anyhow!("{reason}"))
 }
 
 #[derive(Clone)]
@@ -194,16 +298,24 @@ impl Provider {
     pub(super) fn prefers_fp16(runtime: &Path, options: &Options) -> bool {
         #[cfg(windows)]
         if options.requested == Preference::Cuda {
-            return runtime.with_file_name("onnxruntime_providers_cuda.dll").is_file();
+            return runtime
+                .with_file_name("onnxruntime_providers_cuda.dll")
+                .is_file();
         }
-        if !matches!(options.requested, Preference::Auto | Preference::WebGpu)
-            || options.webgpu_library.is_none()
-        {
+        if !matches!(options.requested, Preference::Auto | Preference::WebGpu) {
             return false;
         }
-        Self::new(runtime, options)
-            .and_then(|provider| provider.choose(options))
-            .is_ok_and(|(device, _)| device.prefers_fp16())
+        if options.requested == Preference::Auto && automatic_cuda(runtime, options) {
+            return true;
+        }
+        options.webgpu_library.is_some()
+            && Self::new(runtime, options)
+                .and_then(|provider| provider.webgpu_choices(options))
+                .is_ok_and(|devices| {
+                    devices
+                        .first()
+                        .is_some_and(|(device, _)| device.prefers_fp16())
+                })
     }
 
     fn new(runtime: &Path, options: &Options) -> Result<Self> {
@@ -219,7 +331,10 @@ impl Provider {
             .transpose()?;
         Ok(Self {
             environment,
+            #[cfg(windows)]
+            runtime_path: runtime.to_owned(),
             profile_directory,
+            remaining: VecDeque::new(),
             status: Status {
                 requested: options.requested,
                 active: Preference::Cpu,
@@ -235,21 +350,27 @@ impl Provider {
         assets: &ModelAssets,
     ) -> Result<(Self, Sessions)> {
         let mut provider = Self::new(runtime, options)?;
-        let sessions = match provider.choose(options) {
-            Ok((DeviceChoice::Cpu, _)) => provider.cpu(assets)?,
-            Ok((gpu, name)) => match provider.sessions(assets, &gpu) {
-                Ok(sessions) => {
-                    provider.status.active = gpu.preference();
-                    provider.status.device = Some(name);
-                    sessions
+        if options.requested == Preference::Auto {
+            #[cfg(windows)]
+            if automatic_cuda(runtime, options) {
+                provider
+                    .remaining
+                    .push_back((DeviceChoice::Cuda(0), "NVIDIA GPU 0".into()));
+            }
+            if options.webgpu_library.is_some() {
+                match provider.webgpu_choices(options) {
+                    Ok(choices) => provider.remaining.extend(choices),
+                    Err(error) => provider.record_failure(format!("WebGPU: {error:#}")),
                 }
-                Err(error) => provider.fallback(
-                    assets,
-                    format!("Could not initialize GPU inference: {error:#}"),
-                )?,
-            },
-            Err(error) => provider.fallback(assets, format!("{error:#}"))?,
-        };
+            }
+        } else {
+            match provider.choose(options) {
+                Ok((DeviceChoice::Cpu, _)) => {}
+                Ok(choice) => provider.remaining.push_back(choice),
+                Err(error) => provider.record_failure(format!("{error:#}")),
+            }
+        }
+        let sessions = provider.next_sessions(assets)?;
         Ok((provider, sessions))
     }
 
@@ -258,14 +379,86 @@ impl Provider {
     }
 
     pub fn fallback(&mut self, assets: &ModelAssets, reason: String) -> Result<Sessions> {
-        self.status = Status {
-            requested: self.status.requested,
-            active: Preference::Cpu,
-            device: None,
-            fallback: Some(reason),
-        };
+        self.record_failure(reason);
+        self.next_sessions(assets)
+    }
+
+    fn record_failure(&mut self, reason: String) {
+        self.status.fallback = Some(match self.status.fallback.take() {
+            Some(previous) => format!("{previous} · {reason}"),
+            None => reason,
+        });
+    }
+
+    fn next_sessions(&mut self, assets: &ModelAssets) -> Result<Sessions> {
+        while let Some((device, name)) = self.remaining.pop_front() {
+            match self.sessions(assets, &device) {
+                Ok(sessions) => {
+                    self.status.active = device.preference();
+                    self.status.device = Some(name);
+                    return Ok(sessions);
+                }
+                Err(error) => {
+                    self.record_failure(format!("Could not initialize {name}: {error:#}"))
+                }
+            }
+        }
+        self.status.active = Preference::Cpu;
+        self.status.device = None;
         self.cpu(assets)
-            .context("CPU fallback could not initialize.")
+            .context("Could not initialize CPU inference.")
+    }
+
+    fn webgpu_choices(&self, options: &Options) -> Result<Vec<(DeviceChoice, String)>> {
+        let path = options
+            .webgpu_library
+            .as_deref()
+            .context("The optional WebGPU library is unavailable.")?;
+        register_webgpu(&self.environment, path)?;
+        #[cfg(windows)]
+        let order = windows_gpu_order();
+        let mut choices: Vec<_> = self
+            .environment
+            .devices()
+            .filter_map(|device| {
+                let hardware = device.hardware_device();
+                let id = hardware.id();
+                let vendor = vendor_id(&hardware);
+                (device.ep().ok() == Some(WEBGPU_EP)
+                    && hardware.ty() == DeviceType::GPU
+                    && options.device_id.is_none_or(|requested| requested == id))
+                .then(|| {
+                    let vendor_name = match vendor {
+                        0x10de => "NVIDIA",
+                        0x1002 => "AMD",
+                        0x8086 => "Intel",
+                        _ => hardware
+                            .vendor()
+                            .ok()
+                            .filter(|value| !value.is_empty())
+                            .unwrap_or("GPU"),
+                    };
+                    (vendor, id, format!("{vendor_name} · {id:04x}"))
+                })
+            })
+            .collect();
+        choices.sort_by_key(|&(vendor, id, _)| {
+            #[cfg(windows)]
+            let rank = order.iter().position(|&key| key == (vendor, id));
+            #[cfg(not(windows))]
+            let rank: Option<usize> = None;
+            (
+                rank.unwrap_or(usize::MAX),
+                !qualified_embedding_gpu(vendor, id),
+                vendor != 0x10de,
+            )
+        });
+        choices.dedup_by_key(|(vendor, id, _)| (*vendor, *id));
+        ensure!(!choices.is_empty(), "No matching WebGPU adapter was found.");
+        Ok(choices
+            .into_iter()
+            .map(|(vendor, id, name)| (DeviceChoice::WebGpu { vendor, id }, name))
+            .collect())
     }
 
     fn choose(&self, options: &Options) -> Result<(DeviceChoice, String)> {
@@ -274,55 +467,23 @@ impl Provider {
             Preference::Auto if options.webgpu_library.is_none() => {
                 Ok((DeviceChoice::Cpu, String::new()))
             }
-            Preference::Auto | Preference::WebGpu => {
-                let path = options
-                    .webgpu_library
-                    .as_deref()
-                    .context("The optional WebGPU library is unavailable.")?;
-                register_webgpu(&self.environment, path)?;
-                let mut candidates = self.environment.devices().filter(|device| {
-                    device.ep().ok() == Some(WEBGPU_EP)
-                        && device.hardware_device().ty() == DeviceType::GPU
-                        && options
-                            .device_id
-                            .is_none_or(|id| device.hardware_device().id() == id)
-                });
-                let selected = if options.requested == Preference::Auto {
-                    let qualified = candidates.find(|device| {
-                        let hardware = device.hardware_device();
-                        qualified_embedding_gpu(vendor_id(&hardware), hardware.id())
-                    });
-                    if let Some(device) = qualified {
-                        device
-                    } else {
-                        return Ok((DeviceChoice::Cpu, String::new()));
-                    }
-                } else {
-                    candidates
-                        .max_by_key(|device| vendor_id(&device.hardware_device()) == 0x10de)
-                        .context("No matching WebGPU adapter was found.")?
-                };
-                let hardware = selected.hardware_device();
-                let vendor = vendor_id(&hardware);
-                let id = hardware.id();
-                let name = match vendor {
-                    0x10de => "NVIDIA",
-                    0x1002 => "AMD",
-                    0x8086 => "Intel",
-                    _ => hardware
-                        .vendor()
-                        .ok()
-                        .filter(|value| !value.is_empty())
-                        .unwrap_or("GPU"),
-                };
-                Ok((
-                    DeviceChoice::WebGpu { vendor, id },
-                    format!("{name} · {id:04x}"),
-                ))
-            }
+            Preference::Auto => Ok(self
+                .webgpu_choices(options)?
+                .into_iter()
+                .find(|(device, _)| device.prefers_fp16())
+                .unwrap_or((DeviceChoice::Cpu, String::new()))),
+            Preference::WebGpu => self
+                .webgpu_choices(options)?
+                .into_iter()
+                .next()
+                .context("No matching WebGPU adapter was found."),
             #[cfg(windows)]
             Preference::Cuda => {
-                let index = options.device_id.map(i32::try_from).transpose()?.unwrap_or(0);
+                let index = options
+                    .device_id
+                    .map(i32::try_from)
+                    .transpose()?
+                    .unwrap_or(0);
                 Ok((DeviceChoice::Cuda(index), format!("NVIDIA GPU {index}")))
             }
             Preference::DirectMl => {
@@ -435,13 +596,16 @@ impl Provider {
                     .map_err(session_error)?
             }
             #[cfg(windows)]
-            DeviceChoice::Cuda(index) => builder
-                .with_execution_providers([ort::ep::CUDA::default()
-                    .with_device_id(*index)
-                    .with_tf32(false)
-                    .build()
-                    .error_on_failure()])
-                .map_err(session_error)?,
+            DeviceChoice::Cuda(index) => {
+                load_local_cudnn(&self.runtime_path)?;
+                builder
+                    .with_execution_providers([ort::ep::CUDA::default()
+                        .with_device_id(*index)
+                        .with_tf32(false)
+                        .build()
+                        .error_on_failure()])
+                    .map_err(session_error)?
+            }
         };
         Ok(builder.commit_from_file(path)?)
     }

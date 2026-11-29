@@ -72,7 +72,7 @@ fn agrees_with_fp32_reference() {
     // Inject a GPU-run error at the inference boundary without depending on a driver failure.
     model.provider.status.active = provider::Preference::WebGpu;
     let result = model
-        .run_with_cpu_fallback(|model| {
+        .run_with_fallback(|model| {
             if model.provider.status.active == provider::Preference::WebGpu {
                 anyhow::bail!("test GPU execution failure");
             }

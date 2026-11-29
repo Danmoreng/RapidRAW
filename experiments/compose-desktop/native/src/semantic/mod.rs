@@ -5,8 +5,8 @@ use std::{
     sync::Mutex,
 };
 
-use anyhow::{Context, Result, anyhow, ensure};
 use ::image::DynamicImage;
+use anyhow::{Context, Result, anyhow, ensure};
 use ort::{
     session::{OutputSelector, RunOptions},
     value::{Outlet, TensorElementType, TensorRef, ValueType},
@@ -82,9 +82,11 @@ impl SemanticModel {
                 }
             }
         }
-        let directory =
-            directory.context("Choose or download the FP32 model for this inference device.")?;
-        Self::open_profile(directory, runtime, options, Precision::Fp32)
+        if let Some(directory) = directory {
+            return Self::open_profile(directory, runtime, options, Precision::Fp32);
+        }
+        let directory = fp16_directory.context("Choose or download the EmbeddingGemma 2 model.")?;
+        Self::open_profile(directory, runtime, options, Precision::Fp16)
     }
 
     fn open_profile(
@@ -154,7 +156,7 @@ impl SemanticModel {
                 .all(|&id| !RESERVED_MODALITIES.contains(&(id as u32))),
             "The photo search query contains a reserved model token."
         );
-        self.run_with_cpu_fallback(|model| model.backbone(&ids, &[]))
+        self.run_with_fallback(|model| model.backbone(&ids, &[]))
     }
 
     pub(crate) fn embed_image(&mut self, path: &Path) -> Result<Embedding> {
@@ -184,26 +186,27 @@ impl SemanticModel {
     }
 
     fn embed_tensors(&mut self, input: &image::ImageTensors) -> Result<Embedding> {
-        self.run_with_cpu_fallback(|model| model.infer_image(input))
+        self.run_with_fallback(|model| model.infer_image(input))
     }
 
-    fn run_with_cpu_fallback(
+    fn run_with_fallback(
         &mut self,
         operation: impl Fn(&mut Self) -> Result<Embedding>,
     ) -> Result<Embedding> {
         if self.sessions.is_none() {
             self.sessions = Some(self.provider.cpu(&self.assets)?);
         }
-        match operation(self) {
-            Err(error) if self.provider.status.active != provider::Preference::Cpu => {
-                self.sessions = None;
-                self.sessions = Some(
-                    self.provider
-                        .fallback(&self.assets, format!("GPU inference failed: {error:#}"))?,
-                );
-                operation(self)
+        loop {
+            match operation(self) {
+                Err(error) if self.provider.status.active != provider::Preference::Cpu => {
+                    self.sessions = None;
+                    self.sessions = Some(
+                        self.provider
+                            .fallback(&self.assets, format!("GPU inference failed: {error:#}"))?,
+                    );
+                }
+                result => return result,
             }
-            result => result,
         }
     }
 

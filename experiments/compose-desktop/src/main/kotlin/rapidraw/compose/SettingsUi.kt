@@ -65,7 +65,7 @@ internal fun SettingsScreen(
                                 enabled = !state.savingProcessingMode && !state.semantic.indexing && !state.semantic.preparing)
                         }
                     }
-                    Detail("Applies to BM3D, content search and automatic masks. GPU failures fall back to CPU.")
+                    Detail("Applies to BM3D, content search and automatic masks. Content search selects an available GPU automatically.")
                     Detail(adapterName?.let { "Preview device: $it" } ?: "Preview device unavailable")
                 }
                 Island(Modifier.fillMaxWidth()) {
@@ -224,7 +224,7 @@ private fun EmbeddingModelSettings(search: SemanticBrowser, chooseModel: () -> U
     }
     if (search.runtimeReady) {
         search.actualProvider?.let { Detail(listOfNotNull(it.active.label, it.device, it.precision?.label).joinToString(" · ")) }
-        search.actualProvider?.fallback?.let { Detail("CPU fallback · $it") }
+        search.actualProvider?.fallback?.let { Detail("Fallback · $it") }
     } else Detail("The ONNX Runtime library is unavailable.")
     if (progress != null) {
         Detail(if (progress.total == 0L) "Preparing model download…" else

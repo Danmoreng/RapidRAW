@@ -75,11 +75,18 @@ internal class SemanticSearch(private val catalogue: Catalog, private val proces
     val runtime: Path? get() = onnxRuntimePath()
 
     private val webGpuLibrary: Path? by lazy(::onnxWebGpuPath)
+    private val gpuPrecision: EmbeddingPrecision by lazy {
+        val requested = preferredGpuProvider()
+        val prefersFp16 = runtime?.let {
+            nativeImages.semantic_prefers_fp16(it.toString(), providerOptions(requested).toString()) != 0
+        } == true
+        if (prefersFp16) EmbeddingPrecision.Fp16 else EmbeddingPrecision.Fp32
+    }
 
     private data class ModelSelection(
         val fp32: Path?, val fp16: Path?, val requested: InferenceProvider, val preferred: EmbeddingPrecision,
     ) {
-        val directory: Path? get() = fp16?.takeIf { preferred == EmbeddingPrecision.Fp16 } ?: fp32
+        val directory: Path? get() = fp16?.takeIf { preferred == EmbeddingPrecision.Fp16 } ?: fp32 ?: fp16
         val needsDownload: Boolean get() = when (preferred) {
             EmbeddingPrecision.Fp32 -> fp32 == null
             EmbeddingPrecision.Fp16 -> fp16 == null
@@ -114,23 +121,21 @@ internal class SemanticSearch(private val catalogue: Catalog, private val proces
             environmentPath(variable)
                 ?: properties.getProperty(precision.property)?.let { Path.of(it).toAbsolutePath().normalize() }
         val requested = providerPreference()
-        val useFp16 = (requested == InferenceProvider.WebGpu || requested == InferenceProvider.Cuda) && runtime?.let {
-            nativeImages.semantic_prefers_fp16(it.toString(), providerOptions(requested).toString()) != 0
-        } == true
         return ModelSelection(
             directory(EmbeddingPrecision.Fp32, "RAPIDRAW_EMBEDDING_MODEL"),
             directory(EmbeddingPrecision.Fp16, "RAPIDRAW_EMBEDDING_MODEL_FP16"),
-            requested, if (useFp16) EmbeddingPrecision.Fp16 else EmbeddingPrecision.Fp32,
+            requested, if (requested == InferenceProvider.Cpu) EmbeddingPrecision.Fp32 else gpuPrecision,
         )
     }
 
-    private fun providerPreference(): InferenceProvider {
-        val preferred = processing.inference(webGpuLibrary)
-        return if (preferred != InferenceProvider.Cpu && Platform.isWindows() &&
+    private fun providerPreference(): InferenceProvider =
+        if (processing.mode == ProcessingMode.CpuOnly) InferenceProvider.Cpu else preferredGpuProvider()
+
+    private fun preferredGpuProvider(): InferenceProvider =
+        if (Platform.isWindows() &&
             System.getenv("RAPIDRAW_EMBEDDING_CUDA") == "1" &&
             runtime?.resolveSibling("onnxruntime_providers_cuda.dll")?.let(Files::isRegularFile) == true)
-            InferenceProvider.Cuda else preferred
-    }
+            InferenceProvider.Cuda else InferenceProvider.Auto
 
     @Synchronized
     fun selectDirectory(directory: Path, precision: EmbeddingPrecision? = null) {
@@ -150,7 +155,8 @@ internal class SemanticSearch(private val catalogue: Catalog, private val proces
     @Synchronized
     fun clearDirectory() {
         val selection = selection()
-        val precision = if (selection.preferred == EmbeddingPrecision.Fp16 && selection.fp16 != null)
+        val precision = if (selection.fp16 != null &&
+            (selection.preferred == EmbeddingPrecision.Fp16 || selection.fp32 == null))
             EmbeddingPrecision.Fp16 else EmbeddingPrecision.Fp32
         saveModelProperties(modelProperties().apply { remove(precision.property) })
         close()
@@ -232,7 +238,10 @@ private fun environmentPath(key: String): Path? =
 internal fun onnxRuntimePath(): Path? {
     val name = if (Platform.isWindows()) "onnxruntime.dll" else "libonnxruntime.so"
     val bundled = System.getProperty("compose.application.resources.dir")?.let { Path.of(it, "native", name) }
-    return (environmentPath("RAPIDRAW_ONNX_RUNTIME") ?: bundled)?.takeIf(Files::isRegularFile)
+    val managed = if (Platform.isWindows()) composeConfigDirectory.resolve("runtimes/onnx-cuda").takeIf {
+        Files.isRegularFile(it.resolve("onnxruntime_providers_cuda.dll"))
+    }?.resolve(name)?.takeIf(Files::isRegularFile) else null
+    return (environmentPath("RAPIDRAW_ONNX_RUNTIME") ?: managed ?: bundled)?.takeIf(Files::isRegularFile)
 }
 
 internal fun onnxWebGpuPath(): Path? {

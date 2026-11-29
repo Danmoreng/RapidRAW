@@ -59,7 +59,7 @@ fn database() -> &'static LensDatabase {
     })
 }
 
-#[derive(Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct LensInspection {
     pub(crate) name: CString,
     pub(crate) focal: Option<f32>,

@@ -17,6 +17,7 @@ mod decode;
 mod export;
 mod denoise;
 mod export_metadata;
+mod frame_cache;
 mod global_adjustments;
 #[allow(dead_code)]
 #[path = "../../../../src-tauri/src/retouch/clone_heal.rs"]

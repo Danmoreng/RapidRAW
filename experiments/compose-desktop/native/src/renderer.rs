@@ -26,7 +26,7 @@ pub(crate) fn photo_matte(dim: f32) -> wgpu::Color {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub(crate) struct SourceColor {
     pub white_balance: WhiteBalance,
     pub baseline: f32,

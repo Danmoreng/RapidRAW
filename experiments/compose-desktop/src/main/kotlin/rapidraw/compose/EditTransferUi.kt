@@ -39,7 +39,10 @@ private enum class EditDialog(val label: String) {
 }
 
 @Composable
-internal fun EditMenu(state: EditorState, photoViewport: Container, iconButton: Boolean = false) {
+internal fun EditMenu(
+    state: EditorState, photoViewport: Container, iconButton: Boolean = false,
+    openRequest: Int = 0, showTrigger: Boolean = true, presetsOnly: Boolean = false,
+) {
     var open by remember { mutableStateOf(false) }
     val currentPhoto = state.selected?.id
     var browsePresets by remember(currentPhoto) { mutableStateOf(false) }
@@ -47,14 +50,18 @@ internal fun EditMenu(state: EditorState, photoViewport: Container, iconButton: 
     var removeCopy by remember { mutableStateOf<PhotoId?>(null) }
     var cameraDefaults by remember { mutableStateOf(false) }
     val enabled = state.canCopyEdits || state.canApplyEdits || state.canSaveAll || state.canCreateCopy
+    LaunchedEffect(openRequest) { if (openRequest > 0) open = true }
     Box {
         val toggleMenu = {
             if (browsePresets) browsePresets = false else open = !open
         }
-        if (iconButton) {
+        if (presetsOnly) {
+            EditorIconButton(EditorIcon.Presets, "Presets", { browsePresets = !browsePresets },
+                enabled = state.canPreviewPreset, selected = browsePresets)
+        } else if (showTrigger && iconButton) {
             EditorIconButton(EditorIcon.Edits, "Edit transfer and presets", toggleMenu,
                 enabled = enabled, selected = open || browsePresets)
-        } else {
+        } else if (showTrigger) {
             Action("Edits ▾", toggleMenu, enabled = enabled, description = "Edit transfer and presets")
         }
         EditorDropdown(open, { open = false }, photoViewport, Modifier) {

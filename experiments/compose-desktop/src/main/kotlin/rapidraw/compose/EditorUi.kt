@@ -1,6 +1,8 @@
 package rapidraw.compose
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ContextMenuArea
+import androidx.compose.foundation.ContextMenuItem
 import androidx.compose.foundation.HorizontalScrollbar
 import androidx.compose.foundation.LocalScrollbarStyle
 import androidx.compose.foundation.VerticalScrollbar
@@ -51,6 +53,13 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.PlainTooltip
+import androidx.compose.material3.PrimaryTabRow
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TooltipAnchorPosition
+import androidx.compose.material3.TooltipBox
+import androidx.compose.material3.TooltipDefaults
+import androidx.compose.material3.rememberTooltipState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -64,6 +73,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
@@ -150,6 +160,7 @@ private val dockHandleSize = 14.dp
 private val minimumLibraryWidth = 132.dp
 private val minimumAdjustmentWidth = 146.dp
 private val minimumPreviewWidth = 300.dp
+private val ratingKeys = listOf(Key.Zero, Key.One, Key.Two, Key.Three, Key.Four, Key.Five)
 
 @Composable
 internal fun EditorScreen(
@@ -201,6 +212,15 @@ internal fun EditorScreen(
                             (!state.libraryVisible || state.catalogue.scope == null && !state.semantic.visible) -> state.step(-1)
                         !showExport && key == Key.PageDown && state.canStep(1) &&
                             (!state.libraryVisible || state.catalogue.scope == null && !state.semantic.visible) -> state.step(1)
+                        !showExport && !state.libraryVisible && state.cullPhotos == null && !state.cropping &&
+                            it.isAltPressed && !it.isCtrlPressed && !it.isMetaPressed && !it.isShiftPressed &&
+                            key in listOf(Key.DirectionLeft, Key.DirectionRight) -> {
+                            val direction = if (key == Key.DirectionLeft) -1 else 1
+                            if (state.canStep(direction)) state.step(direction)
+                        }
+                        !showExport && !state.libraryVisible && state.cullPhotos == null && !state.cropping &&
+                            state.session != null && !it.isAltPressed && !it.isCtrlPressed &&
+                            !it.isMetaPressed && !it.isShiftPressed && key in ratingKeys -> state.rate(ratingKeys.indexOf(key))
                         else -> return@onPreviewKeyEvent false
                     }
                     true
@@ -241,7 +261,7 @@ internal fun EditorScreen(
             if (state.photoFullscreen) {
                 Box(area.onGloballyPositioned { viewport.place(it.boundsInRoot()) })
             } else if (state.settingsVisible) {
-                SettingsScreen(state, viewport.component, area, chooseModel) { state.showSettings(false) }
+                SettingsScreen(state, workspace, viewport.component, area, chooseModel) { state.showSettings(false) }
             } else if (culling != null) {
                 CullPanel(state, viewport, culling, Modifier.weight(1f).fillMaxWidth()) { showExport = true }
             } else if (state.libraryVisible) {
@@ -373,7 +393,7 @@ private fun EditorPanels(
                     .coerceIn(filmstripHeightRange.start.dp, filmstripHeightRange.endInclusive.dp)
                 Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     PreviewPanel(state, viewport, Modifier.weight(1f).fillMaxWidth(), showExport, toggleFullscreen)
-                    if (state.photos.isNotEmpty()) FilmstripDock(state, workspace, maxFilmstripHeight)
+                    if (state.photos.isNotEmpty()) FilmstripDock(state, workspace, viewport.component, maxFilmstripHeight)
                 }
             }
             val adjustmentLimit = (availablePanelsWidth - libraryWidth).coerceAtLeast(minimumAdjustmentWidth)
@@ -599,7 +619,6 @@ private fun PreviewPanel(
     toggleFullscreen: () -> Unit,
 ) {
     Island(modifier, padding = 5.dp, spacing = 2.dp) {
-        val photo = state.selected
         val message = state.gpuError ?: state.message
         EditorCommandBar(state, viewport.component, showExport, toggleFullscreen)
         message?.let { Detail(it, error = state.gpuError != null) }
@@ -607,16 +626,14 @@ private fun PreviewPanel(
             Modifier.weight(1f).fillMaxWidth().padding(horizontal = 3.dp).background(matte)
                 .onGloballyPositioned { viewport.place(it.boundsInRoot()) },
         )
-        if (photo != null && !state.cropping) PhotoActions(state, photo, viewport.component)
     }
 }
 
 @Composable
-private fun PhotoActions(state: EditorState, photo: Photo, viewport: Container) {
-    FlowRow(
-        Modifier.fillMaxWidth().padding(horizontal = 3.dp, vertical = 2.dp),
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
-        verticalArrangement = Arrangement.spacedBy(3.dp),
+private fun FilmstripRating(state: EditorState, photo: Photo) {
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         val rating = state.ratingOf(photo)
         Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -625,7 +642,7 @@ private fun PhotoActions(state: EditorState, photo: Photo, viewport: Container) 
                     EditorIcon.Star,
                     if (rating == number) "Clear rating" else if (number == 1) "Rate 1 star" else "Rate $number stars",
                     { state.rate(if (rating == number) 0 else number) },
-                    enabled = state.session != null,
+                    enabled = state.session != null && !state.cropping,
                     selected = number <= rating,
                 )
             }
@@ -638,16 +655,10 @@ private fun PhotoActions(state: EditorState, photo: Photo, viewport: Container) 
                 if (choice == PhotoFlag.Pick) EditorIcon.Pick else EditorIcon.Reject,
                 if (active) "Clear ${label.lowercase(Locale.ROOT)} flag" else label,
                 { state.flagPhotos(listOf(photo.id), if (active) PhotoFlag.None else choice) },
-                enabled = state.canApplyEdits,
+                enabled = state.canApplyEdits && !state.cropping,
                 selected = active,
             )
         }
-        val organization = state.organizationOf(photo)
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-            ColorLabelDot(organization.color)
-            OrganizePhotosMenu(state, listOf(photo), viewport, iconButton = true)
-        }
-        EditMenu(state, viewport, iconButton = true)
     }
 }
 
@@ -660,7 +671,7 @@ private fun EditHistory(state: EditorState, session: EditSession, viewport: Cont
         EditorDropdown(expanded, { expanded = false }, viewport, Modifier.width(252.dp)) {
             for (index in session.history.indices.reversed()) {
                 val step = session.history[index]
-                EditorDropdownItem(step.label, selected = index == session.historyIndex) {
+                EditorDropdownItem(step.label, selected = index == session.historyIndex, showFullLabel = true) {
                     expanded = false
                     state.jumpToEdit(index)
                 }
@@ -872,6 +883,7 @@ private fun AdjustmentTools(state: EditorState, session: EditSession, workspace:
                     EditorIconButton(EditorIcon.Mask, "Local masks", workspace::showMasks,
                         selected = workspace.layout.adjustmentPage == AdjustmentPage.Masks || state.maskTool != null)
                 }
+                EditMenu(state, viewport, presetsOnly = true)
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -952,10 +964,9 @@ private fun AdjustmentPanel(
         }
         if (!activeTool && (state.folder != null || state.pattern)) {
             val histogram = viewport.histogram
-            HistogramPlot(histogram)
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Action("Clipping", state::toggleClipping, enabled = state.pixels != null, selected = state.clipping,
-                    description = "Show clipped shadows in blue and highlights in red")
+                EditorIconButton(EditorIcon.Clipping, "Show clipped shadows in blue and highlights in red",
+                    state::toggleClipping, enabled = state.pixels != null, selected = state.clipping)
                 Spacer(Modifier.weight(1f))
                 if (histogram != null) {
                     val shadows = String.format(Locale.ROOT, "%.0f%%", histogram.clippedShadows)
@@ -965,6 +976,7 @@ private fun AdjustmentPanel(
                     }
                 }
             }
+            HistogramPlot(histogram)
         }
 
         val requestedPage = workspace.layout.adjustmentPage
@@ -976,12 +988,28 @@ private fun AdjustmentPanel(
             Bm3dStatus(state)
         }
         if (!activeTool && !state.pattern && state.canAdjust) {
-            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                for (item in AdjustmentPage.entries) {
-                    if (item == AdjustmentPage.Masks) continue
-                    Action(item.label, { workspace.update { copy(adjustmentPage = item) } }, selected = page == item,
-                        description = "${item.label} adjustments")
+            val pages = AdjustmentPage.entries.takeWhile { it != AdjustmentPage.Masks }
+            PrimaryTabRow(
+                selectedTabIndex = pages.indexOf(page).coerceAtLeast(0),
+                containerColor = colors.surface,
+                indicator = {
+                    val index = pages.indexOf(page)
+                    if (index >= 0) androidx.compose.material3.TabRowDefaults.PrimaryIndicator(
+                        modifier = Modifier.tabIndicatorOffset(index, matchContentSize = true),
+                        color = colors.primary,
+                    )
+                },
+            ) {
+                for (item in pages) {
+                    Tab(
+                        selected = page == item, onClick = { workspace.update { copy(adjustmentPage = item) } },
+                        modifier = Modifier.semantics { contentDescription = "${item.label} adjustments" },
+                    ) {
+                        FullLabelTooltip(item.label) {
+                            Text(item.label, Modifier.padding(vertical = 8.dp),
+                                style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                        }
+                    }
                 }
             }
         }
@@ -1076,6 +1104,12 @@ private fun AdjustmentPanel(
                     if (photo != null && page == AdjustmentPage.Light) {
                         ToolPanel(ToolSection.File, workspace) {
                             FileDetail("Format", photo.format.label)
+                            if (DockPanel.Filmstrip in workspace.layout.hiddenDocks) {
+                                FilmstripRating(state, photo)
+                            } else {
+                                val rating = state.ratingOf(photo)
+                                FileDetail("Rating", if (rating == 0) "Unrated" else "$rating / 5")
+                            }
                             state.previewLabel?.let { Detail(it) }
                             state.pixels?.let { FileDetail("Source size", "${it.sourceWidth} × ${it.sourceHeight}") }
                             state.metadataOf(photo)?.let { capture ->
@@ -1506,7 +1540,8 @@ internal fun EditorDropdown(
 @Composable
 internal fun EditorDropdownItem(
     label: String, selected: Boolean, enabled: Boolean = true,
-    leading: (@Composable () -> Unit)? = null, onHighlight: ((Boolean) -> Unit)? = null, onClick: () -> Unit,
+    leading: (@Composable () -> Unit)? = null, onHighlight: ((Boolean) -> Unit)? = null,
+    showFullLabel: Boolean = false, onClick: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val interactions = remember { MutableInteractionSource() }
@@ -1533,9 +1568,14 @@ internal fun EditorDropdownItem(
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             leading?.invoke()
-            Text(label, Modifier.weight(1f), color = if (enabled) colors.onSurface else colors.onSurfaceVariant.copy(alpha = 0.7f),
-                style = MaterialTheme.typography.labelMedium, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            val text: @Composable () -> Unit = {
+                Text(label, color = if (enabled) colors.onSurface else colors.onSurfaceVariant.copy(alpha = 0.7f),
+                    style = MaterialTheme.typography.labelMedium, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            Box(Modifier.weight(1f)) {
+                if (showFullLabel) FullLabelTooltip(label, text) else text()
+            }
             if (selected) {
                 Text("✓", color = colors.primary, style = MaterialTheme.typography.labelMedium)
             }
@@ -1552,7 +1592,18 @@ private fun FileDetail(label: String, value: String) {
 }
 
 @Composable
-private fun FilmstripDock(state: EditorState, workspace: WorkspaceUi, maxHeight: Dp) {
+private fun FullLabelTooltip(label: String, content: @Composable () -> Unit) {
+    TooltipBox(
+        positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
+        tooltip = { PlainTooltip { Text(label) } },
+        state = rememberTooltipState(),
+        focusable = false,
+        content = content,
+    )
+}
+
+@Composable
+private fun FilmstripDock(state: EditorState, workspace: WorkspaceUi, viewport: Container, maxHeight: Dp) {
     val minHeight = filmstripHeightRange.start.dp
     val height = workspace.layout.filmstripHeight.dp.coerceIn(minHeight, maxHeight)
     Column(Modifier.fillMaxWidth()) {
@@ -1560,16 +1611,19 @@ private fun FilmstripDock(state: EditorState, workspace: WorkspaceUi, maxHeight:
             height, minHeight..maxHeight) { newHeight ->
             workspace.update { copy(filmstripHeight = newHeight.value) }
         }
-        if (DockPanel.Filmstrip !in workspace.layout.hiddenDocks) Filmstrip(state, height)
+        if (DockPanel.Filmstrip !in workspace.layout.hiddenDocks) Filmstrip(state, height, viewport)
     }
 }
 
 @Composable
-private fun Filmstrip(state: EditorState, height: Dp) {
+private fun Filmstrip(state: EditorState, height: Dp, viewport: Container) {
     val stripState = rememberLazyListState()
     val selection = state.selected?.let { "${state.selectedIndex}:${it.id}" }
     var revealedSelection by rememberSaveable { mutableStateOf<String?>(null) }
-    val thumbnailWidth = (height * 1.42f).coerceIn(96.dp, 320.dp)
+    val photoHeight = height - 39.dp
+    var editMenuRequest by remember { mutableStateOf(0) }
+    var organizationRequest by remember { mutableStateOf(0) }
+    var organizationPhoto by remember { mutableStateOf<Photo?>(null) }
     val colors = MaterialTheme.colorScheme
     val scrollbar = LocalScrollbarStyle.current.copy(
         thickness = 7.dp,
@@ -1595,8 +1649,7 @@ private fun Filmstrip(state: EditorState, height: Dp) {
         },
         padding = 4.dp, spacing = 3.dp,
     ) {
-        LaunchedEffect(selection) {
-            if (selection == revealedSelection) return@LaunchedEffect
+        suspend fun revealSelected() {
             val index = state.selectedIndex
             if (index >= 0) {
                 val layout = stripState.layoutInfo
@@ -1605,34 +1658,164 @@ private fun Filmstrip(state: EditorState, height: Dp) {
                     stripState.scrollToItem(index)
                 } else if (item.offset < layout.viewportStartOffset) {
                     stripState.scrollBy((item.offset - layout.viewportStartOffset).toFloat())
-                } else if (item.offset + item.size > layout.viewportEndOffset) {
+                } else if (item.size <= layout.viewportSize.width && item.offset + item.size > layout.viewportEndOffset) {
                     stripState.scrollBy((item.offset + item.size - layout.viewportEndOffset).toFloat())
                 }
             }
-            revealedSelection = selection
         }
-        LazyRow(
+        LaunchedEffect(selection) {
+            if (selection != revealedSelection) {
+                revealSelected()
+                revealedSelection = selection
+            }
+            val photoId = state.selected?.id
+            var lastWidth: Int? = null
+            snapshotFlow { stripState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == photoId }?.size }
+                .collect { width ->
+                    if (width != null && lastWidth != null && width != lastWidth && !stripState.isScrollInProgress) {
+                        revealSelected()
+                    }
+                    lastWidth = width
+                }
+        }
+        Row(
             modifier = Modifier.weight(1f).fillMaxWidth(),
-            state = stripState,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            itemsIndexed(state.photos, key = { _, photo -> photo.id }) { index, photo ->
-                Thumbnail(
-                    state, photo, index == state.selectedIndex,
-                    Modifier.width(thumbnailWidth).fillMaxHeight(),
-                    onSelect = { state.select(index) },
+            FilmstripStep(state, -1)
+            LazyRow(
+                Modifier.weight(1f).fillMaxHeight(), state = stripState,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                itemsIndexed(state.photos, key = { _, photo -> photo.id }) { index, photo ->
+                    ContextMenuArea(items = {
+                        listOf(
+                            ContextMenuItem("Labels and tags…") {
+                                organizationPhoto = photo
+                                organizationRequest++
+                            },
+                            ContextMenuItem("Transfer edits…") {
+                                state.select(index)
+                                editMenuRequest++
+                            },
+                        )
+                    }, enabled = photo.editable && !state.cropping) {
+                        FilmstripPhoto(state, photo, index == state.selectedIndex, photoHeight) {
+                            state.select(index)
+                        }
+                    }
+                }
+            }
+            FilmstripStep(state, 1)
+        }
+        Row(Modifier.fillMaxWidth().height(28.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            state.selected?.let { FilmstripRating(state, it) }
+            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                Box(Modifier.fillMaxWidth().height(scrollbar.thickness).clip(scrollbar.shape).background(colors.background))
+                HorizontalScrollbar(
+                    adapter = rememberScrollbarAdapter(stripState),
+                    modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Filmstrip scroll bar" },
+                    style = scrollbar,
                 )
             }
-        }
-        Box(Modifier.fillMaxWidth().height(15.dp), contentAlignment = Alignment.Center) {
-            Box(Modifier.fillMaxWidth().height(scrollbar.thickness).clip(scrollbar.shape).background(colors.background))
-            HorizontalScrollbar(
-                adapter = rememberScrollbarAdapter(stripState),
-                modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Filmstrip scroll bar" },
-                style = scrollbar,
-            )
+            OrganizePhotosMenu(state, listOfNotNull(organizationPhoto), viewport, openRequest = organizationRequest, showTrigger = false)
+            EditMenu(state, viewport, openRequest = editMenuRequest, showTrigger = false)
         }
     }
+}
+
+@Composable
+private fun FilmstripStep(state: EditorState, direction: Int) {
+    val enabled = !state.cropping && state.canStep(direction)
+    val label = if (direction < 0) "Previous photo" else "Next photo"
+    Box(
+        Modifier.width(24.dp).fillMaxHeight().clickable(enabled = enabled, role = Role.Button) { state.step(direction) }
+            .semantics { contentDescription = label },
+        contentAlignment = Alignment.Center,
+    ) {
+        val tint = MaterialTheme.colorScheme.onSurface.copy(alpha = if (enabled) 0.85f else 0.28f)
+        Canvas(Modifier.size(13.dp)) {
+            val head = if (direction < 0) 0.30f else 0.70f
+            val tail = 1f - head
+            val center = Offset(size.width * head, size.height * 0.50f)
+            val stroke = 1.4.dp.toPx()
+            drawLine(tint, Offset(size.width * tail, size.height * 0.19f), center, stroke)
+            drawLine(tint, center, Offset(size.width * tail, size.height * 0.81f), stroke)
+        }
+    }
+}
+
+@Composable
+private fun FilmstripPhoto(state: EditorState, photo: Photo, selected: Boolean, height: Dp, onSelect: () -> Unit) {
+    val thumbnailEdit = if (photo.editable) state.thumbnailEditOf(photo) else null
+    val (fallback, edited) = photoThumbnails(state, photo, thumbnailEdit)
+    val active = (edited ?: fallback).takeIf { photo.available }
+    val edit = thumbnailEdit?.edit
+    val originalRatio = fallback?.let { it.width.toFloat() / it.height }
+        ?: state.pixels?.takeIf { selected }?.let { it.sourceWidth.toFloat() / it.sourceHeight }
+        ?: 1.5f
+    val ratio = edited?.let { it.width.toFloat() / it.height } ?: if (edit == null) originalRatio else {
+        val cropped = originalRatio * edit.crop.width / edit.crop.height
+        if (edit.turnsSideways) 1f / cropped else cropped
+    }
+    val colors = MaterialTheme.colorScheme
+    val interactions = remember { MutableInteractionSource() }
+    val hovered by interactions.collectIsHoveredAsState()
+    val focused by interactions.collectIsFocusedAsState()
+    val outline = if (selected || focused) colors.primary else colors.outlineVariant
+    val rating = state.ratingOf(photo)
+    val flag = state.flagOf(photo)
+    Box(
+        Modifier.width(height * ratio.coerceIn(0.08f, 12f)).fillMaxHeight().clip(RoundedCornerShape(4.dp))
+            .background(matte).border(1.dp, outline, RoundedCornerShape(4.dp)).hoverable(interactions)
+            .selectable(selected, interactionSource = interactions, indication = null, onClick = onSelect)
+            .semantics { contentDescription = photo.name },
+        contentAlignment = Alignment.Center,
+    ) {
+        if (active != null) {
+            Image(active, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+        } else {
+            Detail(photo.format.label)
+        }
+        if (rating > 0 || flag != PhotoFlag.None || state.organizationOf(photo).color != PhotoColorLabel.None) {
+            Row(Modifier.align(Alignment.TopEnd).background(matte.copy(alpha = 0.8f)).padding(horizontal = 3.dp),
+                horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
+                ColorLabelDot(state.organizationOf(photo).color)
+                FlagBadge(flag)
+                if (rating > 0) Detail("$rating★", numeric = true)
+            }
+        }
+        if (hovered || focused) {
+            Text(photo.name, Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                .background(matte.copy(alpha = 0.8f)).padding(horizontal = 3.dp),
+                color = colors.onSurface, style = MaterialTheme.typography.bodySmall,
+                maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+        }
+    }
+}
+
+@Composable
+private fun photoThumbnails(
+    state: EditorState, photo: Photo, edit: ThumbnailEdits?,
+): Pair<ImageBitmap?, ImageBitmap?> {
+    val fallback by produceState<ImageBitmap?>(null, photo.path, photo.raster, photo.available) {
+        value = withContext(thumbnailDispatcher) {
+            if (!photo.available) return@withContext null
+            try {
+                loadThumbnail(photo).toComposeImageBitmap()
+            } catch (_: Exception) {
+                null
+            }
+        }
+    }
+    var edited by remember(photo.id) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(photo.id, edit) {
+        edited = if (edit == null) null else {
+            delay(130)
+            state.loadEditedThumbnail(photo, edit)
+        }
+    }
+    return fallback to edited.takeIf { edit != null }
 }
 
 @Composable
@@ -1644,25 +1827,9 @@ internal fun Thumbnail(
     onOpen: (() -> Unit)? = null,
     onSelect: () -> Unit,
 ) {
-    val fallback by produceState<ImageBitmap?>(null, photo.path, photo.raster, photo.available) {
-        value = withContext(thumbnailDispatcher) {
-            if (!photo.available) return@withContext null
-            try {
-                loadThumbnail(photo).toComposeImageBitmap()
-            } catch (_: Exception) {
-                null
-            }
-        }
-    }
     val edit = if (photo.editable) state.thumbnailEditOf(photo) else null
-    var edited by remember(photo.id) { mutableStateOf<ImageBitmap?>(null) }
-    LaunchedEffect(photo.id, edit) {
-        edited = if (edit == null) null else {
-            delay(130)
-            state.loadEditedThumbnail(photo, edit)
-        }
-    }
-    val bitmap = (edited?.takeIf { edit != null } ?: fallback).takeIf { photo.available }
+    val (fallback, edited) = photoThumbnails(state, photo, edit)
+    val bitmap = (edited ?: fallback).takeIf { photo.available }
     val rating = state.ratingOf(photo)
     val flag = state.flagOf(photo)
     val colors = MaterialTheme.colorScheme

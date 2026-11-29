@@ -8,10 +8,14 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.util.Properties
 
-internal enum class ToolSection(val label: String) {
-    Masks("Local masks"), Basic("Basic"), Monochrome("Black & white"), Curves("Curves"), Mixer("Color mixer"),
-    Grading("Color grading"), Lut("LUT"), Lens("Lens correction"), Bm3d("BM3D noise reduction"),
-    ChromaticAberration("Chromatic aberration"), Defringe("Defringe"), File("File");
+internal enum class ToolSection(val label: String, val page: AdjustmentPage) {
+    Masks("Local masks", AdjustmentPage.Masks), Basic("Basic", AdjustmentPage.Light),
+    Monochrome("Black & white", AdjustmentPage.Color), Curves("Curves", AdjustmentPage.Color),
+    Mixer("Color mixer", AdjustmentPage.Color), Grading("Color grading", AdjustmentPage.Color),
+    Lut("LUT", AdjustmentPage.Color), Lens("Lens correction", AdjustmentPage.Optics),
+    Bm3d("BM3D noise reduction", AdjustmentPage.Detail),
+    ChromaticAberration("Chromatic aberration", AdjustmentPage.Optics), Defringe("Defringe", AdjustmentPage.Optics),
+    File("File", AdjustmentPage.Light);
 
     companion object {
         val defaults = setOf(Basic)
@@ -44,6 +48,7 @@ internal data class WorkspaceLayout(
     val sources: List<Path> = emptyList(),
     val photoTable: Boolean = false,
     val adjustmentPage: AdjustmentPage = AdjustmentPage.Light,
+    val soloAdjustmentGroups: Boolean = false,
 ) {
     fun withSource(path: Path): WorkspaceLayout {
         val source = path.toAbsolutePath().normalize()
@@ -88,6 +93,7 @@ internal data class WorkspaceLayout(
                 photoTable = values.getProperty("photoTable") == "true",
                 adjustmentPage = AdjustmentPage.entries.find { it.name == values.getProperty("adjustmentPage") }
                     ?: defaults.adjustmentPage,
+                soloAdjustmentGroups = values.getProperty("soloAdjustmentGroups") == "true",
             )
         }.getOrDefault(WorkspaceLayout())
     }
@@ -111,6 +117,7 @@ internal data class WorkspaceLayout(
             for ((index, source) in sources.withIndex()) setProperty("source.$index", source.toString())
             setProperty("photoTable", photoTable.toString())
             setProperty("adjustmentPage", adjustmentPage.name)
+            setProperty("soloAdjustmentGroups", soloAdjustmentGroups.toString())
         }
         writeProperties(destination, values, "RapidRAW Compose workspace")
     }
@@ -131,7 +138,14 @@ internal class WorkspaceUi(initial: WorkspaceLayout) {
     fun removeSource(path: Path) = update { copy(sources = sources.filterNot { it == path }) }
 
     fun toggle(section: ToolSection) {
-        update { copy(expanded = if (section in expanded) expanded - section else expanded + section) }
+        update {
+            val next = when {
+                section in expanded -> expanded - section
+                soloAdjustmentGroups -> expanded.filterNot { it.page == section.page }.toSet() + section
+                else -> expanded + section
+            }
+            copy(expanded = next)
+        }
     }
 
     fun showMasks() {

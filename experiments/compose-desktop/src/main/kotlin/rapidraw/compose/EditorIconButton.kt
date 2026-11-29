@@ -58,8 +58,6 @@ import kotlinx.coroutines.delay
 
 internal enum class EditorIcon(outline: String) {
     Gallery("M20 12 H4 M10 6 L4 12 L10 18"),
-    Save("M5 3 H16 L21 8 V21 H3 V5 Z M7 3 V9 H16 V3 M7 21 V14 H17 V21"),
-    Export("M9 4 H5 A1 1 0 0 0 4 5 V19 A1 1 0 0 0 5 20 H19 A1 1 0 0 0 20 19 V15 M13 4 H20 V11 M20 4 L11 13"),
     Zoom("M16 10 A6 6 0 1 1 4 10 A6 6 0 0 1 16 10 Z M14.2 14.2 L20 20"),
     Compare("M3 5 H21 V19 H3 Z M12 3 V21 M6 8 V16 M15 15 H18"),
     Grid("M4 4 H20 V20 H4 Z M9.3 4 V20 M14.7 4 V20 M4 9.3 H20 M4 14.7 H20"),

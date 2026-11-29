@@ -95,6 +95,7 @@ internal fun LocalMasksPanel(state: EditorState, viewport: Container) {
         MaskListRow(state, viewport, id, layer, index == id, canAdd, renaming == id,
             beginRename = { renaming = id }, endRename = { renaming = null })
     }
+    if (mask != null) CompactCheckOption("Show mask overlay", state.showMaskOverlay, { state.toggleMaskOverlay() })
     if (tool != null) {
         MaskMessage(when (tool) {
             MaskKind.Brush -> when (state.maskCombine) {
@@ -112,7 +113,7 @@ internal fun LocalMasksPanel(state: EditorState, viewport: Container) {
         })
     }
     if (tool == MaskKind.Brush) {
-        if (mask != null && state.maskCombine == null) Action("Eraser", state::toggleMaskEraser, selected = state.eraseMask)
+        if (mask != null && state.maskCombine == null) CompactCheckOption("Eraser", state.eraseMask, { state.toggleMaskEraser() })
         EditSlider("Brush diameter", state.maskRadius * 200f, 0.6f..40f,
             SliderFormat.FinePercent, {}, defaultValue = defaultMaskBrushRadius * 200f) {
             state.resizeMaskBrush(it / 200f)
@@ -206,17 +207,14 @@ private fun MaskListRow(
                 .toggleable(layer.enabled, role = Role.Checkbox, onValueChange = { checked ->
                     state.updateMask(index = id) { it.copy(enabled = checked) }
                 }).semantics { contentDescription = "Enable ${layer.label}" })
-            EditorIconButton(EditorIcon.Eye, "Overlay for ${layer.label}", {
-                if (selected) state.toggleMaskOverlay() else state.selectMask(id)
-            }, selected = selected && state.showMaskOverlay)
             Box {
                 EditorIconButton(EditorIcon.More, "Actions for ${layer.label}", { menu = true }, selected = menu)
                 EditorDropdown(menu, { menu = false }, viewport, Modifier.widthIn(min = 165.dp)) {
                     fun apply(action: () -> Unit) { menu = false; action() }
                     EditorDropdownItem("Rename…", selected = false) { apply(beginRename) }
-                    EditorDropdownItem("Invert", selected = layer.inverted) {
-                        apply { state.updateMask(index = id) { it.copy(inverted = !it.inverted) } }
-                    }
+                    CompactCheckOption("Invert", layer.inverted, { checked ->
+                        apply { state.updateMask(index = id) { it.copy(inverted = checked) } }
+                    })
                     EditorDropdownItem("Duplicate", selected = false, enabled = canAdd) {
                         apply { state.duplicateLocalMask(id, invert = false) }
                     }

@@ -49,7 +49,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.PrimaryTabRow
@@ -171,13 +170,21 @@ internal fun EditorScreen(
 ) {
     IslandsTheme(showEditedBadges = workspace.layout.showEditedBadges) {
         val colors = MaterialTheme.colorScheme
-        val showExport = { exportUi.open() }
         val photoContext = LocalPhotoContext.current
+        val showExport = {
+            photoContext.dismiss()
+            exportUi.open()
+        }
         val shortcutFocus = LocalShortcutFocus.current
         val screenState = rememberSaveableStateHolder()
         val keyboardFocus = remember { FocusRequester() }
         val sliderValueFocus = remember { mutableStateOf<FocusRequester?>(null) }
         LaunchedEffect(state.photoFocusRequest) { keyboardFocus.requestFocus() }
+        val contextHidden = state.settingsVisible || state.photoFullscreen ||
+            (!state.libraryVisible && state.cullPhotos == null && DockPanel.Library in workspace.layout.hiddenDocks)
+        LaunchedEffect(contextHidden, state.cropping) {
+            if ((contextHidden || state.cropping) && photoContext.sidebarRequest != null) photoContext.dismiss()
+        }
         LaunchedEffect(Unit) {
             if (!state.pattern) {
                 state.catalogue.refreshAlbums()
@@ -189,6 +196,10 @@ internal fun EditorScreen(
             modifier = Modifier.fillMaxSize().background(if (state.photoFullscreen) matte else colors.background)
                 .padding(if (state.photoFullscreen) 0.dp else 6.dp)
                 .onPreviewKeyEvent {
+                    if (it.type == KeyEventType.KeyDown && it.key == Key.Escape && photoContext.sidebarRequest != null) {
+                        photoContext.dismiss()
+                        return@onPreviewKeyEvent true
+                    }
                     if (sliderValueFocus.value != null || shortcutFocus.editingText || it.type != KeyEventType.KeyDown) {
                         return@onPreviewKeyEvent false
                     }
@@ -274,7 +285,7 @@ internal fun EditorScreen(
                     val width = (workspace.layout.libraryWidth?.dp ?: defaultLibraryWidth(maxWidth))
                         .coerceIn(minimumLibraryWidth, limit)
                     Row(Modifier.fillMaxSize()) {
-                        if (workspace.layout.libraryPage == LibraryPage.Export) {
+                        if (workspace.layout.libraryPage == LibraryPage.Export || photoContext.sidebarRequest != null) {
                             LibrarySidebar(state, workspace, exportUi, viewport.component,
                                 Modifier.width(width).fillMaxHeight(), { culling }, chooseExportDestination) {}
                             DockHandle(DockPanel.Library, workspace, Modifier.width(dockHandleSize).fillMaxHeight(),
@@ -302,16 +313,16 @@ internal fun EditorScreen(
                 state.notice?.let { Detail(it) }
             }
         }
-        PhotoContextDialogs(state, photoContext, viewport.component)
+        PhotoContextConfirmation(state, photoContext)
     }
 }
 
 @Composable
 private fun EditorCommandBar(
-    state: EditorState, viewport: Container, showExport: () -> Unit, toggleFullscreen: () -> Unit,
+    state: EditorState, viewport: Container, toggleFullscreen: () -> Unit,
 ) {
     BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 3.dp, vertical = 2.dp)) {
-        val flank = if (maxWidth >= 480.dp) Modifier.width(174.dp) else Modifier
+        val flank = if (maxWidth >= 530.dp) Modifier.width(202.dp) else Modifier
         val compactZoom = maxWidth < 360.dp
         Row(
             Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -324,8 +335,8 @@ private fun EditorCommandBar(
                     ZoomMenu(state.viewTransform.zoom, viewport, state::setZoom,
                         iconButton = true, enabled = state.canZoom, showValue = !compactZoom)
                 }
-                EditorIconButton(EditorIcon.Grid, if (state.guides) "Hide grid" else "Show grid",
-                    state::toggleGuides, enabled = !state.cropping && (state.canZoom || state.canAdjust), selected = state.guides)
+                CompactCheckOption("Grid", state.guides, { state.toggleGuides() },
+                    enabled = !state.cropping && (state.canZoom || state.canAdjust), modifier = Modifier)
             }
             Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
                 PanelTitle(state.selected?.name ?: if (state.pattern) "GPU test pattern" else "Preview",
@@ -346,11 +357,6 @@ private fun EditorCommandBar(
                 EditorIconButton(EditorIcon.Fullscreen,
                     "View photo fullscreen (${EditorShortcuts.Fullscreen.hint}). Press Esc to exit",
                     toggleFullscreen, enabled = state.canShowPhotoFullscreen)
-                if (!state.pattern) {
-                    EditorIconButton(EditorIcon.Save, "Save edits", state::save, enabled = state.canSave)
-                    EditorIconButton(EditorIcon.Export, "Export photo (${EditorShortcuts.Export.hint})",
-                        showExport, enabled = state.canExport, primary = true)
-                }
             }
         }
     }
@@ -403,7 +409,11 @@ private fun EditorPanels(
                 val maxFilmstripHeight = (maxHeight * 0.45f)
                     .coerceIn(filmstripHeightRange.start.dp, filmstripHeightRange.endInclusive.dp)
                 Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    PreviewPanel(state, viewport, Modifier.weight(1f).fillMaxWidth(), { exportUi.open() }, toggleFullscreen)
+                    val context = LocalPhotoContext.current
+                    PreviewPanel(state, viewport, Modifier.weight(1f).fillMaxWidth(), {
+                        context.dismiss()
+                        exportUi.open()
+                    }, toggleFullscreen)
                     if (state.folderPhotoCount > 0) FilmstripDock(state, workspace, viewport.component, maxFilmstripHeight)
                 }
             }
@@ -523,8 +533,15 @@ internal fun LibrarySidebar(
     sources: @Composable ColumnScope.() -> Unit,
 ) {
     Island(modifier, padding = 7.dp, spacing = 4.dp) {
-        if (!state.pattern) LibraryPagePicker(workspace, exportUi::selectPage)
-        when (if (state.pattern) LibraryPage.Sources else workspace.layout.libraryPage) {
+        val context = LocalPhotoContext.current
+        val request = context.sidebarRequest
+        if (!state.pattern) LibraryPagePicker(workspace) { page ->
+            context.dismiss()
+            exportUi.selectPage(page)
+        }
+        if (request != null) {
+            PhotoContextPanel(state, context, request, viewport, Modifier.fillMaxWidth().weight(1f))
+        } else when (if (state.pattern) LibraryPage.Sources else workspace.layout.libraryPage) {
             LibraryPage.Sources -> sources()
             LibraryPage.Info -> PhotoInfoPanel(state, workspace, infoPhotos(), viewport, Modifier.fillMaxWidth().weight(1f))
             LibraryPage.Export -> ExportPanel(state, exportUi, viewport, Modifier.fillMaxWidth().weight(1f), chooseExportDestination)
@@ -641,7 +658,7 @@ private fun PreviewPanel(
     DisposableEffect(viewport) { onDispose(viewport::dismissContextMenu) }
     Island(modifier, padding = 5.dp, spacing = 2.dp) {
         val message = state.gpuError ?: state.message
-        EditorCommandBar(state, viewport.component, showExport, toggleFullscreen)
+        EditorCommandBar(state, viewport.component, toggleFullscreen)
         message?.let { Detail(it, error = state.gpuError != null) }
         Box(
             Modifier.weight(1f).fillMaxWidth().padding(horizontal = 3.dp).background(matte)
@@ -824,6 +841,10 @@ private fun ZoomMenu(
     val label = if (zoom == 0f) "Fit" else "$percent%"
     var expanded by remember { mutableStateOf(false) }
     var custom by remember { mutableStateOf(false) }
+    val close = {
+        expanded = false
+        custom = false
+    }
     Box {
         if (iconButton) {
             EditorIconButton(EditorIcon.Zoom, "Zoom presets, current $label", { expanded = true },
@@ -831,35 +852,20 @@ private fun ZoomMenu(
         } else {
             Action("$label ▾", { expanded = true }, enabled = enabled, selected = expanded, description = "Zoom presets, current $label")
         }
-        EditorDropdown(expanded, { expanded = false }, photoViewport, Modifier.width(98.dp)) {
-            for ((name, scale) in listOf("Fit" to 0f, "25%" to 0.25f, "50%" to 0.5f, "100%" to 1f)) {
-                EditorDropdownItem(name, selected = zoom == scale) {
-                    setZoom(scale)
-                    expanded = false
+        // Windows sizes the owned popup when it opens, before the custom field is shown.
+        val menuWidth = if (custom || Platform.isWindows()) 164.dp else 98.dp
+        EditorDropdown(expanded, close, photoViewport, Modifier.width(menuWidth)) {
+            if (custom) {
+                var input by remember { mutableStateOf(percent.takeIf { zoom > 0f }.orEmpty()) }
+                val value = input.trim().removeSuffix("%").trim().replace(',', '.').toFloatOrNull()
+                    ?.takeIf { it in 5f..200f }
+                val focus = remember { FocusRequester() }
+                val accept = {
+                    if (value != null) {
+                        setZoom(value / 100f)
+                        close()
+                    }
                 }
-            }
-            EditorDropdownItem("Custom…", selected = false) {
-                expanded = false
-                custom = true
-            }
-        }
-    }
-    if (custom) {
-        var input by remember { mutableStateOf(percent.takeIf { zoom > 0f }.orEmpty()) }
-        val value = input.trim().removeSuffix("%").trim().replace(',', '.').toFloatOrNull()
-            ?.takeIf { it in 5f..200f }
-        val focus = remember { FocusRequester() }
-        val accept = {
-            value?.let {
-                setZoom(it / 100f)
-                custom = false
-            }
-            Unit
-        }
-        AlertDialog(
-            onDismissRequest = { custom = false },
-            title = { PanelTitle("Custom zoom") },
-            text = {
                 CompactTextField(input, { input = it }, "Zoom (%)", Modifier.fillMaxWidth().focusRequester(focus)
                     .onPreviewKeyEvent {
                         if (it.type == KeyEventType.KeyDown && it.key == Key.Enter && value != null) {
@@ -867,12 +873,21 @@ private fun ZoomMenu(
                             true
                         } else false
                     }, placeholder = "5–200%")
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Action("Set zoom", accept, enabled = value != null, primary = true)
+                    Action("Back", { custom = false })
+                }
                 LaunchedEffect(Unit) { focus.requestFocus() }
-            },
-            confirmButton = { Action("Set zoom", accept, enabled = value != null, primary = true) },
-            dismissButton = { Action("Cancel", { custom = false }) },
-            containerColor = MaterialTheme.colorScheme.surface,
-        )
+            } else {
+                for ((name, scale) in listOf("Fit" to 0f, "25%" to 0.25f, "50%" to 0.5f, "100%" to 1f)) {
+                    EditorDropdownItem(name, selected = zoom == scale) {
+                        setZoom(scale)
+                        close()
+                    }
+                }
+                EditorDropdownItem("Custom…", selected = false) { custom = true }
+            }
+        }
     }
 }
 
@@ -993,7 +1008,7 @@ private fun CropControls(state: EditorState, workspace: WorkspaceUi, crop: CropD
                     description = "Crop aspect $label")
             }
         }
-        Action(if (customRatio) "Hide custom ratio" else "Custom ratio…", { customRatio = !customRatio }, selected = customRatio)
+        Action(if (customRatio) "Hide custom ratio" else "Custom ratio…", { customRatio = !customRatio })
         if (customRatio) CustomCropAspectFields(aspect) { ratio ->
             state.changeCropAspect(ratio)
             customRatio = false
@@ -1001,7 +1016,7 @@ private fun CropControls(state: EditorState, workspace: WorkspaceUi, crop: CropD
         PanelTitle("Dimensions")
         CropDimensionFields(state)
         PanelTitle("Grid")
-        Action("Thirds grid", state::toggleCropGrid, selected = state.showCropGrid)
+        CompactCheckOption("Thirds grid", state.showCropGrid, { state.toggleCropGrid() })
         PanelTitle("Straighten")
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp),
             verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -1070,9 +1085,8 @@ private fun AdjustmentPanel(
         if (!activeTool && (state.folder != null || state.pattern)) {
             val histogram = viewport.histogram
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                EditorIconButton(EditorIcon.Clipping, "Show clipped shadows in blue and highlights in red",
-                    state::toggleClipping, enabled = state.pixels != null, selected = state.clipping)
-                Spacer(Modifier.weight(1f))
+                CompactCheckOption("Clipping overlay", state.clipping, { state.toggleClipping() },
+                    enabled = state.pixels != null, modifier = Modifier.weight(1f))
                 if (histogram != null) {
                     val shadows = String.format(Locale.ROOT, "%.0f%%", histogram.clippedShadows)
                     val highlights = String.format(Locale.ROOT, "%.0f%%", histogram.clippedHighlights)
@@ -1304,17 +1318,14 @@ private fun LensPanel(state: EditorState, lens: LensInfo) {
         if (mask != 0) Action("Off", { state.setLensCorrections(0) })
     } else {
         Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-            Action("Off", { state.setLensCorrections(0) }, selected = active == 0)
-            Action("Auto", { state.setLensCorrections(lens.available) }, selected = active == lens.available)
+            Action("Off", { state.setLensCorrections(0) }, enabled = active != 0)
+            Action("Auto", { state.setLensCorrections(lens.available) }, enabled = active != lens.available)
         }
         for (correction in LensCorrection.entries) {
             if ((lens.available and correction.bit) == 0) continue
-            Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
-                val checked = (active and correction.bit) != 0
-                Action(if (checked) "✓" else "○", { state.setLensCorrections(active xor correction.bit) },
-                    selected = checked, description = "${correction.label}, ${if (checked) "on" else "off"}")
-                Detail(correction.label)
-            }
+            CompactCheckOption(correction.label, (active and correction.bit) != 0, { checked ->
+                state.setLensCorrections(if (checked) active or correction.bit else active and correction.bit.inv())
+            })
         }
     }
 }

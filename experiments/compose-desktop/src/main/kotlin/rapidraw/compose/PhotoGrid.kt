@@ -139,10 +139,9 @@ internal fun PhotoGrid(
                         val search = state.semantic
                         if (contentSearch) SemanticQueryField(search, searchFocus, state::openCataloguePhoto, Modifier.width(searchWidth))
                         else PhotoSearch(state, searchFocus, Modifier.width(searchWidth))
+                        CompactCheckOption("Content search", contentSearch, search::show, modifier = Modifier)
                         if (contentSearch && (search.similar != null || search.query.isNotBlank())) {
                             Action("Reset", search::reset, description = "Reset content search and return to browsing")
-                        } else {
-                            Action("Content search", { search.show(!contentSearch) }, selected = contentSearch)
                         }
                         GalleryFilters(state, viewport, Modifier.weight(1f))
                     }
@@ -167,7 +166,11 @@ internal fun PhotoGrid(
                         }
                     }
                 }
-                GallerySelectionBar(state) { exportUi.open() }
+                val context = LocalPhotoContext.current
+                GallerySelectionBar(state) {
+                    context.dismiss()
+                    exportUi.open()
+                }
             }
         }
     }
@@ -233,7 +236,7 @@ private fun GalleryFilters(state: EditorState, viewport: Container, modifier: Mo
                 else state.folderCaptureChoices
             CaptureFilters(state, viewport, choices)
             if (search.visible && state.catalogue.scope == null && state.catalogRoot != null) {
-                Action("Current folder", { search.limitToFolder(!search.currentFolderOnly) }, selected = search.currentFolderOnly)
+                CompactCheckOption("Current folder", search.currentFolderOnly, search::limitToFolder, modifier = Modifier)
             }
             if (hasGalleryFilters(state)) {
                 EditorIconButton(EditorIcon.Cancel, "Clear gallery filters", state::clearGalleryFilters)

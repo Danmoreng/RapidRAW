@@ -88,11 +88,14 @@ internal fun CompactTextField(
 }
 
 @Composable
-internal fun CompactCheckOption(label: String, checked: Boolean, onChange: (Boolean) -> Unit, enabled: Boolean = true) {
+internal fun CompactCheckOption(
+    label: String, checked: Boolean, onChange: (Boolean) -> Unit, enabled: Boolean = true,
+    modifier: Modifier = Modifier.fillMaxWidth(),
+) {
     val colors = MaterialTheme.colorScheme
     var focused by remember { mutableStateOf(false) }
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp))
+        modifier.clip(RoundedCornerShape(4.dp))
             .background(if (focused) colors.surfaceVariant else Color.Transparent)
             .onFocusChanged { focused = it.isFocused }
             .toggleable(checked, enabled = enabled, role = Role.Checkbox, onValueChange = onChange)

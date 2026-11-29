@@ -12,7 +12,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -21,6 +20,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.unit.dp
 import java.awt.Container
 
@@ -64,10 +70,10 @@ internal fun SettingsScreen(
                 }
                 Island(Modifier.fillMaxWidth()) {
                     PanelTitle("RAW development")
-                    Action("Camera defaults…", { cameraDefaults = true })
-                    Action("One open adjustment group per tab",
-                        { workspace.update { copy(soloAdjustmentGroups = !soloAdjustmentGroups) } },
-                        selected = workspace.layout.soloAdjustmentGroups)
+                    if (cameraDefaults) CameraDefaultsPanel(state, viewport) { cameraDefaults = false }
+                    else Action("Camera defaults…", { cameraDefaults = true })
+                    CompactCheckOption("One open adjustment group per tab", workspace.layout.soloAdjustmentGroups,
+                        { value -> workspace.update { copy(soloAdjustmentGroups = value) } })
                 }
                 Island(Modifier.fillMaxWidth()) {
                     PanelTitle("Filmstrip and thumbnails")
@@ -99,7 +105,6 @@ internal fun SettingsScreen(
             masks.bringIntoView()
         } else scroll.scrollTo(0)
     }
-    if (cameraDefaults) CameraDefaultsDialog(state, viewport, close = { cameraDefaults = false })
 }
 
 @Composable
@@ -112,7 +117,11 @@ private fun CatalogueDataSettings(
     val idle = state.catalogTask == null
     Island(Modifier.fillMaxWidth()) {
         PanelTitle("Catalogues")
-        Action("New catalogue…", { creating = true }, enabled = idle)
+        Action("New catalogue…", {
+            creating = true
+            renaming = null
+        }, enabled = idle && !creating)
+        if (creating) CatalogueNameFields(null, close = { creating = false }, save = chooseDirectory)
         for (entry in state.namedCatalogues) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -125,10 +134,16 @@ private fun CatalogueDataSettings(
                     Detail(entry.name + label)
                     Detail(entry.directory.toString())
                 }
-                Action("Rename…", { renaming = entry }, enabled = idle, description = "Rename ${entry.name}")
+                Action("Rename…", {
+                    renaming = entry
+                    creating = false
+                }, enabled = idle && renaming != entry, description = "Rename ${entry.name}")
                 if (entry.directory != (state.nextCatalogue ?: state.activeCatalogueDirectory)) {
                     Action("Open on restart", { state.selectNamedCatalogue(entry) }, enabled = idle)
                 }
+            }
+            if (renaming == entry) {
+                CatalogueNameFields(entry, close = { renaming = null }) { name -> state.renameNamedCatalogue(entry, name) }
             }
         }
         CatalogPanel(state, relink, backup, restore)
@@ -144,27 +159,31 @@ private fun CatalogueDataSettings(
         Detail(composeCacheDirectory.toString())
         Action("Show cache folder", { state.revealInFileManager(composeCacheDirectory) })
     }
-    val entry = renaming
-    if (creating || entry != null) {
-        var name by remember(entry) { mutableStateOf(entry?.name.orEmpty()) }
-        val close = {
-            creating = false
-            renaming = null
-        }
-        AlertDialog(onDismissRequest = close,
-            title = { PanelTitle(if (entry == null) "New catalogue" else "Rename catalogue") },
-            text = {
-                CompactTextField(name, { name = it }, "Catalogue name")
-            },
-            confirmButton = {
-                Action(if (entry == null) "Choose location…" else "Rename", {
-                    close()
-                    if (entry == null) chooseDirectory(name) else state.renameNamedCatalogue(entry, name)
-                }, enabled = NamedCatalogues.validName(name.trim()) && name.trim() != entry?.name, primary = true)
-            },
-            dismissButton = { Action("Cancel", close) },
-        )
+}
+
+@Composable
+private fun CatalogueNameFields(entry: NamedCatalogue?, close: () -> Unit, save: (String) -> Unit) {
+    var name by remember(entry) { mutableStateOf(entry?.name.orEmpty()) }
+    val focus = remember { FocusRequester() }
+    val valid = NamedCatalogues.validName(name.trim()) && name.trim() != entry?.name
+    val submit = {
+        close()
+        save(name)
     }
+    CompactTextField(name, { name = it }, "Catalogue name", Modifier.widthIn(max = 320.dp).focusRequester(focus).onPreviewKeyEvent {
+        if (it.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+        when {
+            it.key == Key.Escape -> close()
+            it.key == Key.Enter && valid -> submit()
+            else -> return@onPreviewKeyEvent false
+        }
+        true
+    })
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Action(if (entry == null) "Choose location…" else "Rename", submit, enabled = valid, primary = true)
+        Action("Cancel", close)
+    }
+    LaunchedEffect(Unit) { focus.requestFocus() }
 }
 
 @Composable

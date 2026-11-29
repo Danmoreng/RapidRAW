@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -48,13 +49,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.awt.Container
 
-private enum class AlbumAction { Create, Rename, Delete }
+private data class AlbumNameEdit(val album: CatalogueAlbum? = null)
 
 @Composable
 internal fun CatalogueSources(state: EditorState, viewport: Container, query: String) {
     val browser = state.catalogue
     val colors = MaterialTheme.colorScheme
-    var dialog by remember { mutableStateOf<AlbumAction?>(null) }
+    var editingName by remember { mutableStateOf<AlbumNameEdit?>(null) }
+    var deleting by remember { mutableStateOf<CatalogueAlbum?>(null) }
     var options by remember { mutableStateOf(false) }
     val album = browser.activeAlbum
     val canChange = !browser.albumBusy && !state.catalogImporting
@@ -62,23 +64,25 @@ internal fun CatalogueSources(state: EditorState, viewport: Container, query: St
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         Text("Albums", Modifier.weight(1f), color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
-        Action("+", { dialog = AlbumAction.Create }, enabled = canChange, description = "Create album")
+        Action("+", { editingName = AlbumNameEdit() }, enabled = canChange, description = "Create album")
         if (album != null) {
             Box {
                 Action("⋯", { options = true }, enabled = canChange, description = "Manage selected album")
                 EditorDropdown(options, { options = false }, viewport, Modifier) {
                     EditorDropdownItem("Rename album…", selected = false) {
                         options = false
-                        dialog = AlbumAction.Rename
+                        editingName = AlbumNameEdit(album)
                     }
                     EditorDropdownItem("Delete album…", selected = false) {
                         options = false
-                        dialog = AlbumAction.Delete
+                        editingName = null
+                        deleting = album
                     }
                 }
             }
         }
     }
+    editingName?.let { draft -> AlbumNameFields(browser, draft.album, close = { editingName = null }) }
     if (albums.isNotEmpty()) {
         LazyColumn(Modifier.fillMaxWidth().heightIn(max = 150.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             items(albums, key = CatalogueAlbum::id) { entry ->
@@ -98,46 +102,53 @@ internal fun CatalogueSources(state: EditorState, viewport: Container, query: St
             }
         }
     }
-    if (dialog == null) browser.albumError?.let { Detail(it, error = true) }
-    dialog?.let { action ->
-        EditAlbumDialog(browser, action, album, close = { dialog = null })
-    }
+    if (editingName == null && deleting == null) browser.albumError?.let { Detail(it, error = true) }
+    deleting?.let { ConfirmAlbumDeletion(browser, it, close = { deleting = null }) }
 }
 
 @Composable
-private fun EditAlbumDialog(browser: CatalogueBrowser, action: AlbumAction, album: CatalogueAlbum?, close: () -> Unit) {
-    var name by remember(action, album) { mutableStateOf(if (action == AlbumAction.Rename) album?.name.orEmpty() else "") }
+private fun AlbumNameFields(browser: CatalogueBrowser, album: CatalogueAlbum?, close: () -> Unit) {
+    var name by remember(album) { mutableStateOf(album?.name.orEmpty()) }
     val nameFocus = remember { FocusRequester() }
-    val title = when (action) {
-        AlbumAction.Create -> "Create album"
-        AlbumAction.Rename -> "Rename album"
-        AlbumAction.Delete -> "Delete album"
+    val valid = !browser.albumBusy && name.isNotBlank() && name.trim() != album?.name &&
+        name.codePointCount(0, name.length) <= 96 && name.none(Char::isISOControl)
+    val save = {
+        if (album == null) browser.createAlbum(name, close)
+        else browser.renameAlbum(album.id, name, close)
     }
-    val deleting = action == AlbumAction.Delete
-    val validName = name.isNotBlank() && name.codePointCount(0, name.length) <= 96 && name.none(Char::isISOControl)
+    val title = if (album == null) "Create album" else "Rename album"
+    PanelTitle(title)
+    CompactTextField(name, { name = it }, "Album name", Modifier.fillMaxWidth().focusRequester(nameFocus)
+        .onPreviewKeyEvent {
+            if (it.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+            when {
+                it.key == Key.Escape && !browser.albumBusy -> close()
+                it.key == Key.Enter && valid -> save()
+                else -> return@onPreviewKeyEvent false
+            }
+            true
+        }, enabled = !browser.albumBusy)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Action(title, save, enabled = valid, primary = true)
+        Action("Cancel", close, enabled = !browser.albumBusy)
+    }
+    browser.albumError?.let { Detail(it, error = true) }
+    LaunchedEffect(album) { nameFocus.requestFocus() }
+}
+
+@Composable
+private fun ConfirmAlbumDeletion(browser: CatalogueBrowser, album: CatalogueAlbum, close: () -> Unit) {
     AlertDialog(
         onDismissRequest = { if (!browser.albumBusy) close() },
-        title = { Text(title) },
+        title = { Text("Delete album") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                if (deleting) {
-                    Text("Delete “${album?.name.orEmpty()}”? The photos will stay in the catalogue.")
-                } else {
-                    CompactTextField(name, { name = it }, "Album name",
-                        Modifier.fillMaxWidth().focusRequester(nameFocus), enabled = !browser.albumBusy)
-                    LaunchedEffect(Unit) { nameFocus.requestFocus() }
-                }
+                Text("Delete “${album.name}”? The photos will stay in the catalogue.")
                 browser.albumError?.let { Detail(it, error = true) }
             }
         },
         confirmButton = {
-            Action(title, {
-                when (action) {
-                    AlbumAction.Create -> browser.createAlbum(name, close)
-                    AlbumAction.Rename -> album?.let { browser.renameAlbum(it.id, name, close) }
-                    AlbumAction.Delete -> album?.let { browser.deleteAlbum(it.id, close) }
-                }
-            }, enabled = !browser.albumBusy && (deleting || validName), primary = true)
+            Action("Delete album", { browser.deleteAlbum(album.id, close) }, enabled = !browser.albumBusy, primary = true)
         },
         dismissButton = { Action("Cancel", close, enabled = !browser.albumBusy) },
         containerColor = MaterialTheme.colorScheme.surface,

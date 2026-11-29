@@ -3,16 +3,13 @@ package rapidraw.compose
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -50,7 +47,7 @@ internal fun OrganizePhotosMenu(
     openRequest: Int = 0, showTrigger: Boolean = true,
 ) {
     var expanded by remember { mutableStateOf(false) }
-    var editor by remember { mutableStateOf<TagEditor?>(null) }
+    val context = LocalPhotoContext.current
     val commonLabel = targets.map { state.organizationOf(it).color }.distinct().singleOrNull()
     LaunchedEffect(openRequest) { if (openRequest > 0) expanded = true }
     Box {
@@ -64,8 +61,7 @@ internal fun OrganizePhotosMenu(
         EditorDropdown(expanded, { expanded = false }, viewport, Modifier.width(156.dp)) {
             EditorDropdownItem("Edit tags…", selected = false) {
                 expanded = false
-                val existing = targets.singleOrNull()?.let(state::organizationOf)?.tags.orEmpty()
-                editor = TagEditor(targets.map { it.id }, existing)
+                context.editTags(targets)
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             for (label in PhotoColorLabel.entries) {
@@ -77,7 +73,6 @@ internal fun OrganizePhotosMenu(
             }
         }
     }
-    editor?.let { tags -> EditTagsDialog(state, tags) { editor = null } }
 }
 
 @Composable
@@ -102,34 +97,26 @@ internal fun ColorLabelsFilter(state: EditorState, viewport: Container) {
 }
 
 @Composable
-internal fun EditTagsDialog(state: EditorState, editor: TagEditor, close: () -> Unit) {
+internal fun EditTagsPanel(state: EditorState, editor: TagEditor, close: () -> Unit) {
     val batch = editor.targets.size > 1
     var mode by remember { mutableStateOf(if (batch) TagChange.Add else TagChange.Replace) }
     var input by remember { mutableStateOf(editor.tags.joinToString("\n")) }
     val tags = normalizedPhotoTags(input.lineSequence())
     val focus = remember { FocusRequester() }
-    AlertDialog(
-        onDismissRequest = close,
-        title = { Text(if (batch) "Tags for ${editor.targets.size} photos" else "Edit tags",
-            style = MaterialTheme.typography.titleMedium) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (batch) Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    Action("Add tags", { mode = TagChange.Add }, selected = mode == TagChange.Add)
-                    Action("Remove tags", { mode = TagChange.Remove }, selected = mode == TagChange.Remove)
-                }
-                CompactTextField(input, { input = it }, "Tags", Modifier.fillMaxWidth().focusRequester(focus),
-                    placeholder = "One tag per line", minLines = 3, maxLines = 8)
-                if (input.isNotEmpty()) Detail("One tag per line")
-                LaunchedEffect(Unit) { focus.requestFocus() }
-            }
-        },
-        dismissButton = { Action("Cancel", close) },
-        confirmButton = {
-            Action("Apply", {
-                state.tagPhotos(editor.targets, tags, mode)
-                close()
-            }, enabled = state.canChangePhotoEdits && if (batch) tags.isNotEmpty() else tags != editor.tags)
-        },
-    )
+    PanelTitle(if (batch) "Tags for ${editor.targets.size} photos" else "Edit tags")
+    if (batch) FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Action("Add tags", { mode = TagChange.Add }, selected = mode == TagChange.Add)
+        Action("Remove tags", { mode = TagChange.Remove }, selected = mode == TagChange.Remove)
+    }
+    CompactTextField(input, { input = it }, "Tags", Modifier.fillMaxWidth().focusRequester(focus),
+        placeholder = "One tag per line", minLines = 3, maxLines = 8)
+    if (input.isNotEmpty()) Detail("One tag per line")
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Action("Apply", {
+            state.tagPhotos(editor.targets, tags, mode)
+            close()
+        }, enabled = state.canChangePhotoEdits && if (batch) tags.isNotEmpty() else tags != editor.tags, primary = true)
+        Action("Cancel", close)
+    }
+    LaunchedEffect(Unit) { focus.requestFocus() }
 }

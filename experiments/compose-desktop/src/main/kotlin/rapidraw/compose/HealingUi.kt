@@ -24,8 +24,8 @@ internal fun HealingControls(state: EditorState) {
     val count = remember(healing) { healing.strokeCount }
     var showingStrokes by remember(count == 0) { mutableStateOf(false) }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        Action(if (showingStrokes) "Hide strokes" else "Strokes ($count) ▾", { showingStrokes = !showingStrokes },
-            enabled = count > 0, selected = showingStrokes)
+        CompactCheckOption("Show strokes ($count)", showingStrokes, { showingStrokes = it },
+            enabled = count > 0, modifier = Modifier)
         Action("Clear strokes", state::clearHealing, enabled = count > 0 && !state.findingHealingSource)
     }
     if (showingStrokes) {

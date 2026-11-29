@@ -142,7 +142,7 @@ private fun openEditor(initialFolder: Path?, layout: WorkspaceLayout, pattern: B
     state = EditorState(viewport, pattern, defaults)
     val workspace = WorkspaceUi(layout)
     val exportUi = ExportUi(workspace)
-    val photoContext = PhotoContextUi(state, exportUi)
+    val photoContext = PhotoContextUi(state, exportUi, workspace::revealLibrary)
     val shortcutFocus = ShortcutFocus()
     var restoreFullscreen: (() -> Unit)? = null
     fun layoutWindow() {
@@ -268,7 +268,7 @@ private fun openEditor(initialFolder: Path?, layout: WorkspaceLayout, pattern: B
         shortcut.keys.forEach { bind(it, enabled, action) }
     }
     val editorOrGallery = { !state.settingsVisible && !state.photoFullscreen }
-    val ready = { !shortcutFocus.editingText && !dialogs.active && editorOrGallery() && photoContext.request == null }
+    val ready = { !shortcutFocus.editingText && !dialogs.active && editorOrGallery() && !photoContext.confirmingRemoval }
     val editingPhoto = { ready() && !state.libraryVisible && state.cullPhotos == null }
     val matchingPhotos = { ready() && state.canModifyPhotos(state.shortcutPhotos()) }
     val zooming = { ready() && !state.libraryVisible && (state.canZoom || state.canZoomCull) }
@@ -332,6 +332,7 @@ private fun openEditor(initialFolder: Path?, layout: WorkspaceLayout, pattern: B
     }
     val sourcesVisible = { ready() && state.cullPhotos == null && !state.pattern }
     bind(EditorShortcuts.Sources, sourcesVisible) {
+        photoContext.dismiss()
         val alreadyOpen = workspace.layout.libraryPage == LibraryPage.Sources &&
             (state.libraryVisible || DockPanel.Library !in workspace.layout.hiddenDocks)
         workspace.revealLibrary()
@@ -339,16 +340,21 @@ private fun openEditor(initialFolder: Path?, layout: WorkspaceLayout, pattern: B
         workspace.update { copy(catalogueTreeOpen = !alreadyOpen || !catalogueTreeOpen) }
     }
     bind(EditorShortcuts.Info, sourcesVisible) {
+        photoContext.dismiss()
         workspace.revealLibrary()
         exportUi.selectPage(if (workspace.layout.libraryPage == LibraryPage.Info) LibraryPage.Sources else LibraryPage.Info)
     }
     bind(EditorShortcuts.Exif, sourcesVisible) {
+        photoContext.dismiss()
         val alreadyOpen = workspace.layout.libraryPage == LibraryPage.Info
         workspace.revealLibrary()
         exportUi.selectPage(LibraryPage.Info)
         workspace.showExif = !alreadyOpen || !workspace.showExif
     }
-    bind(EditorShortcuts.Export, { ready() && state.canExport }) { exportUi.open() }
+    bind(EditorShortcuts.Export, { ready() && state.canExport }) {
+        photoContext.dismiss()
+        exportUi.open()
+    }
     bind(EditorShortcuts.Crop, { editingPhoto() && state.canAdjust }) {
         if (state.cropping) state.cancelCrop() else state.beginCrop()
     }
@@ -360,13 +366,14 @@ private fun openEditor(initialFolder: Path?, layout: WorkspaceLayout, pattern: B
     bind(EditorShortcuts.LibraryDock, editingPhoto) { workspace.toggleDock(DockPanel.Library) }
     bind(EditorShortcuts.AdjustmentsDock, editingPhoto) { workspace.toggleDock(DockPanel.Adjustments) }
     bind(KeyStroke.getKeyStroke("ESCAPE"), {
-        workspace.browsePresets || workspace.layout.libraryPage == LibraryPage.Export || state.cropping || state.healingBrush ||
+        photoContext.sidebarRequest != null || workspace.browsePresets || workspace.layout.libraryPage == LibraryPage.Export || state.cropping || state.healingBrush ||
             state.pickingWhiteBalance || state.comparison != Comparison.Off || state.cullPhotos != null ||
             state.photoFullscreen || state.settingsVisible || (!state.libraryVisible && !state.pattern && state.folder != null)
     }) {
         when {
             state.photoFullscreen -> toggleFullscreen()
             state.settingsVisible -> state.showSettings(false)
+            photoContext.sidebarRequest != null -> photoContext.dismiss()
             workspace.browsePresets -> workspace.closePresets()
             workspace.layout.libraryPage == LibraryPage.Export -> exportUi.close()
             state.cullPhotos != null -> state.endCulling()
@@ -448,6 +455,8 @@ internal class EditorState(
     private val maskIo = Dispatchers.IO.limitedParallelism(1)
     val processing = ProcessingPreferences()
     var savingProcessingMode by mutableStateOf(false)
+        private set
+    var savingCameraDefaults by mutableStateOf(false)
         private set
     private val automaticMasks = AutomaticMasks(processing)
     private val raw = RawRequest()
@@ -899,8 +908,18 @@ internal class EditorState(
         showLibrary(false)
     }
 
-    fun updateCameraDefaults(defaults: CameraDefaults) {
-        cameraDefaults = defaults
+    fun saveCameraDefaults(settings: CameraDefaultSettings, complete: (Result<CameraDefaults>) -> Unit) {
+        if (savingCameraDefaults) return
+        savingCameraDefaults = true
+        io.launch {
+            val result = runCatching { CameraDefaultsStore.save(settings) }
+            EventQueue.invokeLater {
+                if (closed) return@invokeLater
+                savingCameraDefaults = false
+                result.onSuccess { cameraDefaults = it }
+                complete(result)
+            }
+        }
     }
 
     private fun loadPhotoRecipe(id: PhotoId): SavedRecipe {

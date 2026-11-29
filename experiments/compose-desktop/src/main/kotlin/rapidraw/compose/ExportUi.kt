@@ -193,10 +193,7 @@ internal fun ExportPanel(
             }
         }
         Detail("Noise reduction for photos without editor BM3D")
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            Action("Off", { export.options = options.copy(denoise = false) }, selected = !options.denoise)
-            Action("BM3D", { export.options = options.copy(denoise = true) }, selected = options.denoise)
-        }
+        CompactCheckOption("BM3D", options.denoise, { export.options = options.copy(denoise = it) })
         if (batch) {
             Detail("Filename template")
             CompactTextField(options.filenameTemplate, { export.options = options.copy(filenameTemplate = it) },

@@ -116,8 +116,7 @@ internal fun PhotoInfoPanel(
         OrganizePhotosMenu(state, photos.filter(Photo::editable), viewport)
         val rows = extended?.exif.orEmpty()
         if (rows.isNotEmpty()) {
-            Action(if (workspace.showExif) "Hide extended EXIF" else "Extended EXIF",
-                { workspace.showExif = !workspace.showExif }, selected = workspace.showExif)
+            CompactCheckOption("Extended EXIF", workspace.showExif, { workspace.showExif = it })
             if (workspace.showExif) SelectionContainer {
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     rows.forEach { (name, value) -> InfoValue(name, value) }

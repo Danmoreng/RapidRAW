@@ -1,8 +1,6 @@
 package rapidraw.compose
 
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Row
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -44,10 +42,7 @@ internal fun MonochromePanel(state: EditorState, photoViewport: Container) {
         state.changeMonochrome { it.copy(enabled = enabled) }
         state.finishEdit()
     }
-    Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-        Action("Color", { setEnabled(false) }, selected = !mono.enabled)
-        Action("Black & white", { setEnabled(true) }, selected = mono.enabled)
-    }
+    CompactCheckOption("Black & white", mono.enabled, ::setEnabled)
     if (!mono.enabled) return
     MonochromeChoice("Film", FilmResponse.entries, mono.film, FilmResponse::label, photoViewport) { film ->
         state.changeMonochrome { it.copy(film = film) }

@@ -12,6 +12,7 @@ import java.awt.Cursor
 import java.awt.EventQueue
 import java.awt.Graphics
 import java.awt.Panel
+import java.awt.Point as AwtPoint
 import java.awt.event.ComponentAdapter
 import java.awt.event.ComponentEvent
 import java.awt.event.MouseAdapter
@@ -19,6 +20,7 @@ import java.awt.event.MouseEvent
 import java.awt.event.MouseWheelEvent
 import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.atomic.AtomicLong
+import javax.swing.SwingUtilities
 import javax.swing.Timer
 import kotlin.concurrent.thread
 import kotlin.math.abs
@@ -115,7 +117,15 @@ internal class NativeViewport(
     private val onHealingStroke: (FloatArray, Float, Edit) -> Unit,
     private val onMaskStroke: (FloatArray, Edit) -> Unit,
     private val onHealingFailure: (String) -> Unit,
+    private val prepareContextMenu: () -> Boolean,
 ) {
+    var contextMenuAnchor by mutableStateOf<AwtPoint?>(null)
+        private set
+
+    fun dismissContextMenu() {
+        contextMenuAnchor = null
+    }
+
     private data class Frame(
         val width: Int, val height: Int, val surfaceWidth: Int, val surfaceHeight: Int,
         val state: ViewportState, val queuedAt: Long, val brush: Point?,
@@ -308,6 +318,19 @@ internal class NativeViewport(
             }
 
             override fun mouseReleased(event: MouseEvent) {
+                if (event.button == MouseEvent.BUTTON3) {
+                    if (modalDim != 0f) return
+                    stroke = null
+                    horizonStart = null
+                    cropDrag = null
+                    lastPan = null
+                    clickStart = null
+                    draggingSplit = false
+                    if (prepareContextMenu()) {
+                        contextMenuAnchor = SwingUtilities.convertPoint(event.component, event.point, component)
+                    }
+                    return
+                }
                 if (event.button == MouseEvent.BUTTON1) {
                     stroke?.let { points ->
                         stroke = null

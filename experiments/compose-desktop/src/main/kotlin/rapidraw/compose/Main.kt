@@ -129,6 +129,7 @@ private fun openEditor(initialFolder: Path?, layout: WorkspaceLayout, pattern: B
         onHealingStroke = { points, radius, displayed -> state.paintHealingStroke(points, radius, displayed) },
         onMaskStroke = { points, displayed -> state.paintMask(points, displayed) },
         onHealingFailure = { state.showNotice(it) },
+        prepareContextMenu = { state.preparePreviewContext() },
     )
     state = EditorState(viewport, pattern, defaults)
     val workspace = WorkspaceUi(layout)
@@ -2454,6 +2455,18 @@ internal class EditorState(
 
     fun setZoom(zoom: Float) {
         changeView(PreviewTransform(zoom))
+    }
+
+    fun preparePreviewContext(): Boolean {
+        when {
+            pickingWhiteBalance -> toggleWhiteBalancePicker()
+            healingBrush -> finishHealing()
+            maskTool != null -> finishMasks()
+            drawingPerspective -> cancelPerspectiveGuides()
+            drawingHorizon -> toggleHorizon()
+            else -> return !pattern && !cropping && !photoFullscreen && cullPhotos == null && canZoom
+        }
+        return false
     }
 
     fun changeView(transform: PreviewTransform) {

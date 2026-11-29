@@ -26,6 +26,7 @@ import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -50,6 +51,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -619,6 +621,7 @@ private fun PreviewPanel(
     state: EditorState, viewport: NativeViewport, modifier: Modifier, showExport: () -> Unit,
     toggleFullscreen: () -> Unit,
 ) {
+    DisposableEffect(viewport) { onDispose(viewport::dismissContextMenu) }
     Island(modifier, padding = 5.dp, spacing = 2.dp) {
         val message = state.gpuError ?: state.message
         EditorCommandBar(state, viewport.component, showExport, toggleFullscreen)
@@ -626,7 +629,50 @@ private fun PreviewPanel(
         Box(
             Modifier.weight(1f).fillMaxWidth().padding(horizontal = 3.dp).background(matte)
                 .onGloballyPositioned { viewport.place(it.boundsInRoot()) },
-        )
+        ) {
+            viewport.contextMenuAnchor?.let { anchor ->
+                val transform = viewport.component.graphicsConfiguration?.defaultTransform
+                val offset = IntOffset((anchor.x * (transform?.scaleX ?: 1.0)).toInt(),
+                    (anchor.y * (transform?.scaleY ?: 1.0)).toInt())
+                Box(Modifier.absoluteOffset { offset }) {
+                    PreviewContextMenu(state, viewport, showExport)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PreviewContextMenu(state: EditorState, viewport: NativeViewport, showExport: () -> Unit) {
+    EditorDropdown(true, viewport::dismissContextMenu, viewport.component, Modifier.width(166.dp)) {
+        EditorDropdownItem("Fit", state.viewTransform.zoom == 0f) {
+            viewport.dismissContextMenu()
+            state.setZoom(0f)
+        }
+        EditorDropdownItem("100%", state.viewTransform.zoom == 1f) {
+            viewport.dismissContextMenu()
+            state.setZoom(1f)
+        }
+        if (state.canCompare) {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            for (view in listOf(Comparison.Off, Comparison.Before, Comparison.Camera)) {
+                if (view.camera && !state.hasCameraComparison) continue
+                val selected = state.comparison == view ||
+                    view == Comparison.Camera && state.comparison.camera ||
+                    view == Comparison.Before && state.comparison != Comparison.Off && !state.comparison.camera
+                EditorDropdownItem(view.label, selected) {
+                    viewport.dismissContextMenu()
+                    state.selectComparison(view)
+                }
+            }
+        }
+        if (state.canExport) {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            EditorDropdownItem("Export…", false) {
+                viewport.dismissContextMenu()
+                showExport()
+            }
+        }
     }
 }
 

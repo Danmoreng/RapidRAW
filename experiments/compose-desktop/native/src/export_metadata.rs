@@ -14,6 +14,7 @@ use crate::photo_exif::{
     apply_exif_from_rawler, apply_gps_from_rawler, copy_full_exif_from_source,
 };
 use crate::raw::{ffi_result, ffi_string};
+use crate::render::color_space::OutputColorSpace;
 
 #[derive(Default, Clone, Copy)]
 pub(crate) enum ExportMetadata {
@@ -33,7 +34,7 @@ impl ExportMetadata {
         })
     }
 
-    pub(crate) fn collect(self, path: &Path, dimensions: [u32; 2]) -> Option<Metadata> {
+    pub(crate) fn collect(self, path: &Path, dimensions: [u32; 2], color_space: OutputColorSpace) -> Option<Metadata> {
         if matches!(self, Self::None) {
             return None;
         }
@@ -51,7 +52,7 @@ impl ExportMetadata {
         }
         metadata.set_tag(ExifTag::Software("RapidRAW".to_owned()));
         metadata.set_tag(ExifTag::Orientation(vec![1]));
-        metadata.set_tag(ExifTag::ColorSpace(vec![1]));
+        metadata.set_tag(ExifTag::ColorSpace(vec![if color_space == OutputColorSpace::Srgb { 1 } else { 0xffff }]));
         metadata.set_tag(ExifTag::ExifVersion(b"0232".to_vec()));
         metadata.set_tag(ExifTag::ExifImageWidth(vec![dimensions[0]]));
         metadata.set_tag(ExifTag::ExifImageHeight(vec![dimensions[1]]));

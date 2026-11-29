@@ -9,7 +9,7 @@ use anyhow::{Context, Result, anyhow, ensure};
 use image::{
     DynamicImage, ExtendedColorType, ImageDecoder, ImageEncoder, ImageReader, Rgb32FImage,
 };
-use moxcms::{ColorProfile, Layout, TransformOptions};
+use moxcms::{ColorProfile, Layout, RenderingIntent, TransformF32Executor, TransformOptions};
 use rayon::prelude::*;
 use tiff::{
     encoder::{TiffEncoder, colortype::RGB16},
@@ -132,11 +132,23 @@ impl FileFormat {
 
 struct Options {
     format: FileFormat,
+    color_space: OutputColorSpace,
     longest_edge: u32,
     jpeg_quality: u8,
     metadata: ExportMetadata,
     denoise: DenoiseMethod,
     prefer_gpu: Option<bool>,
+}
+
+fn output_color_space(code: c_int) -> Result<OutputColorSpace> {
+    match code {
+        0 => Ok(OutputColorSpace::Srgb),
+        1 => Ok(OutputColorSpace::DisplayP3),
+        2 => Ok(OutputColorSpace::AdobeRgb),
+        3 => Ok(OutputColorSpace::ProPhotoRgb),
+        4 => Ok(OutputColorSpace::Rec2020),
+        _ => Err(anyhow!("Unsupported export color space.")),
+    }
 }
 
 pub(crate) fn fit_longest_edge(width: u32, height: u32, edge: u32) -> (u32, u32) {
@@ -320,7 +332,14 @@ fn export(
     let mapped = readback.slice(..).get_mapped_range();
     let (output_width, output_height) = fit_longest_edge(width, height, options.longest_edge);
     let resized = if (output_width, output_height) != (width, height) {
-        let linear = encode_pixels(&mapped, padded, width, |v| v);
+        let linear = mapped
+            .par_chunks_exact(padded as usize)
+            .flat_map_iter(|row| {
+                bytemuck::cast_slice::<u8, [f32; 4]>(&row[..width as usize * 16])
+                    .iter()
+                    .flat_map(|pixel| pixel[..3].iter().map(|value| value.clamp(0.0, 1.0)))
+            })
+            .collect();
         let full = Rgb32FImage::from_raw(width, height, linear).context("Invalid export image.")?;
         Some(image::imageops::resize(
             &full,
@@ -332,11 +351,12 @@ fn export(
         None
     };
     check_cancel()?;
-    let metadata = options
-        .metadata
-        .collect(source_path, [output_width, output_height]);
+    let color_space = options.color_space;
+    let metadata = options.metadata.collect(source_path, [output_width, output_height], color_space);
     check_cancel()?;
-    let icc = OutputColorSpace::Srgb.icc_profile();
+    let icc = color_space.icc_profile();
+    let transform = export_color_transform(color_space)?;
+    let encode_16 = |value: f32| (value * 65535.0).round() as u16;
     let parent = destination
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -344,9 +364,7 @@ fn export(
     let mut file = tempfile::NamedTempFile::new_in(parent)?;
     match options.format {
         FileFormat::Tiff => {
-            let pixels = encode_output(resized.as_ref(), &mapped, padded, width, |linear| {
-                (srgb_encode(linear) * 65535.0).round() as u16
-            });
+            let pixels = encode_output(resized.as_ref(), &mapped, padded, width, transform.as_deref(), encode_16)?;
             let mut encoder = TiffEncoder::new(file.as_file_mut())?;
             let exif = write_sub_ifd(&mut encoder, metadata.as_ref(), ExifTagGroup::EXIF)
                 .map_err(|message| anyhow!("{message}"))?;
@@ -362,9 +380,10 @@ fn export(
             output.write_data(&pixels)?;
         }
         FileFormat::Jpeg => {
-            let pixels = encode_output(resized.as_ref(), &mapped, padded, width, |linear| {
-                (srgb_encode(linear) * 255.0).round() as u8
-            });
+            let pixels = encode_output(
+                resized.as_ref(), &mapped, padded, width, transform.as_deref(),
+                |value| (value * 255.0).round() as u8,
+            )?;
             let mut writer = BufWriter::new(file.as_file_mut());
             let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(
                 &mut writer,
@@ -383,9 +402,7 @@ fn export(
             writer.flush()?;
         }
         FileFormat::Png => {
-            let pixels = encode_output(resized.as_ref(), &mapped, padded, width, |linear| {
-                (srgb_encode(linear) * 65535.0).round() as u16
-            });
+            let pixels = encode_output(resized.as_ref(), &mapped, padded, width, transform.as_deref(), encode_16)?;
             let mut writer = BufWriter::new(file.as_file_mut());
             let mut encoder = image::codecs::png::PngEncoder::new(&mut writer);
             encoder.set_icc_profile(icc.to_vec())?;
@@ -408,50 +425,84 @@ fn export(
     file.persist_noclobber(destination)
         .context("Could not save export without overwriting an existing file.")?;
     if std::env::var_os("RAPIDRAW_COMPOSE_TRACE").is_some() {
+        let color_name = match color_space {
+            OutputColorSpace::Srgb => "sRGB",
+            OutputColorSpace::DisplayP3 => "Display P3",
+            OutputColorSpace::AdobeRgb => "Adobe RGB",
+            OutputColorSpace::ProPhotoRgb => "ProPhoto RGB",
+            OutputColorSpace::Rec2020 => "Rec. 2020",
+        };
         eprintln!(
-            "Exported {output_width}x{output_height} tagged sRGB {}",
+            "Exported {output_width}x{output_height} tagged {color_name} {}",
             options.format.label()
         );
     }
     Ok(())
 }
 
-fn encode_output<T: Send>(
+fn export_color_transform(space: OutputColorSpace) -> Result<Option<Arc<TransformF32Executor>>> {
+    if space == OutputColorSpace::Srgb {
+        return Ok(None);
+    }
+    // Both profiles describe the SDR appearance. Use the very same payloads that are embedded
+    // in exports so that viewers interpret the conversion consistently, including near black.
+    let source = ColorProfile::new_from_slice(OutputColorSpace::Srgb.icc_profile())
+        .map_err(|error| anyhow!("Could not read the sRGB export profile: {error}"))?;
+    let target = ColorProfile::new_from_slice(space.icc_profile())
+        .map_err(|error| anyhow!("Could not read the destination export profile: {error}"))?;
+    let transform = source.create_transform_f32(
+        Layout::Rgb,
+        &target,
+        Layout::Rgb,
+        TransformOptions {
+            rendering_intent: RenderingIntent::RelativeColorimetric,
+            ..TransformOptions::default()
+        },
+    );
+    Ok(Some(transform.map_err(|error| anyhow!("Could not convert export colors: {error}"))?))
+}
+
+fn encode_output<T: Copy + Default + Send>(
     resized: Option<&Rgb32FImage>,
     mapped: &[u8],
     padded: u32,
     width: u32,
-    encode: impl Fn(f32) -> T + Sync,
-) -> Vec<T> {
-    if let Some(photo) = resized {
-        photo
-            .as_raw()
-            .par_iter()
-            .map(|v| encode(v.clamp(0.0, 1.0)))
-            .collect()
-    } else {
-        encode_pixels(mapped, padded, width, encode)
-    }
-}
-
-fn encode_pixels<T: Send>(
-    bytes: &[u8],
-    padded: u32,
-    width: u32,
-    encode: impl Fn(f32) -> T + Sync,
-) -> Vec<T> {
-    bytes
-        .par_chunks_exact(padded as usize)
-        .flat_map_iter(|row| {
-            bytemuck::cast_slice::<u8, [f32; 4]>(&row[..width as usize * 16])
-                .iter()
-                .flat_map(|pixel| {
-                    pixel[..3]
-                        .iter()
-                        .map(|linear| encode(linear.clamp(0.0, 1.0)))
-                })
-        })
-        .collect()
+    transform: Option<&TransformF32Executor>,
+    quantize: impl Fn(f32) -> T + Sync,
+) -> Result<Vec<T>> {
+    let row_samples = resized.map_or(width, Rgb32FImage::width) as usize * 3;
+    let height = resized.map_or(mapped.len() / padded as usize, |image| image.height() as usize);
+    let mut output = vec![T::default(); row_samples * height];
+    output.par_chunks_mut(row_samples).enumerate().try_for_each_init(
+        || (Vec::new(), Vec::new()),
+        |(source, converted), (row, output)| {
+            let encode = |value: f32| srgb_encode(value.clamp(0.0, 1.0));
+            let mut write = |values: &mut dyn Iterator<Item = f32>| {
+                if let Some(transform) = transform {
+                    source.clear();
+                    source.extend(values.map(encode));
+                    converted.resize(source.len(), 0.0);
+                    transform.transform(source, converted)
+                        .map_err(|error| anyhow!("Could not convert export colors: {error}"))?;
+                    for (sample, value) in output.iter_mut().zip(converted.iter().copied()) {
+                        *sample = quantize(value.clamp(0.0, 1.0));
+                    }
+                } else {
+                    for (sample, value) in output.iter_mut().zip(values) {
+                        *sample = quantize(encode(value));
+                    }
+                }
+                Ok::<(), anyhow::Error>(())
+            };
+            if let Some(photo) = resized {
+                write(&mut photo.as_raw()[row * row_samples..][..row_samples].iter().copied())
+            } else {
+                let pixels = &mapped[row * padded as usize..][..width as usize * 16];
+                write(&mut bytemuck::cast_slice::<_, [f32; 4]>(pixels).iter().flat_map(|p| p[..3].iter().copied()))
+            }
+        },
+    )?;
+    Ok(output)
 }
 
 #[unsafe(no_mangle)]
@@ -475,6 +526,7 @@ unsafe extern "C" fn export_photo_v2(
             unsafe { Edit::read_wire(edit, edit_length) }?,
             Options {
                 format: FileFormat::from_code(format)?,
+                color_space: OutputColorSpace::Srgb,
                 longest_edge: 0,
                 jpeg_quality: 94,
                 metadata: ExportMetadata::None,
@@ -499,7 +551,7 @@ unsafe extern "C" fn export_photo_configured(
     request: *const DecodeRequest,
 ) -> c_int {
     let settings =
-        unsafe { settings.as_ref() }.map(|&[format, edge, quality]| [format, edge, quality, 0, 0, -1]);
+        unsafe { settings.as_ref() }.map(|&[format, edge, quality]| [format, edge, quality, 0, 0, -1, 0]);
     configured_export(
         source,
         destination,
@@ -526,7 +578,7 @@ unsafe extern "C" fn export_photo_configured_v2(
         destination,
         edit,
         edit_length,
-        unsafe { settings.as_ref() }.map(|&[format, edge, quality, metadata]| [format, edge, quality, metadata, 0, -1]),
+        unsafe { settings.as_ref() }.map(|&[format, edge, quality, metadata]| [format, edge, quality, metadata, 0, -1, 0]),
         std::ptr::null(),
         request,
         None,
@@ -562,7 +614,7 @@ unsafe extern "C" fn export_photo_configured_v4(
         destination,
         edit,
         edit_length,
-        unsafe { settings.as_ref() }.map(|&[format, edge, quality, metadata]| [format, edge, quality, metadata, 0, -1]),
+        unsafe { settings.as_ref() }.map(|&[format, edge, quality, metadata]| [format, edge, quality, metadata, 0, -1, 0]),
         healing,
         request,
         unsafe { clone_luts(luts) },
@@ -582,7 +634,7 @@ unsafe extern "C" fn export_photo_configured_v5(
 ) -> c_int {
     configured_export(
         source, destination, edit, edit_length,
-        unsafe { settings.as_ref() }.map(|&[format, edge, quality, metadata, denoise]| [format, edge, quality, metadata, denoise, -1]),
+        unsafe { settings.as_ref() }.map(|&[format, edge, quality, metadata, denoise]| [format, edge, quality, metadata, denoise, -1, 0]),
         healing, request, unsafe { clone_luts(luts) },
     )
 }
@@ -598,6 +650,22 @@ unsafe extern "C" fn export_photo_configured_v6(
     request: *const DecodeRequest,
     luts: *const SharedLuts,
 ) -> c_int {
+    let settings = unsafe { settings.as_ref() }
+        .map(|&[format, edge, quality, metadata, denoise, gpu]| [format, edge, quality, metadata, denoise, gpu, 0]);
+    configured_export(source, destination, edit, edit_length, settings, healing, request, unsafe { clone_luts(luts) })
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn export_photo_configured_v7(
+    source: *const c_char,
+    destination: *const c_char,
+    edit: *const f32,
+    edit_length: usize,
+    settings: *const [c_int; 7],
+    healing: *const c_char,
+    request: *const DecodeRequest,
+    luts: *const SharedLuts,
+) -> c_int {
     configured_export(
         source, destination, edit, edit_length,
         unsafe { settings.as_ref().copied() }, healing, request, unsafe { clone_luts(luts) },
@@ -609,7 +677,7 @@ fn configured_export(
     destination: *const c_char,
     edit: *const f32,
     edit_length: usize,
-    settings: Option<[c_int; 6]>,
+    settings: Option<[c_int; 7]>,
     healing: *const c_char,
     request: *const DecodeRequest,
     luts: Option<SharedLuts>,
@@ -619,7 +687,7 @@ fn configured_export(
             !edit.is_null() && Edit::accepts_length(edit_length),
             "Invalid export parameters."
         );
-        let [format, longest_edge, jpeg_quality, metadata, denoise, gpu] =
+        let [format, longest_edge, jpeg_quality, metadata, denoise, gpu, color_space] =
             settings.context("Invalid export options.")?;
         ensure!(
             longest_edge >= 0 && (1..=100).contains(&jpeg_quality),
@@ -637,6 +705,7 @@ fn configured_export(
             unsafe { Edit::read_wire(edit, edit_length) }?,
             Options {
                 format: FileFormat::from_code(format)?,
+                color_space: output_color_space(color_space)?,
                 longest_edge: longest_edge as u32,
                 jpeg_quality: jpeg_quality as u8,
                 metadata: ExportMetadata::from_code(metadata)?,

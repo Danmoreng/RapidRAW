@@ -113,11 +113,15 @@ internal object ExportPresets {
         val collision = ExportCollision.entries.firstOrNull {
             it.name == values.getProperty("collision", ExportCollision.Rename.name)
         }
+        val colorSpace = ExportColorSpace.entries.firstOrNull {
+            it.name == values.getProperty("colorSpace", ExportColorSpace.Srgb.name)
+        }
         require(format != null && size != null && size >= 0 && quality != null && quality in 1..100 &&
-            metadata != null && denoise != null && collision != null && ExportNameTemplate.parse(template) != null) {
+            metadata != null && denoise != null && collision != null && colorSpace != null &&
+            ExportNameTemplate.parse(template) != null) {
             "Export preset is damaged."
         }
-        return ExportOptions(format, size, quality, template, metadata, denoise, collision)
+        return ExportOptions(format, size, quality, template, metadata, denoise, collision, colorSpace)
     }
 
     fun save(name: String, options: ExportOptions) {
@@ -133,6 +137,7 @@ internal object ExportPresets {
             setProperty("metadata", options.metadata.name)
             setProperty("denoise", if (options.denoise) "Bm3dCpu" else "Off")
             setProperty("collision", options.collision.name)
+            setProperty("colorSpace", options.colorSpace.name)
         }
         val temporary = Files.createTempFile(folder, ".export-", ".tmp")
         try {

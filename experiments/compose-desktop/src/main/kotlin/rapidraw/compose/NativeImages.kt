@@ -123,7 +123,7 @@ interface PreviewLibrary : Library {
     fun raw_photo_metadata_v2(source: String, timestamp: ByteArray, values: DoubleArray, camera: ByteArray): Int
     fun raw_photo_details_json(source: String): Pointer?
     fun raw_photo_details_free(value: Pointer)
-    fun export_photo_configured_v6(path: String, output: String, edit: FloatArray, editLength: Long,
+    fun export_photo_configured_v7(path: String, output: String, edit: FloatArray, editLength: Long,
         settings: IntArray, healing: String, request: Pointer, luts: Pointer): Int
     fun lut_store_create(directory: String): Pointer?
     fun lut_import(store: Pointer, path: String, id: ShortArray): Int

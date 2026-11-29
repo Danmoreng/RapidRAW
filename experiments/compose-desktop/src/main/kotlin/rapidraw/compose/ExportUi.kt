@@ -66,6 +66,7 @@ internal fun ExportPanel(
     var presetsOpen by remember { mutableStateOf(false) }
     var tokensOpen by remember { mutableStateOf(false) }
     var metadataOpen by remember { mutableStateOf(false) }
+    var colorSpaceOpen by remember { mutableStateOf(false) }
     var collisionsOpen by remember { mutableStateOf(false) }
     var working by remember { mutableStateOf(false) }
     var presetMessage by remember { mutableStateOf<String?>(null) }
@@ -163,6 +164,16 @@ internal fun ExportPanel(
         if (options.format == ExportFormat.Jpeg) {
             EditSlider("JPEG quality", options.jpegQuality.toFloat(), 1f..100f, SliderFormat.Number, {},
                 defaultValue = defaultJpegQuality.toFloat()) { export.options = options.copy(jpegQuality = it.roundToInt()) }
+        }
+        Box {
+            Action("Color space · ${options.colorSpace.label} ▾", { colorSpaceOpen = true })
+            EditorDropdown(colorSpaceOpen, { colorSpaceOpen = false }, viewport, Modifier.widthIn(min = 154.dp)) {
+                for (colorSpace in ExportColorSpace.entries) EditorDropdownItem(colorSpace.label,
+                    selected = colorSpace == options.colorSpace) {
+                    export.options = options.copy(colorSpace = colorSpace)
+                    colorSpaceOpen = false
+                }
+            }
         }
         Detail("Noise reduction for photos without editor BM3D")
         FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {

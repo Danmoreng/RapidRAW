@@ -22,7 +22,8 @@ import java.awt.Container
 
 @Composable
 internal fun SettingsScreen(
-    state: EditorState, viewport: Container, modifier: Modifier, chooseModel: () -> Unit, close: () -> Unit,
+    state: EditorState, workspace: WorkspaceUi, viewport: Container, modifier: Modifier,
+    chooseModel: () -> Unit, close: () -> Unit,
 ) {
     var cameraDefaults by remember { mutableStateOf(false) }
     Column(modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp),
@@ -49,6 +50,9 @@ internal fun SettingsScreen(
             Island(Modifier.fillMaxWidth()) {
                 PanelTitle("RAW development")
                 Action("Camera defaults…", { cameraDefaults = true })
+                Action("One open adjustment group per tab",
+                    { workspace.update { copy(soloAdjustmentGroups = !soloAdjustmentGroups) } },
+                    selected = workspace.layout.soloAdjustmentGroups)
             }
         }
     }

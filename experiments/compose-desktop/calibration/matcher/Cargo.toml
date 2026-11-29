@@ -1,0 +1,20 @@
+[package]
+name = "compose-greycard-match"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+anyhow = "=1.0.104"
+greycard-match = { git = "https://github.com/jessolmstead/greycard.git", rev = "59c282616d22bace4b169adff62fa6d7dd7cee92" }
+image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png", "tiff"] }
+moxcms = "=0.8.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "=0.10.9"
+
+[patch.crates-io]
+# Same Rawler revision as the pinned Greycard workspace.
+rawler = { git = "https://github.com/jessolmstead/dnglab", rev = "ca63d9505cae611f6f3b863acbf2b7cd7db2b973" }

@@ -119,7 +119,7 @@ internal fun EditTagsDialog(state: EditorState, editor: TagEditor, close: () -> 
                     Action("Add tags", { mode = TagChange.Add }, selected = mode == TagChange.Add)
                     Action("Remove tags", { mode = TagChange.Remove }, selected = mode == TagChange.Remove)
                 }
-                OutlinedTextField(input, { input = it }, Modifier.fillMaxWidth().focusRequester(focus),
+                OutlinedTextField(input, { input = it }, Modifier.fillMaxWidth().focusRequester(focus).shortcutTextEntry(),
                     label = { Text("Tags") }, supportingText = { Text("One tag per line") }, minLines = 3, maxLines = 8)
                 LaunchedEffect(Unit) { focus.requestFocus() }
             }

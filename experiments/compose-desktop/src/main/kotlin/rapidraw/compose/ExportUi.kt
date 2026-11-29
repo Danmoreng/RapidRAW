@@ -121,7 +121,7 @@ internal fun ExportPanel(
                 enabled = validSize && template != null && !working && presetName == null)
         }
         presetName?.let { name ->
-            OutlinedTextField(name, { presetName = it }, Modifier.fillMaxWidth(),
+            OutlinedTextField(name, { presetName = it }, Modifier.fillMaxWidth().shortcutTextEntry(),
                 label = { Text("Preset name") }, singleLine = true, enabled = !working)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 Action("Cancel", { presetName = null }, enabled = !working)
@@ -154,7 +154,7 @@ internal fun ExportPanel(
             }
         }
         OutlinedTextField(export.size, { if (it.all(Char::isDigit)) export.size = it },
-            Modifier.fillMaxWidth(), label = { Text("Longest edge (px)") }, placeholder = { Text("Original size") },
+            Modifier.fillMaxWidth().shortcutTextEntry(), label = { Text("Longest edge (px)") }, placeholder = { Text("Original size") },
             singleLine = true, isError = !validSize)
         if (options.format == ExportFormat.Jpeg) {
             EditSlider("JPEG quality", options.jpegQuality.toFloat(), 1f..100f, SliderFormat.Number, {},
@@ -167,7 +167,7 @@ internal fun ExportPanel(
         }
         if (batch) {
             OutlinedTextField(options.filenameTemplate, { export.options = options.copy(filenameTemplate = it) },
-                Modifier.fillMaxWidth(), label = { Text("Filename template") }, singleLine = true,
+                Modifier.fillMaxWidth().shortcutTextEntry(), label = { Text("Filename template") }, singleLine = true,
                 isError = template == null)
             Box {
                 Action("Insert token ▾", { tokensOpen = true })

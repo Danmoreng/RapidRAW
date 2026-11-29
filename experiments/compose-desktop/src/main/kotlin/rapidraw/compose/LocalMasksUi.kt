@@ -203,7 +203,7 @@ private fun MaskListRow(state: EditorState, viewport: Container, id: Int, layer:
     if (rename) {
         var text by remember { mutableStateOf(layer.label) }
         AlertDialog(onDismissRequest = { rename = false }, title = { Text("Rename mask") },
-            text = { OutlinedTextField(text, { text = it.take(80) }, singleLine = true, label = { Text("Name") }) },
+            text = { OutlinedTextField(text, { text = it.take(80) }, Modifier.shortcutTextEntry(), singleLine = true, label = { Text("Name") }) },
             dismissButton = { Action("Cancel", { rename = false }) },
             confirmButton = { Action("Rename", {
                 state.updateMask(index = id) { it.copy(name = text.trim()) }

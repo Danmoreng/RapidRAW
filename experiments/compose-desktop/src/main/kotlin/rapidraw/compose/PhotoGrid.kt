@@ -104,13 +104,7 @@ internal fun PhotoGrid(
                     else -> state.markedPhotos.ifEmpty { listOfNotNull(state.selected) }
                 }
             }, chooseExportDestination) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Action("Open folder…", chooseFolder, enabled = !state.catalogImporting)
-                    Action("Catalogue", { state.showCatalog(!state.catalogExpanded) }, selected = state.catalogExpanded)
-                }
-                CatalogueSources(state, viewport)
-                FolderSources(workspace, state.folder.takeIf { catalogueScope == null },
-                    { state.openFolder(it) }, Modifier.fillMaxWidth().weight(1f))
+                SourcesPanel(state, workspace, viewport, chooseFolder, Modifier.fillMaxWidth().weight(1f))
             }
             DockHandle(DockPanel.Library, workspace, Modifier.width(dockHandleSize).fillMaxHeight(),
                 width, minimumLibraryWidth..limit, allowCollapse = false) { changed ->
@@ -474,7 +468,7 @@ private fun PhotoSearch(state: EditorState, focus: FocusRequester, modifier: Mod
         query, if (allPhotos) state.catalogue::type else state::searchPhotos,
         modifier = modifier.height(25.dp).clip(shape)
             .background(colors.surfaceVariant).border(1.dp, colors.outlineVariant, shape)
-            .focusRequester(focus).onPreviewKeyEvent { event ->
+            .focusRequester(focus).shortcutTextEntry().onPreviewKeyEvent { event ->
                 val photo = state.catalogue.selected
                 if (allPhotos && photo?.available == true && !state.catalogue.loading &&
                     event.type == KeyEventType.KeyDown && event.key == Key.Enter) {

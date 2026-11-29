@@ -270,7 +270,7 @@ private fun SliderValueEditor(
         input, { draft = it },
         Modifier.widthIn(min = 46.dp, max = 76.dp).clip(shape).background(colors.surfaceVariant)
             .border(1.dp, colors.primary, shape).padding(horizontal = 3.dp, vertical = 1.dp)
-            .focusRequester(focus).onFocusChanged {
+            .focusRequester(focus).shortcutTextEntry().onFocusChanged {
                 if (it.isFocused) {
                     wasFocused = true
                     lostFocus = false

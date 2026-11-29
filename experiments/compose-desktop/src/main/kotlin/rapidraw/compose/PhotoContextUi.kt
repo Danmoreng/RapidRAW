@@ -78,13 +78,18 @@ internal class PhotoContextUi(private val state: EditorState, private val export
 @Composable
 internal fun PhotoContextArea(photo: Photo, open: () -> Unit, content: @Composable () -> Unit) {
     val context = LocalPhotoContext.current
+    WorkspaceContextArea({ context.items(photo, open) }, context.enabled, content)
+}
+
+@Composable
+internal fun WorkspaceContextArea(items: () -> List<ContextMenuItem>, enabled: Boolean = true, content: @Composable () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val style = remember(colors) {
         DefaultContextMenuRepresentation(colors.surfaceVariant, colors.onSurface,
             colors.primary.copy(alpha = 0.18f), colors.onSurfaceVariant)
     }
     CompositionLocalProvider(LocalContextMenuRepresentation provides style) {
-        ContextMenuArea(items = { context.items(photo, open) }, enabled = context.enabled, content = content)
+        ContextMenuArea(items = items, enabled = enabled, content = content)
     }
 }
 

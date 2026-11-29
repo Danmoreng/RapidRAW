@@ -169,6 +169,7 @@ internal fun EditorScreen(
     relinkCatalog: (CatalogRoot) -> Unit,
     backupCatalog: () -> Unit,
     restoreCatalog: () -> Unit,
+    chooseCatalogueDirectory: (String) -> Unit,
     chooseModel: () -> Unit,
     toggleFullscreen: () -> Unit,
 ) {
@@ -176,16 +177,25 @@ internal fun EditorScreen(
         val colors = MaterialTheme.colorScheme
         val showExport = { exportUi.open() }
         val photoContext = LocalPhotoContext.current
+        val shortcutFocus = LocalShortcutFocus.current
         val screenState = rememberSaveableStateHolder()
         val keyboardFocus = remember { FocusRequester() }
         val sliderValueFocus = remember { mutableStateOf<FocusRequester?>(null) }
         LaunchedEffect(state.photoFocusRequest) { keyboardFocus.requestFocus() }
-        LaunchedEffect(Unit) { if (!state.pattern) state.catalogue.refreshAlbums() }
+        LaunchedEffect(Unit) {
+            if (!state.pattern) {
+                state.catalogue.refreshAlbums()
+                state.refreshCatalogRoots()
+                state.refreshNamedCatalogues()
+            }
+        }
         Column(
             modifier = Modifier.fillMaxSize().background(if (state.photoFullscreen) matte else colors.background)
                 .padding(if (state.photoFullscreen) 0.dp else 6.dp)
                 .onPreviewKeyEvent {
-                    if (sliderValueFocus.value != null || it.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                    if (sliderValueFocus.value != null || shortcutFocus.editingText || it.type != KeyEventType.KeyDown) {
+                        return@onPreviewKeyEvent false
+                    }
                     val key = it.key
                     when {
                         state.photoFullscreen && key == Key.Escape -> toggleFullscreen()
@@ -219,7 +229,8 @@ internal fun EditorScreen(
                     true
                 }
                 .onKeyEvent {
-                    if (state.settingsVisible || it.type != KeyEventType.KeyDown || it.isAltPressed ||
+                    if (shortcutFocus.editingText || sliderValueFocus.value != null || state.settingsVisible ||
+                        it.type != KeyEventType.KeyDown || it.isAltPressed ||
                         it.isMetaPressed || it.isShiftPressed) return@onKeyEvent false
                     if (state.libraryVisible && it.key == Key.A && it.isCtrlPressed) {
                         if (state.semantic.visible) return@onKeyEvent false
@@ -258,7 +269,8 @@ internal fun EditorScreen(
             if (state.photoFullscreen) {
                 Box(area.onGloballyPositioned { viewport.place(it.boundsInRoot()) })
             } else if (state.settingsVisible) {
-                SettingsScreen(state, workspace, viewport.component, area, chooseModel) { state.showSettings(false) }
+                SettingsScreen(state, workspace, viewport.component, area, chooseModel, chooseCatalogueDirectory,
+                    relinkCatalog, backupCatalog, restoreCatalog) { state.showSettings(false) }
             } else if (culling != null) {
                 BoxWithConstraints(area) {
                     val limit = galleryLibraryWidthLimit(maxWidth)
@@ -530,15 +542,8 @@ private fun LibraryPanel(
 ) {
     LibrarySidebar(state, workspace, exportUi, photoViewport, modifier,
         { state.markedPhotos.ifEmpty { listOfNotNull(state.selected) } }, chooseExportDestination) {
-        Action("Open folder…", chooseFolder)
-        if (!state.pattern) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Action("Catalogue", { state.showCatalog(true) })
-                Spacer(Modifier.weight(1f))
-                EditorIconButton(EditorIcon.Settings, "Settings", showSettings, enabled = !state.cropping)
-            }
-        }
-        FolderSources(workspace, state.folder, { state.openFolder(it) }, Modifier.fillMaxWidth(), compact = true)
+        if (state.pattern) Action("Open folder…", chooseFolder)
+        else SourcesPanel(state, workspace, photoViewport, chooseFolder, Modifier.fillMaxWidth(), showSettings, compact = true)
         val folder = state.folder
         if (folder == null) {
             return@LibrarySidebar
@@ -783,8 +788,8 @@ private fun CustomCropAspectDialog(initial: CropAspect, close: () -> Unit, selec
         title = { PanelTitle("Custom crop aspect") },
         text = {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(width, { width = it }, Modifier.weight(1f), label = { Text("Width") }, singleLine = true)
-                OutlinedTextField(height, { height = it }, Modifier.weight(1f), label = { Text("Height") }, singleLine = true)
+                OutlinedTextField(width, { width = it }, Modifier.weight(1f).shortcutTextEntry(), label = { Text("Width") }, singleLine = true)
+                OutlinedTextField(height, { height = it }, Modifier.weight(1f).shortcutTextEntry(), label = { Text("Height") }, singleLine = true)
             }
         },
         confirmButton = { Action("Set ratio", { ratio?.let(select) }, enabled = ratio != null, primary = true) },
@@ -856,7 +861,7 @@ private fun ZoomMenu(
             onDismissRequest = { custom = false },
             title = { PanelTitle("Custom zoom") },
             text = {
-                OutlinedTextField(input, { input = it }, Modifier.fillMaxWidth().focusRequester(focus)
+                OutlinedTextField(input, { input = it }, Modifier.fillMaxWidth().focusRequester(focus).shortcutTextEntry()
                     .onPreviewKeyEvent {
                         if (it.type == KeyEventType.KeyDown && it.key == Key.Enter && value != null) {
                             accept()

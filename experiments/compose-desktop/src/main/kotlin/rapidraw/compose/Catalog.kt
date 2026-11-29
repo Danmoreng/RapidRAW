@@ -70,10 +70,10 @@ internal data class CatalogFolder(val root: String, val photos: List<Photo>, val
 internal data class CatalogueAlbum(val id: Long, val name: String, val photos: Int)
 internal data class MetadataPage(val photos: List<Photo>, val nextOffset: Int?)
 
-internal class Catalog : AutoCloseable {
+internal class Catalog(private val directory: Path? = null) : AutoCloseable {
     private val pointer = lazy {
         val config = composeConfigDirectory
-        val path = catalogDirectory.resolve("catalog.sqlite3")
+        val path = (directory ?: catalogDirectory).resolve("catalog.sqlite3")
         nativeImages.catalog_open(path.toString(), installationId(config))
             ?: error(nativeImages.image_error() ?: "Could not open the photo catalogue.")
     }

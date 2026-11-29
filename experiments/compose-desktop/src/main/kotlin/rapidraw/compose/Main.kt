@@ -140,6 +140,7 @@ private fun openEditor(initialFolder: Path?, layout: WorkspaceLayout, pattern: B
     val workspace = WorkspaceUi(layout)
     val exportUi = ExportUi(workspace)
     val photoContext = PhotoContextUi(state, exportUi)
+    val shortcutFocus = ShortcutFocus()
     var restoreFullscreen: (() -> Unit)? = null
     fun layoutWindow() {
         if (!window.isDisplayable) return
@@ -180,6 +181,11 @@ private fun openEditor(initialFolder: Path?, layout: WorkspaceLayout, pattern: B
     val chooseLut = {
         val target = state.selected?.id
         if (target != null) dialogs.chooseLut(state.folder) { state.importLut(target, it) }
+    }
+    val chooseCatalogueDirectory: (String) -> Unit = { name ->
+        dialogs.chooseFolder("Choose where to create $name", state.activeCatalogueDirectory?.parent, "_Choose") {
+            state.createNamedCatalogue(name, it)
+        }
     }
     val chooseExportDestination: (List<Photo>, ExportOptions) -> Unit = { photos, options ->
         EventQueue.invokeLater {
@@ -228,9 +234,9 @@ private fun openEditor(initialFolder: Path?, layout: WorkspaceLayout, pattern: B
         background = windowBackground
         setContent {
             PlatformAlertDialogs {
-                CompositionLocalProvider(LocalPhotoContext provides photoContext) {
+                CompositionLocalProvider(LocalPhotoContext provides photoContext, LocalShortcutFocus provides shortcutFocus) {
                     EditorScreen(state, viewport, workspace, exportUi, chooseFolder, chooseLut, chooseExportDestination, relinkCatalog,
-                        backupCatalog, restoreCatalog, chooseModel, toggleFullscreen)
+                        backupCatalog, restoreCatalog, chooseCatalogueDirectory, chooseModel, toggleFullscreen)
                 }
             }
         }
@@ -261,12 +267,14 @@ private fun openEditor(initialFolder: Path?, layout: WorkspaceLayout, pattern: B
     bind("ctrl G", { !state.cropping && editorOrGallery() }) {
         if (state.cullPhotos != null) state.endCulling() else state.showLibrary(!state.libraryVisible)
     }
-    bind("ctrl Z", action = state::undo)
-    bind("ctrl Y", action = state::redo)
-    bind("released B", { !dialogs.active && editorOrGallery() && !state.libraryVisible && state.cullPhotos == null && state.canCompare },
+    bind("ctrl Z", { !shortcutFocus.editingText }, state::undo)
+    bind("ctrl Y", { !shortcutFocus.editingText }, state::redo)
+    bind("released B", { !shortcutFocus.editingText && !dialogs.active && editorOrGallery() &&
+        !state.libraryVisible && state.cullPhotos == null && state.canCompare },
         state::toggleBeforeAfter)
-    bind("F", { !dialogs.active && (state.photoFullscreen || state.canShowPhotoFullscreen) }, toggleFullscreen)
-    bind("E", { !dialogs.active && editorOrGallery() && state.canExport }) { exportUi.open() }
+    bind("F", { !shortcutFocus.editingText && !dialogs.active &&
+        (state.photoFullscreen || state.canShowPhotoFullscreen) }, toggleFullscreen)
+    bind("E", { !shortcutFocus.editingText && !dialogs.active && editorOrGallery() && state.canExport }) { exportUi.open() }
     val docksVisible = { editorOrGallery() && !state.libraryVisible && state.cullPhotos == null && !dialogs.active }
     bind("released F6", docksVisible) { workspace.toggleDock(DockPanel.Filmstrip) }
     bind("released F7", docksVisible) { workspace.toggleDock(DockPanel.Library) }
@@ -288,9 +296,9 @@ private fun openEditor(initialFolder: Path?, layout: WorkspaceLayout, pattern: B
             else -> state.showLibrary(true)
         }
     }
-    bind("ENTER", { state.cropping }, state::applyCrop)
-    bind("PAGE_UP", { state.canStep(-1) }) { state.step(-1) }
-    bind("PAGE_DOWN", { state.canStep(1) }) { state.step(1) }
+    bind("ENTER", { !shortcutFocus.editingText && state.cropping }, state::applyCrop)
+    bind("PAGE_UP", { !shortcutFocus.editingText && state.canStep(-1) }) { state.step(-1) }
+    bind("PAGE_DOWN", { !shortcutFocus.editingText && state.canStep(1) }) { state.step(1) }
 
     window.defaultCloseOperation = WindowConstants.DO_NOTHING_ON_CLOSE
     val screen = GraphicsEnvironment.getLocalGraphicsEnvironment().maximumWindowBounds
@@ -411,6 +419,11 @@ internal class EditorState(
     var catalogExpanded by mutableStateOf(false)
         private set
     var catalogRoots by mutableStateOf(emptyList<CatalogRoot>())
+        private set
+    var namedCatalogues by mutableStateOf(emptyList<NamedCatalogue>())
+        private set
+    val activeCatalogueDirectory = runCatching { catalogDirectory.toAbsolutePath().normalize() }.getOrNull()
+    var nextCatalogue by mutableStateOf<Path?>(null)
         private set
     var catalogPlan by mutableStateOf<CatalogPlan?>(null)
         private set
@@ -805,9 +818,47 @@ internal class EditorState(
         }
     }
 
-    private fun refreshCatalogRoots() {
+    fun refreshCatalogRoots() {
         if (catalogTask != null) return
         runCatalogTask("Reading catalogue…", catalog::roots) { catalogRoots = it }
+    }
+
+    fun refreshNamedCatalogues() {
+        io.launch(sidecarIo) {
+            val result = runCatching(NamedCatalogues::load)
+            EventQueue.invokeLater {
+                if (closed) return@invokeLater
+                result.onSuccess { namedCatalogues = it }
+                    .onFailure { catalogMessage = it.message ?: "Could not read catalogue names." }
+            }
+        }
+    }
+
+    fun createNamedCatalogue(name: String, parent: Path) {
+        runCatalogTask("Creating catalogue…", { NamedCatalogues.create(name, parent) }) {
+            namedCatalogues = it
+            catalogMessage = "Created ${name.trim()}. Select it in Sources to open on restart."
+        }
+    }
+
+    fun renameNamedCatalogue(entry: NamedCatalogue, name: String) {
+        runCatalogTask("Renaming catalogue…", { NamedCatalogues.rename(entry.directory, name) }) {
+            namedCatalogues = it
+            catalogMessage = "Renamed catalogue to ${name.trim()}."
+        }
+    }
+
+    fun selectNamedCatalogue(entry: NamedCatalogue) {
+        runCatalogTask("Selecting catalogue…", {
+            val path = entry.directory.takeUnless { it == composeConfigDirectory.toAbsolutePath().normalize() }
+            require(path == null || Files.isRegularFile(path.resolve("catalog.sqlite3"))) {
+                "Connect the disk containing ${entry.name} before opening it."
+            }
+            selectCatalogDirectory(path)
+        }) {
+            nextCatalogue = entry.directory
+            catalogMessage = "${entry.name} will open the next time RapidRAW starts."
+        }
     }
 
     fun planCatalogImport() {
@@ -910,7 +961,11 @@ internal class EditorState(
 
     fun restoreCatalog(source: Path, parent: Path) {
         val destination = catalogDestination(parent, "RapidRAW restored")
-        runCatalogTask("Verifying and restoring the backup…", { Catalog.restore(source, destination) }) { count ->
+        runCatalogTask("Verifying and restoring the backup…", {
+            val count = Catalog.restore(source, destination)
+            count to NamedCatalogues.rememberRestored(destination, destination.fileName.toString())
+        }) { (count, entries) ->
+            namedCatalogues = entries
             catalogRestored = destination
             catalogMessage = "Restored the catalogue and $count LUT(s) to $destination."
         }
@@ -921,12 +976,14 @@ internal class EditorState(
         runCatalogTask("Selecting the restored catalogue…", { selectCatalogDirectory(destination) }) {
             catalogMessage = "Restart RapidRAW to open the restored catalogue."
             catalogRestored = null
+            nextCatalogue = destination
         }
     }
 
     fun useDefaultCatalog() {
         runCatalogTask("Selecting the original catalogue…", { selectCatalogDirectory(null) }) {
             catalogMessage = "Restart RapidRAW to open the original catalogue."
+            nextCatalogue = composeConfigDirectory.toAbsolutePath().normalize()
         }
     }
 

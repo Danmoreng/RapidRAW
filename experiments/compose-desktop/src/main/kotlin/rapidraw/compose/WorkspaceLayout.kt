@@ -53,6 +53,11 @@ internal data class WorkspaceLayout(
     val folder: Path? = null,
     val photo: String? = null,
     val sources: List<Path> = emptyList(),
+    val catalogueTreeOpen: Boolean = true,
+    val expandedFolders: Map<Path, Boolean> = emptyMap(),
+    val pinnedFolders: Set<Path> = emptySet(),
+    val sourceTreeAnchor: Path? = null,
+    val sourceTreeOffset: Int = 0,
     val libraryPage: LibraryPage = LibraryPage.Sources,
     val photoTable: Boolean = false,
     val galleryThumbnailSize: GalleryThumbnailSize = GalleryThumbnailSize.Medium,
@@ -66,11 +71,22 @@ internal data class WorkspaceLayout(
     }
 
     companion object {
-        private val path: Path get() = composeConfigDirectory.resolve("workspace.properties")
+        private val defaultPath: Path get() = composeConfigDirectory.resolve("workspace.properties")
+        private val path: Path get() = catalogDirectory.resolve("workspace.properties")
 
         fun load(): WorkspaceLayout = runCatching {
+            val selected = path
+            if (selected == defaultPath || Files.isRegularFile(selected)) {
+                load(selected)
+            } else if (Files.isRegularFile(defaultPath)) {
+                load(defaultPath).copy(folder = null, photo = null, sources = emptyList(),
+                    expandedFolders = emptyMap(), pinnedFolders = emptySet(), sourceTreeAnchor = null, sourceTreeOffset = 0)
+            } else WorkspaceLayout()
+        }.getOrDefault(WorkspaceLayout())
+
+        private fun load(source: Path): WorkspaceLayout {
             val values = Properties()
-            Files.newInputStream(path).use(values::load)
+            Files.newInputStream(source).use(values::load)
             val defaults = WorkspaceLayout()
             fun width(key: String) = values.getProperty(key)?.toFloatOrNull()?.takeIf { it in 100f..10000f }
             fun path(key: String): Path? = values.getProperty(key)?.let {
@@ -78,9 +94,10 @@ internal data class WorkspaceLayout(
             }
             val folder = path("folder")
             val sourceCount = values.getProperty("sourceCount")?.toIntOrNull()?.coerceIn(0, values.size)
+            fun indices(key: String) = 0 until (values.getProperty(key)?.toIntOrNull()?.coerceIn(0, values.size) ?: 0)
             val sources = if (sourceCount == null) listOfNotNull(folder)
                 else (0 until sourceCount).mapNotNull { path("source.$it") }.distinct()
-            WorkspaceLayout(
+            return WorkspaceLayout(
                 libraryWidth = width("libraryWidthDp"),
                 adjustmentWidth = width("adjustmentWidthDp"),
                 filmstripHeight = values.getProperty("filmstripHeightDp")?.toFloatOrNull()
@@ -99,6 +116,14 @@ internal data class WorkspaceLayout(
                 folder = folder,
                 photo = values.getProperty("photo"),
                 sources = sources,
+                catalogueTreeOpen = values.getProperty("catalogueTreeOpen")?.toBooleanStrictOrNull() ?: true,
+                expandedFolders = indices("expandedFolderCount").mapNotNull { index ->
+                    val folderPath = path("expandedFolder.$index") ?: return@mapNotNull null
+                    folderPath to (values.getProperty("folderOpen.$index") == "true")
+                }.toMap(),
+                pinnedFolders = indices("pinnedFolderCount").mapNotNull { path("pinnedFolder.$it") }.toSet(),
+                sourceTreeAnchor = path("sourceTreeAnchor"),
+                sourceTreeOffset = values.getProperty("sourceTreeOffset")?.toIntOrNull()?.coerceAtLeast(0) ?: 0,
                 libraryPage = LibraryPage.entries.find { it.name == values.getProperty("libraryPage") }
                     ?: defaults.libraryPage,
                 photoTable = values.getProperty("photoTable") == "true",
@@ -108,7 +133,7 @@ internal data class WorkspaceLayout(
                     ?: defaults.adjustmentPage,
                 soloAdjustmentGroups = values.getProperty("soloAdjustmentGroups") == "true",
             )
-        }.getOrDefault(WorkspaceLayout())
+        }
     }
 
     fun save() {
@@ -128,6 +153,16 @@ internal data class WorkspaceLayout(
             photo?.let { setProperty("photo", it) }
             setProperty("sourceCount", sources.size.toString())
             for ((index, source) in sources.withIndex()) setProperty("source.$index", source.toString())
+            setProperty("catalogueTreeOpen", catalogueTreeOpen.toString())
+            setProperty("expandedFolderCount", expandedFolders.size.toString())
+            expandedFolders.entries.forEachIndexed { index, (folder, open) ->
+                setProperty("expandedFolder.$index", folder.toString())
+                setProperty("folderOpen.$index", open.toString())
+            }
+            setProperty("pinnedFolderCount", pinnedFolders.size.toString())
+            pinnedFolders.forEachIndexed { index, folder -> setProperty("pinnedFolder.$index", folder.toString()) }
+            sourceTreeAnchor?.let { setProperty("sourceTreeAnchor", it.toString()) }
+            setProperty("sourceTreeOffset", sourceTreeOffset.toString())
             setProperty("libraryPage", libraryPage.name)
             setProperty("photoTable", photoTable.toString())
             setProperty("galleryThumbnailSize", galleryThumbnailSize.name)
@@ -143,6 +178,7 @@ internal class WorkspaceUi(initial: WorkspaceLayout) {
         private set
     var masksRequest by mutableIntStateOf(0)
         private set
+    var sourceQuery by mutableStateOf("")
 
     fun update(transform: WorkspaceLayout.() -> WorkspaceLayout) {
         layout = layout.transform()
@@ -150,7 +186,14 @@ internal class WorkspaceUi(initial: WorkspaceLayout) {
 
     fun addSource(path: Path) = update { withSource(path) }
 
-    fun removeSource(path: Path) = update { copy(sources = sources.filterNot { it == path }) }
+    fun removeSource(path: Path) = update {
+        copy(sources = sources.filterNot { it == path }, pinnedFolders = pinnedFolders.filterNot { it.startsWith(path) }.toSet(),
+            expandedFolders = expandedFolders.filterKeys { !it.startsWith(path) })
+    }
+
+    fun togglePinnedFolder(path: Path) = update {
+        copy(pinnedFolders = if (path in pinnedFolders) pinnedFolders.minusElement(path) else pinnedFolders.plusElement(path))
+    }
 
     fun toggle(section: ToolSection) {
         update {

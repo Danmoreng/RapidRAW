@@ -52,15 +52,14 @@ import java.awt.Container
 private enum class AlbumAction { Create, Rename, Delete }
 
 @Composable
-internal fun CatalogueSources(state: EditorState, viewport: Container) {
+internal fun CatalogueSources(state: EditorState, viewport: Container, query: String) {
     val browser = state.catalogue
     val colors = MaterialTheme.colorScheme
     var dialog by remember { mutableStateOf<AlbumAction?>(null) }
     var options by remember { mutableStateOf(false) }
     val album = browser.activeAlbum
     val canChange = !browser.albumBusy && !state.catalogImporting
-    Action("All catalogued photos", { browser.browse(CatalogueScope()) },
-        selected = browser.scope != null && browser.scope?.album == null)
+    val albums = browser.albums.filter { query.isBlank() || it.name.contains(query, ignoreCase = true) }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         Text("Albums", Modifier.weight(1f), color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
@@ -81,13 +80,16 @@ internal fun CatalogueSources(state: EditorState, viewport: Container) {
             }
         }
     }
-    if (browser.albums.isNotEmpty()) {
+    if (albums.isNotEmpty()) {
         LazyColumn(Modifier.fillMaxWidth().heightIn(max = 150.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            items(browser.albums, key = CatalogueAlbum::id) { entry ->
+            items(albums, key = CatalogueAlbum::id) { entry ->
                 val active = entry.id == album?.id
                 Row(Modifier.fillMaxWidth().height(25.dp).clip(RoundedCornerShape(4.dp))
                     .background(if (active) colors.surfaceVariant else colors.background)
-                    .clickable(role = Role.Button) { browser.browse(CatalogueScope(entry.id)) }
+                    .clickable(role = Role.Button) {
+                        state.showLibrary(true)
+                        browser.browse(CatalogueScope(entry.id))
+                    }
                     .semantics { selected = active }.padding(horizontal = 6.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                     Text(entry.name, Modifier.weight(1f), color = colors.onSurface,
@@ -122,7 +124,7 @@ private fun EditAlbumDialog(browser: CatalogueBrowser, action: AlbumAction, albu
                 if (deleting) {
                     Text("Delete “${album?.name.orEmpty()}”? The photos will stay in the catalogue.")
                 } else {
-                    OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth().focusRequester(nameFocus),
+                    OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth().focusRequester(nameFocus).shortcutTextEntry(),
                         label = { Text("Album name") },
                         singleLine = true, enabled = !browser.albumBusy)
                     LaunchedEffect(Unit) { nameFocus.requestFocus() }

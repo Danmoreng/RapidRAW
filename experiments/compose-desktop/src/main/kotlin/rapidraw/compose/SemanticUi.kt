@@ -42,7 +42,7 @@ internal fun SemanticQueryField(search: SemanticBrowser, focus: FocusRequester, 
     BasicTextField(
         value = search.query,
         onValueChange = search::type,
-        modifier = modifier.focusRequester(focus).height(25.dp)
+        modifier = modifier.focusRequester(focus).shortcutTextEntry().height(25.dp)
             .background(colors.surfaceVariant, shape).border(1.dp, colors.outlineVariant, shape)
             .semantics { contentDescription = similar ?: "Search photos by content" }
             .onPreviewKeyEvent { event ->

@@ -250,7 +250,7 @@ internal fun TransferDialog(
                         value = name,
                         onValueChange = { name = it; problem = null },
                         label = { Text("Preset name") },
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().shortcutTextEntry(),
                         singleLine = true,
                         enabled = !busy,
                         isError = name.isNotBlank() && !Presets.validName(name),

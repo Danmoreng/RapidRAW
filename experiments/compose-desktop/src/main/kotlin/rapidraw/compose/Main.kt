@@ -44,6 +44,7 @@ import kotlin.concurrent.thread
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.round
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -590,6 +591,8 @@ internal class EditorState(
     val camera: Boolean get() = comparison == Comparison.Camera && cameraPixels != null
     val cameraLoading: Boolean get() = comparison.camera && cameraPixels == null
     var cropDraft by mutableStateOf<CropDraft?>(null)
+        private set
+    var showCropGrid by mutableStateOf(true)
         private set
     private var straightenJob by mutableStateOf<Job?>(null)
     val straightening get() = straightenJob != null
@@ -2770,6 +2773,44 @@ internal class EditorState(
         refreshViewport()
     }
 
+    fun toggleCropGrid() {
+        showCropGrid = !showCropGrid
+        refreshViewport()
+    }
+
+    fun cropImageDimensions(): Pair<Int, Int>? {
+        val image = pixels ?: return null
+        val turns = cropDraft?.turns ?: return null
+        return if (turns % 2 == 0) image.sourceWidth to image.sourceHeight else image.sourceHeight to image.sourceWidth
+    }
+
+    fun cropPixelDimensions(): Pair<Int, Int>? {
+        val draft = cropDraft ?: return null
+        val (width, height) = cropImageDimensions() ?: return null
+        val crop = draft.crop.oriented(draft.turns)
+        return (width * crop.width).roundToInt() to (height * crop.height).roundToInt()
+    }
+
+    fun isValidCropSize(width: Int, height: Int): Boolean {
+        val (imageWidth, imageHeight) = cropImageDimensions() ?: return false
+        return width in ((imageWidth + 99) / 100)..imageWidth && height in ((imageHeight + 99) / 100)..imageHeight
+    }
+
+    fun changeCropDimensions(width: Int, height: Int) {
+        val draft = cropDraft ?: return
+        val (imageWidth, imageHeight) = cropImageDimensions() ?: return
+        if (!isValidCropSize(width, height)) return
+        val old = draft.crop.oriented(draft.turns)
+        val spanX = width.toFloat() / imageWidth
+        val spanY = height.toFloat() / imageHeight
+        val left = ((old.left + old.right - spanX) / 2).coerceIn(0f, 1f - spanX)
+        val top = ((old.top + old.bottom - spanY) / 2).coerceIn(0f, 1f - spanY)
+        val crop = Crop(left, top, left + spanX, top + spanY).unrotated(draft.turns)
+        val aspect = CropAspect.custom(width.toString(), height.toString())?.oriented(draft.turns) ?: CropAspect.Free
+        replaceCropDraft(draft.copy(crop = crop, aspect = aspect))
+        refreshViewport()
+    }
+
     fun toggleHorizon() {
         if (!cropping) return
         cancelStraightenAnalysis()
@@ -3036,6 +3077,7 @@ internal class EditorState(
             brushRadius = if (maskTool == MaskKind.Brush) maskRadius else brushRadius.takeIf { healingBrush },
             findingHealingSource = findingHealingSource,
             guides = guides,
+            showCropGrid = showCropGrid,
             clipping = clipping,
             transform = if (fitPreview) PreviewTransform() else viewTransform,
             cropping = draft != null,

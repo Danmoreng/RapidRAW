@@ -39,6 +39,7 @@ pub(crate) struct Viewing {
     pub zoom: f32,
     pub pan: [f32; 2],
     pub guides: bool,
+    pub hide_crop_grid: bool,
     pub monitor: bool,
     pub clipping: bool,
     pub draft: [f32; 4],
@@ -590,6 +591,7 @@ impl Renderer {
         let [pan_x, pan_y] = viewing.pan;
         let [left, top, right, bottom] = edit.crop;
         let [draft_left, draft_top, draft_right, draft_bottom] = viewing.draft;
+        let crop_overlay = draft_right > draft_left && draft_bottom > draft_top;
         let profile = if edit.raw_profile.is_some() && !source.canon_r6m3 {
             0.0
         } else {
@@ -622,7 +624,7 @@ impl Renderer {
             blue,
             source.baseline,
             mode as f32,
-            u8::from(viewing.guides) as f32,
+            u8::from(if crop_overlay { !viewing.hide_crop_grid } else { viewing.guides }) as f32,
             u8::from(viewing.monitor) as f32,
             profile,
             draft_left,

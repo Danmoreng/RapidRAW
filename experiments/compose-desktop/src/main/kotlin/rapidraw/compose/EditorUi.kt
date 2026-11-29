@@ -48,6 +48,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
@@ -82,10 +83,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -754,49 +757,68 @@ private fun EditHistory(state: EditorState, session: EditSession, viewport: Cont
 }
 
 @Composable
-private fun CropAspectMenu(aspect: CropAspect, photoViewport: Container, select: (CropAspect) -> Unit) {
-    var expanded by remember { mutableStateOf(false) }
-    var custom by remember { mutableStateOf(false) }
-    Box {
-        Action("${aspect.label} ▾", { expanded = true }, description = "Crop aspect, ${aspect.label}")
-        EditorDropdown(expanded, { expanded = false }, photoViewport, Modifier.width(110.dp)) {
-            for ((name, ratio) in CropAspect.presets) {
-                EditorDropdownItem(name, selected = name == aspect.label) {
-                    select(ratio)
-                    expanded = false
-                }
-            }
-            EditorDropdownItem("Custom…", selected = CropAspect.presets.none { it.first == aspect.label }) {
-                expanded = false
-                custom = true
-            }
-        }
+private fun CustomCropAspectFields(initial: CropAspect, select: (CropAspect) -> Unit) {
+    val parts = initial.label.split(':')
+    var width by remember(initial) { mutableStateOf(parts.first().takeIf { initial.code > 0f }.orEmpty()) }
+    var height by remember(initial) { mutableStateOf(parts.getOrElse(1) { "1" }) }
+    val ratio = CropAspect.custom(width, height)
+    val submit: () -> Unit = { if (ratio != null) select(ratio) }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+        CropNumberField("Width ratio", width, { width = it }, Modifier.weight(1f), submit)
+        CropNumberField("Height ratio", height, { height = it }, Modifier.weight(1f), submit)
     }
-    if (custom) CustomCropAspectDialog(aspect, { custom = false }) { ratio ->
-        select(ratio)
-        custom = false
+    Action("Set ratio", submit, enabled = ratio != null)
+}
+
+@Composable
+private fun CropDimensionFields(state: EditorState) {
+    val current = state.cropPixelDimensions() ?: return
+    var width by remember(current) { mutableStateOf(current.first.toString()) }
+    var height by remember(current) { mutableStateOf(current.second.toString()) }
+    val w = width.toIntOrNull()
+    val h = height.toIntOrNull()
+    val valid = w != null && h != null && state.isValidCropSize(w, h)
+    val changed = w != current.first || h != current.second
+    val submit = { if (valid && changed) state.changeCropDimensions(w, h) }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+        CropNumberField("Width (px)", width, { if (it.all(Char::isDigit)) width = it },
+            Modifier.weight(1f), submit)
+        CropNumberField("Height (px)", height, { if (it.all(Char::isDigit)) height = it },
+            Modifier.weight(1f), submit)
+    }
+    Action("Set size", submit, enabled = valid && changed)
+    if (!valid && w != null && h != null) {
+        state.cropImageDimensions()?.let { (imageWidth, imageHeight) ->
+            Detail("Choose a size within ${imageWidth} × ${imageHeight} px.", error = true)
+        }
     }
 }
 
 @Composable
-private fun CustomCropAspectDialog(initial: CropAspect, close: () -> Unit, select: (CropAspect) -> Unit) {
-    val parts = initial.label.split(':')
-    var width by remember { mutableStateOf(parts.first().takeIf { initial.code > 0f }.orEmpty()) }
-    var height by remember { mutableStateOf(parts.getOrElse(1) { "1" }) }
-    val ratio = CropAspect.custom(width, height)
-    AlertDialog(
-        onDismissRequest = close,
-        title = { PanelTitle("Custom crop aspect") },
-        text = {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(width, { width = it }, Modifier.weight(1f).shortcutTextEntry(), label = { Text("Width") }, singleLine = true)
-                OutlinedTextField(height, { height = it }, Modifier.weight(1f).shortcutTextEntry(), label = { Text("Height") }, singleLine = true)
-            }
-        },
-        confirmButton = { Action("Set ratio", { ratio?.let(select) }, enabled = ratio != null, primary = true) },
-        dismissButton = { Action("Cancel", close) },
-        containerColor = MaterialTheme.colorScheme.surface,
-    )
+private fun CropNumberField(
+    label: String, value: String, change: (String) -> Unit, modifier: Modifier, submit: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(5.dp)
+    var focused by remember { mutableStateOf(false) }
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Detail(label)
+        BasicTextField(value, change, Modifier.fillMaxWidth().height(27.dp).clip(shape)
+            .background(colors.surfaceVariant).border(1.dp, if (focused) colors.primary else colors.outlineVariant, shape)
+            .shortcutTextEntry().onFocusChanged { focused = it.isFocused }
+            .onPreviewKeyEvent { event ->
+                if (event.type == KeyEventType.KeyDown && (event.key == Key.Enter || event.key == Key.NumPadEnter)) {
+                    submit()
+                    true
+                } else false
+            }.semantics { contentDescription = label },
+            textStyle = MaterialTheme.typography.bodySmall.copy(color = colors.onSurface),
+            cursorBrush = SolidColor(colors.primary), singleLine = true,
+            decorationBox = { field ->
+                Box(Modifier.fillMaxSize().padding(horizontal = 6.dp), contentAlignment = Alignment.CenterStart) { field() }
+            },
+        )
+    }
 }
 
 @Composable
@@ -968,7 +990,7 @@ private fun AdjustmentTools(state: EditorState, session: EditSession, workspace:
 }
 
 @Composable
-private fun CropControls(state: EditorState, crop: CropDraft, viewport: Container) {
+private fun CropControls(state: EditorState, workspace: WorkspaceUi, crop: CropDraft) {
     if (state.drawingPerspective) {
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp),
             verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -985,23 +1007,53 @@ private fun CropControls(state: EditorState, crop: CropDraft, viewport: Containe
         }
         Detail(if (state.perspectiveGuides.size < 2) "Draw at least two guides" else "${state.perspectiveGuides.size} guides")
     } else {
+        var customRatio by remember { mutableStateOf(false) }
+        val aspect = crop.aspect.oriented(crop.turns)
+        PanelTitle("Aspect ratio")
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            for ((label, preset) in CropAspect.presets) {
+                Action(label, { state.changeCropAspect(preset) }, selected = label == aspect.label,
+                    description = "Crop aspect $label")
+            }
+        }
+        Action(if (customRatio) "Hide custom ratio" else "Custom ratio…", { customRatio = !customRatio }, selected = customRatio)
+        if (customRatio) CustomCropAspectFields(aspect) { ratio ->
+            state.changeCropAspect(ratio)
+            customRatio = false
+        }
+        PanelTitle("Dimensions")
+        CropDimensionFields(state)
+        PanelTitle("Grid")
+        Action("Thirds grid", state::toggleCropGrid, selected = state.showCropGrid)
+        PanelTitle("Straighten")
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp),
             verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            CropAspectMenu(crop.aspect.oriented(crop.turns), viewport, state::changeCropAspect)
-            EditorIconButton(EditorIcon.RotateLeft, "Rotate 90° counterclockwise", { state.rotate(-1) })
-            EditorIconButton(EditorIcon.RotateRight, "Rotate 90° clockwise", { state.rotate(1) })
+            EditorIconButton(EditorIcon.RotateLeft, "Rotate 90° counterclockwise (${EditorShortcuts.RotateLeft.hint})", { state.rotate(-1) })
+            EditorIconButton(EditorIcon.RotateRight, "Rotate 90° clockwise (${EditorShortcuts.RotateRight.hint})", { state.rotate(1) })
+            Action("Horizon", state::toggleHorizon, selected = state.drawingHorizon,
+                description = if (state.drawingHorizon) "Draw along the horizon or a vertical edge" else "Straighten with a line")
         }
         EditSlider("Straighten", crop.angle, -maximumStraightenAngle..maximumStraightenAngle,
             SliderFormat.Angle, {}, onChanged = state::straighten)
+        PanelTitle("Automatic")
+        Action(if (state.straightening) "Analyzing…" else "Auto straighten", state::autoStraighten,
+            enabled = !state.straightening && state.pixels != null)
+        PanelTitle("Perspective")
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp),
             verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Action("Horizon", state::toggleHorizon, selected = state.drawingHorizon,
-                description = if (state.drawingHorizon) "Draw along the horizon or a vertical edge" else "Straighten with a line")
-            Action(if (state.straightening) "Analyzing…" else "Auto straighten", state::autoStraighten,
-                enabled = !state.straightening && state.pixels != null)
-            Action("Guided", state::beginPerspective, enabled = state.pixels != null,
+            Action("Guided perspective…", state::beginPerspective, enabled = state.pixels != null,
                 selected = crop.perspective.isNotEmpty(), description = "Guided perspective correction")
         }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        Action("Apply crop and open Optics", {
+            state.applyCrop()
+            workspace.update {
+                copy(adjustmentPage = AdjustmentPage.Optics,
+                    expanded = (if (soloAdjustmentGroups) expanded.filterNot { it.page == AdjustmentPage.Optics }.toSet()
+                        else expanded) + ToolSection.Lens)
+            }
+        })
     }
 }
 
@@ -1098,7 +1150,7 @@ private fun AdjustmentPanel(
                     verticalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
                     if (crop != null) {
-                        CropControls(state, crop, viewport.component)
+                        CropControls(state, workspace, crop)
                         return@Column
                     }
                     if (state.healingBrush) {

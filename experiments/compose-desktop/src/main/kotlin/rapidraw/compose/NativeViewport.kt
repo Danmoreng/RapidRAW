@@ -80,6 +80,7 @@ internal data class ViewportState(
     val brushRadius: Float? = null,
     val findingHealingSource: Boolean = false,
     val guides: Boolean = false,
+    val showCropGrid: Boolean = true,
     val clipping: Boolean = false,
     val transform: PreviewTransform = PreviewTransform(),
     val cropping: Boolean = false,
@@ -1018,7 +1019,8 @@ internal class NativeViewport(
                         image?.mode ?: if (view.pattern) 1 else 0,
                         (if (view.guides) 1 else 0) + (if (view.clipping) 2 else 0) +
                             (if (view.drawingPerspective) 4 else 0) + (if (brushRadius > 0f) 8 else 0) +
-                            (if (frame.maskGuide == null) 0 else if (view.maskDrawing == MaskKind.Subject) 32 else 16),
+                            (if (frame.maskGuide == null) 0 else if (view.maskDrawing == MaskKind.Subject) 32 else 16) +
+                            (if (view.showCropGrid) 0 else 64),
                         view.comparison.code,
                     ) }, "Could not draw the Vulkan viewport.")
                     drawn = frame

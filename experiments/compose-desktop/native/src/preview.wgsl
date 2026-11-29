@@ -589,7 +589,9 @@ fn crop_overlay(uv: vec2f, extent: vec2f, input: vec3f) -> vec3f {
     var color = input * select(0.36, 1.0, inside);
     let size = end - start;
     if inside {
-        color = mix(color, vec3f(0.9), 0.73 * thirds((uv - start) / size, size * extent));
+        if settings.flags.y > 0.0 {
+            color = mix(color, vec3f(0.9), 0.73 * thirds((uv - start) / size, size * extent));
+        }
     }
     let near = min(abs(uv - start), abs(uv - end)) * extent;
     let middle = abs(uv - (start + end) * 0.5) * extent;

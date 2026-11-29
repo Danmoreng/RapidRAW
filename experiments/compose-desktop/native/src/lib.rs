@@ -968,6 +968,7 @@ unsafe extern "C" fn preview_draw_v4(
             drawing_perspective: view_flags & 4 != 0,
             brush: view_flags & 8 != 0,
             mask_guide: if view_flags & 32 != 0 { 2 } else { u8::from(view_flags & 16 != 0) },
+            hide_crop_grid: view_flags & 64 != 0,
             split: (wipe && split >= 1.0 && split < limit as f32).then_some(split as u32),
             split_horizontal: horizontal,
             ..Default::default()

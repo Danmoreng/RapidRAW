@@ -67,6 +67,9 @@ interface PreviewLibrary : Library {
     fun bm3d_request_cpu_fallback(request: Pointer): Int
     fun bm3d_request_destroy(request: Pointer)
     fun bm3d_preview(path: String, method: Int, strength: Float, previewLimit: Int, request: Pointer): Pointer?
+    fun bm3d_read_cached(path: String, cpuFallback: IntArray): Pointer?
+    fun bm3d_write_cached(path: String, frame: Pointer, cpuFallback: Int): Int
+    fun bm3d_frame_bytes(frame: Pointer): Long
     fun bm3d_frame_release(frame: Pointer)
     fun preview_upload_bm3d(viewport: Pointer, frame: Pointer?): Int
     fun preview_texture_limit(viewport: Pointer): Int
@@ -74,6 +77,8 @@ interface PreviewLibrary : Library {
     fun raw_request_update(request: Pointer, generation: Long)
     fun raw_request_destroy(request: Pointer)
     fun raw_load(path: String, request: Pointer, generation: Long): Pointer?
+    fun raw_read_cached(path: String): Pointer?
+    fun raw_write_cached(path: String, frame: Pointer): Int
     fun raw_width(frame: Pointer): Int
     fun raw_height(frame: Pointer): Int
     fun raw_has_canon_profiles(frame: Pointer): Int
@@ -139,9 +144,8 @@ internal class RawRequest : AutoCloseable {
 
     fun update(generation: Long) = nativeImages.raw_request_update(request, generation)
 
-    fun load(path: Path, generation: Long): DevelopedRaw {
-        val sourceStamp = ImageSourceStamp.read(path)
-        val frame = nativeImages.raw_load(path.toString(), request, generation)
+    fun load(sourceStamp: ImageSourceStamp, generation: Long): DevelopedRaw {
+        val frame = nativeImages.raw_load(sourceStamp.source.toString(), request, generation)
             ?: error(nativeImages.image_error()?.takeIf { it.isNotBlank() } ?: "Could not develop RAW.")
         return DevelopedRaw(frame, sourceStamp)
     }
@@ -165,6 +169,7 @@ internal class DevelopedRaw(private val frame: Pointer, val sourceStamp: ImageSo
     override val sourceWidth: Int get() = width
     override val sourceHeight: Int get() = height
     override val mode = 3
+    val bytes get() = width.toLong() * height * 8
 
     // Selection and disposal are both on the event thread. The native call samples
     // a small patch of this frame's retained CPU pixels.
@@ -177,13 +182,17 @@ internal class DevelopedRaw(private val frame: Pointer, val sourceStamp: ImageSo
         return values[0] to values[1]
     }
 
-    fun <T : Any> withFrame(use: (Pointer) -> T): T? {
-        // Render requests can outlive selection. Hold a lease through native access.
+    // Render and cache requests can outlive selection. Hold a lease through native access.
+    fun retain(): Boolean {
         while (true) {
             val current = refs.get()
-            if (current == 0) return null
-            if (refs.compareAndSet(current, current + 1)) break
+            if (current == 0) return false
+            if (refs.compareAndSet(current, current + 1)) return true
         }
+    }
+
+    fun <T : Any> withFrame(use: (Pointer) -> T): T? {
+        if (!retain()) return null
         try {
             return use(frame)
         } finally {

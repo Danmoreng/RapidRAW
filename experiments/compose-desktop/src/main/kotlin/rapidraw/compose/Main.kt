@@ -991,6 +991,15 @@ internal class EditorState(
         }
     }
 
+    private var maskSettingsRequested = false
+
+    fun showMaskModelSettings() {
+        maskSettingsRequested = true
+        showSettings(true)
+    }
+
+    fun takeMaskSettingsRequest(): Boolean = maskSettingsRequested.also { maskSettingsRequested = false }
+
     fun showSettings(show: Boolean) {
         if (show == settingsVisible || cropping || cullPhotos != null || photoFullscreen) return
         settingsVisible = show
@@ -1739,9 +1748,9 @@ internal class EditorState(
         }
     }
 
-    fun updateMask(preview: Boolean = false, update: (LocalMask) -> LocalMask) {
+    fun updateMask(preview: Boolean = false, index: Int? = selectedMask, update: (LocalMask) -> LocalMask) {
         val active = session ?: return
-        val index = selectedMask ?: return
+        if (index == null) return
         val mask = localMasks.getOrNull(index) ?: return
         val layers = localMasks.toMutableList().apply { this[index] = update(mask) }
         val recipe = active.current.copy(masks = layers)
@@ -1761,18 +1770,48 @@ internal class EditorState(
     }
 
     fun clearMaskRange(kind: MaskKind) {
-        updateMask { mask ->
-            val remaining = mask.ranges.with(kind, null)
-            if (mask.shape == MaskShape.Whole && remaining.isEmpty) mask else mask.copy(ranges = remaining)
-        }
+        updateMask { it.copy(ranges = it.ranges.with(kind, null)) }
     }
 
-    fun removeMask() {
+    var copiedLocalMask by mutableStateOf<LocalMask?>(null)
+        private set
+
+    fun copyLocalMask(index: Int) {
+        copiedLocalMask = localMasks.getOrNull(index) ?: return
+    }
+
+    fun pasteLocalMask() {
+        copiedLocalMask?.let { addLocalMask(it, "Paste local mask") }
+    }
+
+    fun duplicateLocalMask(index: Int, invert: Boolean) {
+        val mask = localMasks.getOrNull(index) ?: return
+        addLocalMask(mask.copy(inverted = mask.inverted != invert, name = "${mask.label} copy"), "Duplicate local mask")
+    }
+
+    fun addWholeImageMask() = addLocalMask(LocalMask(MaskShape.Whole), "Add whole-image mask")
+
+    private fun addLocalMask(mask: LocalMask, label: String) {
         val active = session ?: return
-        val index = selectedMask ?: return
+        val layers = localMasks
+        if (!canMask || layers.size >= maximumLocalMasks) return
+        if (layers.sumOf(LocalMask::pointCount) + mask.pointCount > maximumLocalMaskPoints) {
+            notice = "This photo has reached its brush mask limit."
+            return
+        }
+        active.replace(active.current.copy(masks = layers + mask), label)
+        selectMask(layers.size)
+    }
+
+    fun removeMask(index: Int) {
+        val active = session ?: return
         if (index !in localMasks.indices) return
+        val previouslySelected = selectedMask
+        val previousOverlay = showMaskOverlay
         active.replace(active.current.copy(masks = localMasks.filterIndexed { i, _ -> i != index }), "Remove local mask")
         stopMasks()
+        selectedMask = previouslySelected?.takeUnless { it == index }?.let { if (it > index) it - 1 else it }
+        showMaskOverlay = selectedMask != null && previousOverlay
         refreshViewport()
     }
 

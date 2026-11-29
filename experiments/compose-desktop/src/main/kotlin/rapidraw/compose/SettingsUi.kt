@@ -9,8 +9,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -26,6 +29,7 @@ internal fun SettingsScreen(
     chooseModel: () -> Unit, close: () -> Unit,
 ) {
     var cameraDefaults by remember { mutableStateOf(false) }
+    val masksSettings = remember { BringIntoViewRequester() }
     Column(modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -47,6 +51,10 @@ internal fun SettingsScreen(
                 PanelTitle("Content search")
                 EmbeddingModelSettings(state.semantic, chooseModel)
             }
+            Island(Modifier.fillMaxWidth().bringIntoViewRequester(masksSettings)) {
+                PanelTitle("Automatic mask models")
+                MaskModelSettings(state)
+            }
             Island(Modifier.fillMaxWidth()) {
                 PanelTitle("RAW development")
                 Action("Camera defaults…", { cameraDefaults = true })
@@ -56,7 +64,27 @@ internal fun SettingsScreen(
             }
         }
     }
+    LaunchedEffect(Unit) {
+        if (state.takeMaskSettingsRequest()) masksSettings.bringIntoView()
+    }
     if (cameraDefaults) CameraDefaultsDialog(state, viewport, close = { cameraDefaults = false })
+}
+
+@Composable
+private fun MaskModelSettings(state: EditorState) {
+    val progress = state.maskDownloadProgress
+    when {
+        !state.maskRuntimeReady -> Detail("Automatic masks need ONNX Runtime.")
+        progress != null -> {
+            val message = if (progress.total == 0L) "Preparing model download…"
+                else "Downloading models · ${progress.downloaded / 1_000_000} / ${progress.total / 1_000_000} MB"
+            Detail(message)
+            Action("Pause download", state::pauseMaskDownload)
+        }
+        state.maskModels != null -> Detail("Automatic mask models are available.")
+        else -> Action("Download models · ${state.maskModelMegabytes} MB", state::downloadMaskModels)
+    }
+    state.automaticMaskStatus?.let { Detail(it) }
 }
 
 @Composable

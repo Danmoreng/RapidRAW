@@ -1093,7 +1093,7 @@ private fun AdjustmentPanel(
                                 }
                             }
                             AdjustmentPage.Masks -> ToolPanel(ToolSection.Masks, workspace) {
-                                    key(state.selectedMask) { LocalMasksPanel(state) }
+                                    LocalMasksPanel(state, viewport.component)
                                 }
                         }
                     } else {
@@ -1592,7 +1592,7 @@ private fun FileDetail(label: String, value: String) {
 }
 
 @Composable
-private fun FullLabelTooltip(label: String, content: @Composable () -> Unit) {
+internal fun FullLabelTooltip(label: String, content: @Composable () -> Unit) {
     TooltipBox(
         positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
         tooltip = { PlainTooltip { Text(label) } },

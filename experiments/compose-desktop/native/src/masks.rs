@@ -192,6 +192,8 @@ impl MaskRanges {
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub(crate) struct LocalMask {
     pub shape: Shape,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub refinements: Vec<MaskRefinement>,
     #[serde(default, skip_serializing_if = "MaskRanges::is_empty")]
@@ -319,7 +321,6 @@ impl LocalMask {
     }
 
     pub(crate) fn validate_ranges(&self, ranges: MaskRanges) -> Result<()> {
-        ensure!(!matches!(self.shape, Shape::Whole) || !ranges.is_empty(), "A range mask needs a sample.");
         for sample in [ranges.color, ranges.luminance].into_iter().flatten() {
             sample.validate()?;
         }

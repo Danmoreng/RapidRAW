@@ -195,17 +195,20 @@ internal data class LocalMask(
     val saturation: Float = 0f,
     val refinements: List<MaskRefinement> = emptyList(),
     val ranges: MaskRanges = MaskRanges(),
+    val name: String? = null,
 ) {
-    val label: String get() = shape.kind?.label ?: when {
+    val label: String get() = name ?: shape.kind?.label ?: when {
         ranges.color != null && ranges.luminance != null -> "Color + luminance"
         ranges.color != null -> MaskKind.Color.label
-        else -> MaskKind.Luminance.label
+        ranges.luminance != null -> MaskKind.Luminance.label
+        else -> "Whole image"
     }
     val pointCount get() = (shape as? MaskShape.Brush)?.strokes.orEmpty().sumOf { it.points.size } +
         refinements.sumOf { it.stroke.points.size }
 
     fun wire() = buildJsonObject {
         put("shape", shape.wire())
+        name?.let { put("name", it) }
         put("enabled", enabled)
         put("inverted", inverted)
         put("opacity", opacity)
@@ -240,6 +243,7 @@ internal data class LocalMask(
             value.number("highlights"), value.number("shadows"), value.number("saturation"),
             value["refinements"]?.jsonArray?.map { MaskRefinement.read(it.jsonObject) }.orEmpty(),
             MaskRanges.read(value["ranges"]?.jsonObject),
+            value["name"]?.jsonPrimitive?.content?.takeIf(String::isNotBlank),
         )
     }
 }

@@ -1,60 +1,76 @@
 package rapidraw.compose
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import java.awt.Container
 import java.util.Locale
 import androidx.compose.ui.graphics.Color
 
 @Composable
-internal fun LocalMasksPanel(state: EditorState) {
+internal fun LocalMasksPanel(state: EditorState, viewport: Container) {
     val index = state.selectedMask
     val tool = state.maskTool
     val mask = index?.let { state.localMasks.getOrNull(it) }
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        for (kind in MaskKind.entries) {
-            val label = when (kind) {
-                MaskKind.Brush -> "+ Brush"
-                MaskKind.Linear -> "+ Linear"
-                MaskKind.Radial -> "+ Radial"
-                MaskKind.Subject -> "+ Subject"
-                MaskKind.Foreground -> "+ Foreground"
-                MaskKind.Color -> "+ Color"
-                MaskKind.Luminance -> "+ Luminance"
+    val canAdd = state.localMasks.size < maximumLocalMasks
+    val automaticReady = state.maskModels != null && state.maskRuntimeReady
+    val groups = listOf(
+        "AI" to listOf(MaskKind.Subject, MaskKind.Foreground),
+        "Draw" to listOf(MaskKind.Brush, MaskKind.Linear, MaskKind.Radial),
+        "Ranges" to listOf(MaskKind.Color, MaskKind.Luminance),
+    )
+    for ((group, kinds) in groups) {
+        MaskMessage(group)
+        FlowRow(maxItemsInEachRow = 3, horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            for (kind in kinds) {
+                val label = when (kind) {
+                    MaskKind.Linear -> "Linear"
+                    MaskKind.Radial -> "Radial"
+                    else -> kind.label.replace(" range", "", ignoreCase = true)
+                }
+                val available = !kind.automatic || automaticReady
+                val item: @Composable () -> Unit = {
+                    Action("+ $label", { state.startMask(kind) }, enabled = canAdd && available,
+                        selected = index == null && tool == kind, description = "New ${kind.label.lowercase(Locale.ROOT)}")
+                }
+                if (available) item() else FullLabelTooltip("Install automatic mask models in Settings.", item)
             }
-            val available = !kind.automatic || state.maskModels != null && state.maskRuntimeReady
-            Action(label, { state.startMask(kind) }, enabled = state.localMasks.size < maximumLocalMasks && available,
-                selected = index == null && tool == kind, description = "New ${kind.label.lowercase(Locale.ROOT)}")
+            if (group == "Ranges") Action("+ Whole image", state::addWholeImageMask, enabled = canAdd)
         }
+        if (group == "AI" && !automaticReady) Action("Model settings…", state::showMaskModelSettings)
     }
-    if (state.maskModels == null) {
-        val progress = state.maskDownloadProgress
-        when {
-            !state.maskRuntimeReady -> MaskMessage("Automatic masks need ONNX Runtime.")
-            progress != null -> {
-                MaskMessage(if (progress.total == 0L) "Preparing model download…"
-                    else "Downloading models · ${progress.downloaded / 1_000_000} / ${progress.total / 1_000_000} MB")
-                Action("Pause download", state::pauseMaskDownload)
-            }
-            else -> Action("Download models · ${state.maskModelMegabytes} MB", state::downloadMaskModels)
-        }
-    }
+    if (state.copiedLocalMask != null) Action("Paste mask", state::pasteLocalMask, enabled = canAdd)
     state.automaticMaskWork?.let { pending ->
         MaskMessage("Selecting ${pending.label.lowercase(Locale.ROOT)}…")
         Action("Cancel", state::cancelAutomaticMask)
     }
     if (state.preparingMask && state.automaticMaskWork == null) MaskMessage("Preparing subject selection…")
     state.automaticMaskStatus?.let { MaskMessage(it) }
-    if (state.localMasks.isNotEmpty()) {
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            state.localMasks.forEachIndexed { id, layer ->
-                val title = "${id + 1}. ${layer.label}"
-                Action(title, { state.selectMask(id) }, selected = index == id, description = title)
-            }
-        }
+    if (state.localMasks.isNotEmpty()) MaskMessage("Masks")
+    state.localMasks.forEachIndexed { id, layer ->
+        MaskListRow(state, viewport, id, layer, index == id, canAdd)
     }
     if (tool != null) {
         MaskMessage(when (tool) {
@@ -96,7 +112,6 @@ internal fun LocalMasksPanel(state: EditorState) {
             Action("Overlay", state::toggleMaskOverlay, selected = state.showMaskOverlay)
             Action("Enabled", { state.updateMask { it.copy(enabled = !it.enabled) } }, selected = mask.enabled)
             Action("Invert", { state.updateMask { it.copy(inverted = !it.inverted) } }, selected = mask.inverted)
-            Action("Remove", state::removeMask)
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             for (operation in MaskCombine.entries) {
@@ -116,9 +131,7 @@ internal fun LocalMasksPanel(state: EditorState) {
                 defaultValue = defaultMaskRangeTolerance) {
                 state.updateMaskTolerance(rangeKind, it)
             }
-            if (mask.shape != MaskShape.Whole || mask.ranges.color != null && mask.ranges.luminance != null) {
-                Action("Clear ${name.lowercase(Locale.ROOT)} range", { state.clearMaskRange(rangeKind) })
-            }
+            Action("Clear ${name.lowercase(Locale.ROOT)} range", { state.clearMaskRange(rangeKind) })
         }
         val gradient = mask.shape as? MaskShape.Gradient
         if (gradient?.kind == MaskKind.Radial) {
@@ -148,6 +161,55 @@ internal fun LocalMasksPanel(state: EditorState) {
         }
     }
     if (tool != null || mask != null) Action("Done", state::finishMasks)
+}
+
+@Composable
+private fun MaskListRow(state: EditorState, viewport: Container, id: Int, layer: LocalMask, selected: Boolean, canAdd: Boolean) {
+    val colors = MaterialTheme.colorScheme
+    var menu by remember { mutableStateOf(false) }
+    var rename by remember { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp))
+        .background(if (selected) colors.surfaceVariant else Color.Transparent),
+        horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(layer.label, Modifier.weight(1f).clickable { state.selectMask(id) }.padding(5.dp),
+            maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall,
+            color = if (layer.enabled) colors.onSurface else colors.onSurfaceVariant)
+        EditorIconButton(EditorIcon.Eye, "Overlay for ${layer.label}", {
+            if (selected) state.toggleMaskOverlay() else state.selectMask(id)
+        }, selected = selected && state.showMaskOverlay)
+        Box {
+            EditorIconButton(EditorIcon.More, "Actions for ${layer.label}", { menu = true }, selected = menu)
+            EditorDropdown(menu, { menu = false }, viewport, Modifier.widthIn(min = 165.dp)) {
+                fun apply(action: () -> Unit) { menu = false; action() }
+                EditorDropdownItem("Rename…", selected = false) { apply { rename = true } }
+                EditorDropdownItem("Enabled", selected = layer.enabled) {
+                    apply { state.updateMask(index = id) { it.copy(enabled = !it.enabled) } }
+                }
+                EditorDropdownItem("Invert", selected = layer.inverted) {
+                    apply { state.updateMask(index = id) { it.copy(inverted = !it.inverted) } }
+                }
+                EditorDropdownItem("Duplicate", selected = false, enabled = canAdd) {
+                    apply { state.duplicateLocalMask(id, invert = false) }
+                }
+                EditorDropdownItem("Duplicate and invert", selected = false, enabled = canAdd) {
+                    apply { state.duplicateLocalMask(id, invert = true) }
+                }
+                EditorDropdownItem("Copy mask", selected = false) { apply { state.copyLocalMask(id) } }
+                EditorDropdownItem("Remove mask", selected = false) { apply { state.removeMask(id) } }
+            }
+        }
+        EditorIconButton(EditorIcon.Trash, "Remove ${layer.label}", { state.removeMask(id) })
+    }
+    if (rename) {
+        var text by remember { mutableStateOf(layer.label) }
+        AlertDialog(onDismissRequest = { rename = false }, title = { Text("Rename mask") },
+            text = { OutlinedTextField(text, { text = it.take(80) }, singleLine = true, label = { Text("Name") }) },
+            dismissButton = { Action("Cancel", { rename = false }) },
+            confirmButton = { Action("Rename", {
+                state.updateMask(index = id) { it.copy(name = text.trim()) }
+                rename = false
+            }, enabled = text.isNotBlank(), primary = true) })
+    }
 }
 
 @Composable

@@ -1215,7 +1215,7 @@ internal class EditorState(
     }
 
     fun selectProcessingMode(mode: ProcessingMode) {
-        if (savingProcessingMode || processing.mode == mode) return
+        if (savingProcessingMode || processing.mode == mode || semantic.indexing || semantic.preparing) return
         savingProcessingMode = true
         io.launch {
             val result = runCatching { processing.save(mode) }

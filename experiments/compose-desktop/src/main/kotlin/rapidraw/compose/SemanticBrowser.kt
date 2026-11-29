@@ -32,6 +32,8 @@ internal class SemanticBrowser(private val search: SemanticSearch, private val w
         private set
     var runtimeReady by mutableStateOf(false)
         private set
+    var modelToDownload by mutableStateOf<EmbeddingPrecision?>(null)
+        private set
     var actualProvider by mutableStateOf<ProviderStatus?>(null)
         private set
     var captureChoices by mutableStateOf(CaptureChoices())
@@ -125,12 +127,15 @@ internal class SemanticBrowser(private val search: SemanticSearch, private val w
 
     fun refresh() {
         workers.launch {
-            val current = runCatching { search.configuration() to search.status() }
+            val current = runCatching { search.configuration() }
             onEventThread {
-                current.onSuccess { (configuration, coverage) ->
-                    modelDirectory = configuration.directory
-                    runtimeReady = configuration.runtimeReady
-                    status = coverage
+                current.onSuccess(::applyConfiguration).onFailure { setupError = it.message }
+            }
+            val coverage = runCatching { search.status() to search.providerStatus() }
+            onEventThread {
+                coverage.onSuccess { (updatedStatus, provider) ->
+                    status = updatedStatus
+                    actualProvider = provider
                 }.onFailure { setupError = it.message }
             }
         }
@@ -165,22 +170,32 @@ internal class SemanticBrowser(private val search: SemanticSearch, private val w
 
     fun processingChanged() {
         actualProvider = null
+        refresh()
+    }
+
+    private fun applyConfiguration(configuration: SemanticConfiguration) {
+        modelDirectory = configuration.directory
+        runtimeReady = configuration.runtimeReady
+        modelToDownload = configuration.download
     }
 
     fun download() {
         if (preparing || indexing || searching) return
+        val precision = modelToDownload ?: return
         preparing = true
         setupError = null
         downloadPaused = false
         downloadProgress = ModelDownloadProgress(0, 0)
         downloadJob = workers.launch {
             try {
-                val path = downloadEmbeddingModel { update -> onEventThread { downloadProgress = update } }
+                val path = downloadEmbeddingModel(precision) { update -> onEventThread { downloadProgress = update } }
                 ensureActive()
-                search.selectDirectory(path)
+                search.selectDirectory(path, precision)
+                val configuration = search.configuration()
                 onEventThread {
-                    modelDirectory = path
                     actualProvider = null
+                    applyConfiguration(configuration)
+                    refresh()
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -216,9 +231,9 @@ internal class SemanticBrowser(private val search: SemanticSearch, private val w
             onEventThread {
                 preparing = false
                 result.onSuccess {
-                    modelDirectory = it.directory
-                    runtimeReady = it.runtimeReady
                     actualProvider = null
+                    applyConfiguration(it)
+                    refresh()
                 }.onFailure { setupError = it.message }
             }
         }

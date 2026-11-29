@@ -77,7 +77,7 @@ internal fun SemanticControls(state: EditorState, openSettings: () -> Unit) {
             if (it.total == 0) Detail("Import a photo folder into the catalogue to start indexing.")
             else {
                 val provider = search.actualProvider?.let { actual ->
-                    listOfNotNull("Inference ${actual.active.label}", actual.device).joinToString(" · ")
+                    listOfNotNull("Inference ${actual.active.label}", actual.device, actual.precision?.label).joinToString(" · ")
                 }
                 Detail(listOfNotNull(
                     "${it.indexed} indexed · ${it.pending} pending · ${it.failed} failed · ${it.unavailable} unavailable",

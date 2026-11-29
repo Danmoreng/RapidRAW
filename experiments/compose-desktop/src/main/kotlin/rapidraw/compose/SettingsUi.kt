@@ -62,7 +62,7 @@ internal fun SettingsScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                         for (mode in ProcessingMode.entries) {
                             Action(mode.label, { state.selectProcessingMode(mode) }, selected = state.processing.mode == mode,
-                                enabled = !state.savingProcessingMode)
+                                enabled = !state.savingProcessingMode && !state.semantic.indexing && !state.semantic.preparing)
                         }
                     }
                     Detail("Applies to BM3D, content search and automatic masks. GPU failures fall back to CPU.")
@@ -213,14 +213,17 @@ private fun EmbeddingModelSettings(search: SemanticBrowser, chooseModel: () -> U
         Action("Choose model folder…", chooseModel, enabled = canChangeModel)
         if (progress != null) {
             Action(if (search.downloadPaused) "Pausing…" else "Pause download", search::pauseDownload, enabled = !search.downloadPaused)
-        } else if (search.modelDirectory == null) {
-            Action(if (search.downloadPaused) "Resume download" else "Download model · 1.8 GB", search::download, enabled = canChangeModel)
         } else {
-            Action("Forget model folder", search::forget, enabled = canChangeModel)
+            search.modelToDownload?.let { precision ->
+                val label = if (search.downloadPaused) "Resume download" else
+                    "Download ${precision.label} · ${precision.downloadSize}"
+                Action(label, search::download, enabled = canChangeModel)
+            }
+            if (search.modelDirectory != null) Action("Forget model folder", search::forget, enabled = canChangeModel)
         }
     }
     if (search.runtimeReady) {
-        search.actualProvider?.let { Detail(listOfNotNull(it.active.label, it.device).joinToString(" · ")) }
+        search.actualProvider?.let { Detail(listOfNotNull(it.active.label, it.device, it.precision?.label).joinToString(" · ")) }
         search.actualProvider?.fallback?.let { Detail("CPU fallback · $it") }
     } else Detail("The ONNX Runtime library is unavailable.")
     if (progress != null) {

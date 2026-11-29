@@ -21,14 +21,17 @@ use crate::{
 };
 
 pub(crate) mod assets;
+pub(crate) use assets::Precision;
 mod image;
 pub(crate) mod provider;
 #[cfg(test)]
 mod tests;
 
 pub(crate) const DIMENSIONS: usize = 768;
+// Keep the existing on-disk identity for this embedding space. The pinned FP16 export
+// uses the same checkpoint, tokenizer, 280-token image contract and normalized vectors.
 pub(crate) const PROFILE: &str = "embeddinggemma2-fp32-daa72c5124-rapidraw-base-v2";
-pub(crate) const MODEL_MANIFEST: &str = assets::MANIFEST;
+pub(crate) const MODEL_MANIFEST: &str = include_str!("embeddinggemma2-fp32.json");
 const MODALITY_WIDTH: usize = 512;
 const QUERY_PREFIX: &str = "task: search result | query: ";
 const MAX_QUERY_BYTES: usize = 8192;
@@ -40,6 +43,7 @@ const RESERVED_MODALITIES: [u32; 3] = [258880, 258881, 258884];
 pub(crate) type Embedding = [f32; DIMENSIONS];
 
 pub(crate) struct SemanticModel {
+    precision: Precision,
     tokenizer: Tokenizer,
     assets: assets::ModelAssets,
     provider: provider::Provider,
@@ -49,15 +53,46 @@ pub(crate) struct SemanticModel {
 
 impl SemanticModel {
     pub(crate) fn open(directory: &Path, runtime: &Path) -> Result<Self> {
-        Self::open_with_provider(directory, runtime, provider::Options::cpu())
+        Self::open_profile(
+            directory,
+            runtime,
+            &provider::Options::cpu(),
+            Precision::Fp32,
+        )
     }
 
     fn open_with_provider(
+        directory: Option<&Path>,
+        fp16_directory: Option<&Path>,
+        runtime: &Path,
+        options: &provider::Options,
+    ) -> Result<Self> {
+        if let Some(gpu_model) = fp16_directory {
+            if provider::Provider::prefers_fp16(runtime, options) {
+                match Self::open_profile(gpu_model, runtime, options, Precision::Fp16) {
+                    Ok(model)
+                        if model.provider.status.active == provider::Preference::WebGpu
+                            || directory.is_none() =>
+                    {
+                        return Ok(model);
+                    }
+                    Err(error) if directory.is_none() => return Err(error),
+                    _ => {}
+                }
+            }
+        }
+        let directory =
+            directory.context("Choose or download the FP32 model for this inference device.")?;
+        Self::open_profile(directory, runtime, options, Precision::Fp32)
+    }
+
+    fn open_profile(
         directory: &Path,
         runtime: &Path,
-        options: provider::Options,
+        options: &provider::Options,
+        precision: Precision,
     ) -> Result<Self> {
-        let assets = assets::verify(directory)?;
+        let assets = assets::verify(directory, precision)?;
         let tokenizer = Tokenizer::from_file(&assets.tokenizer)
             .map_err(|error| anyhow!("Could not read the model tokenizer: {error}"))?;
         let (provider, sessions) = provider::Provider::activate(runtime, options, &assets)?;
@@ -92,6 +127,7 @@ impl SemanticModel {
             &[-1, MODALITY_WIDTH as i64],
         )?;
         Ok(Self {
+            precision,
             tokenizer,
             assets,
             provider,
@@ -278,17 +314,43 @@ fn tensor_contract(
 
 #[unsafe(no_mangle)]
 extern "C" fn semantic_model_manifest() -> *const c_char {
-    concat!(include_str!("embeddinggemma2-fp32.json"), "\0")
-        .as_ptr()
-        .cast()
+    Precision::Fp32.manifest().as_ptr()
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn semantic_model_fp16_manifest() -> *const c_char {
+    Precision::Fp16.manifest().as_ptr()
 }
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn semantic_verify_assets(directory: *const c_char) -> c_int {
     ffi_result(1, || {
         let directory = Path::new(unsafe { ffi_string(directory)? });
-        assets::verify(directory)?;
+        assets::verify(directory, Precision::Fp32)?;
         Ok(0)
+    })
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn semantic_verify_fp16_assets(directory: *const c_char) -> c_int {
+    ffi_result(1, || {
+        let directory = Path::new(unsafe { ffi_string(directory)? });
+        assets::verify(directory, Precision::Fp16)?;
+        Ok(0)
+    })
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn semantic_prefers_fp16(
+    runtime: *const c_char,
+    options: *const c_char,
+) -> c_int {
+    ffi_result(0, || {
+        let runtime = Path::new(unsafe { ffi_string(runtime)? });
+        let options = serde_json::from_str(unsafe { ffi_string(options)? })?;
+        Ok(i32::from(provider::Provider::prefers_fp16(
+            runtime, &options,
+        )))
     })
 }
 
@@ -317,8 +379,34 @@ unsafe extern "C" fn semantic_model_open_v2(
         let runtime = Path::new(unsafe { ffi_string(runtime)? });
         let options = serde_json::from_str(unsafe { ffi_string(options)? })?;
         Ok(Box::into_raw(Box::new(Mutex::new(
-            SemanticModel::open_with_provider(directory, runtime, options)?,
+            SemanticModel::open_with_provider(Some(directory), None, runtime, &options)?,
         ))))
+    })
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn semantic_model_open_v3(
+    directory: *const c_char,
+    fp16_directory: *const c_char,
+    runtime: *const c_char,
+    options: *const c_char,
+) -> *mut Mutex<SemanticModel> {
+    ffi_result(ptr::null_mut(), || {
+        let path = |value: *const c_char| -> Result<Option<&Path>> {
+            if value.is_null() {
+                return Ok(None);
+            }
+            Ok(Some(Path::new(unsafe { ffi_string(value)? })))
+        };
+        let runtime = Path::new(unsafe { ffi_string(runtime)? });
+        let options = serde_json::from_str(unsafe { ffi_string(options)? })?;
+        let model = SemanticModel::open_with_provider(
+            path(directory)?,
+            path(fp16_directory)?,
+            runtime,
+            &options,
+        )?;
+        Ok(Box::into_raw(Box::new(Mutex::new(model))))
     })
 }
 
@@ -333,7 +421,17 @@ unsafe extern "C" fn semantic_model_status(
         let model = handle
             .lock()
             .map_err(|_| anyhow!("The embedding model is unavailable."))?;
-        *result = CString::new(serde_json::to_vec(&model.provider.status)?)?.into_raw();
+        #[derive(serde::Serialize)]
+        struct ModelStatus<'a> {
+            #[serde(flatten)]
+            provider: &'a provider::Status,
+            precision: Precision,
+        }
+        *result = CString::new(serde_json::to_vec(&ModelStatus {
+            provider: &model.provider.status,
+            precision: model.precision,
+        })?)?
+        .into_raw();
         Ok(0)
     })
 }

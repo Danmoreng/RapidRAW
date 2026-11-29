@@ -25,9 +25,14 @@ internal data class ModelDownloadProgress(val downloaded: Long, val total: Long)
 
 private data class ModelFile(val relative: String, val bytes: Long, val checksum: String)
 
-internal suspend fun downloadEmbeddingModel(progress: (ModelDownloadProgress) -> Unit): Path =
-    downloadPinnedModel("embeddinggemma2", nativeImages.semantic_model_manifest(),
+internal suspend fun downloadEmbeddingModel(
+    precision: EmbeddingPrecision, progress: (ModelDownloadProgress) -> Unit,
+): Path = when (precision) {
+    EmbeddingPrecision.Fp32 -> downloadPinnedModel("embeddinggemma2", nativeImages.semantic_model_manifest(),
         nativeImages::semantic_verify_assets, progress)
+    EmbeddingPrecision.Fp16 -> downloadPinnedModel("embeddinggemma2-fp16", nativeImages.semantic_model_fp16_manifest(),
+        nativeImages::semantic_verify_fp16_assets, progress)
+}
 
 internal suspend fun downloadPinnedModel(
     name: String, pinnedManifest: String, verify: (String) -> Int, progress: (ModelDownloadProgress) -> Unit,

@@ -116,6 +116,18 @@ impl DeviceChoice {
             Self::DirectMl(_) => Preference::DirectMl,
         }
     }
+
+    fn prefers_fp16(&self) -> bool {
+        matches!(
+            self,
+            Self::WebGpu { vendor, id } if qualified_embedding_gpu(*vendor, *id)
+        )
+    }
+}
+
+fn qualified_embedding_gpu(vendor: u32, id: u32) -> bool {
+    // Qualified with both graph exports on the RTX 5080 Laptop GPU.
+    vendor == 0x10de && id == 0x2c59
 }
 
 #[derive(Clone)]
@@ -127,7 +139,7 @@ pub(crate) struct InferenceContext {
 impl InferenceContext {
     pub(crate) fn open(runtime: &Path, options: Options) -> Result<Self> {
         let mut provider = Provider::new(runtime, &options)?;
-        let device = match provider.choose(options) {
+        let device = match provider.choose(&options) {
             Ok((device, name)) => {
                 provider.status.active = device.preference();
                 provider.status.device = (!name.is_empty()).then_some(name);
@@ -145,9 +157,23 @@ impl InferenceContext {
         &self.provider.status
     }
 
-    pub(crate) fn session(&self, path: &Path, model: &str, cpu_nodes: Option<&str>) -> Result<Session> {
+    pub(crate) fn session(
+        &self,
+        path: &Path,
+        model: &str,
+        cpu_nodes: Option<&str>,
+    ) -> Result<Session> {
         let run = PROFILING_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-        self.provider.session(path, model, &self.device, run, WebGpuSessionOptions { cpu_nodes, segmentation: true })
+        self.provider.session(
+            path,
+            model,
+            &self.device,
+            run,
+            WebGpuSessionOptions {
+                cpu_nodes,
+                segmentation: true,
+            },
+        )
     }
 
     pub(crate) fn fall_back(&mut self, failure: &anyhow::Error) {
@@ -159,6 +185,17 @@ impl InferenceContext {
 }
 
 impl Provider {
+    pub(super) fn prefers_fp16(runtime: &Path, options: &Options) -> bool {
+        if !matches!(options.requested, Preference::Auto | Preference::WebGpu)
+            || options.webgpu_library.is_none()
+        {
+            return false;
+        }
+        Self::new(runtime, options)
+            .and_then(|provider| provider.choose(options))
+            .is_ok_and(|(device, _)| device.prefers_fp16())
+    }
+
     fn new(runtime: &Path, options: &Options) -> Result<Self> {
         let environment = environment(runtime)?;
         let profile_directory = options
@@ -184,10 +221,10 @@ impl Provider {
 
     pub fn activate(
         runtime: &Path,
-        options: Options,
+        options: &Options,
         assets: &ModelAssets,
     ) -> Result<(Self, Sessions)> {
-        let mut provider = Self::new(runtime, &options)?;
+        let mut provider = Self::new(runtime, options)?;
         let sessions = match provider.choose(options) {
             Ok((DeviceChoice::Cpu, _)) => provider.cpu(assets)?,
             Ok((gpu, name)) => match provider.sessions(assets, &gpu) {
@@ -221,7 +258,7 @@ impl Provider {
             .context("CPU fallback could not initialize.")
     }
 
-    fn choose(&self, options: Options) -> Result<(DeviceChoice, String)> {
+    fn choose(&self, options: &Options) -> Result<(DeviceChoice, String)> {
         match options.requested {
             Preference::Cpu => Ok((DeviceChoice::Cpu, String::new())),
             Preference::Auto if options.webgpu_library.is_none() => {
@@ -243,8 +280,7 @@ impl Provider {
                 let selected = if options.requested == Preference::Auto {
                     let qualified = candidates.find(|device| {
                         let hardware = device.hardware_device();
-                        // Auto uses WebGPU on the profiled RTX 5080 Laptop GPU.
-                        hardware.id() == 0x2c59 && vendor_id(&hardware) == 0x10de
+                        qualified_embedding_gpu(vendor_id(&hardware), hardware.id())
                     });
                     if let Some(device) = qualified {
                         device
@@ -293,10 +329,22 @@ impl Provider {
     fn sessions(&self, assets: &ModelAssets, device: &DeviceChoice) -> Result<Sessions> {
         let run = PROFILING_SEQUENCE.fetch_add(1, Ordering::Relaxed);
         let text = self
-            .session(&assets.text, "text", device, run, WebGpuSessionOptions::default())
+            .session(
+                &assets.text,
+                "text",
+                device,
+                run,
+                WebGpuSessionOptions::default(),
+            )
             .context("Could not open the text ONNX graph.")?;
         let vision = self
-            .session(&assets.vision, "vision", device, run, WebGpuSessionOptions::default())
+            .session(
+                &assets.vision,
+                "vision",
+                device,
+                run,
+                WebGpuSessionOptions::default(),
+            )
             .context("Could not open the vision ONNX graph.")?;
         Ok(Sessions {
             text,
@@ -350,7 +398,10 @@ impl Provider {
                     options.push((format!("{WEBGPU_EP}.forceCpuNodeNames"), nodes.to_owned()));
                 }
                 if webgpu.segmentation {
-                    options.push((format!("{WEBGPU_EP}.storageBufferCacheMode"), "disabled".to_owned()));
+                    options.push((
+                        format!("{WEBGPU_EP}.storageBufferCacheMode"),
+                        "disabled".to_owned(),
+                    ));
                 }
                 builder
                     .with_devices([device], Some(&options))

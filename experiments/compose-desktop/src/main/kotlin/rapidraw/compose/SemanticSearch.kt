@@ -32,9 +32,17 @@ internal enum class InferenceProvider(val wireName: String, val label: String) {
 
 internal data class ProviderStatus(
     val requested: InferenceProvider, val active: InferenceProvider, val device: String?, val fallback: String?,
+    val precision: EmbeddingPrecision? = null,
 )
 
-internal data class SemanticConfiguration(val directory: Path?, val runtimeReady: Boolean)
+internal enum class EmbeddingPrecision(val label: String, val downloadSize: String, val property: String) {
+    Fp32("FP32", "1.8 GB", "directory"),
+    Fp16("FP16", "910 MB", "directory.fp16"),
+}
+
+internal data class SemanticConfiguration(
+    val directory: Path?, val runtimeReady: Boolean, val download: EmbeddingPrecision?,
+)
 
 internal data class CatalogFilters(
     val folder: Path?, val rating: Int, val flags: FlagFilter, val label: PhotoColorLabel?, val capture: CaptureMetadata,
@@ -62,66 +70,104 @@ internal class SemanticSearch(private val catalogue: Catalog, private val proces
 
     private val preferences = composeConfigDirectory.resolve("embedding-model.properties")
     private var model: Pointer? = null
-    private var activeDirectory: Path? = null
-    private var activePreference: InferenceProvider? = null
+    private var activeSelection: ModelSelection? = null
 
     val runtime: Path? get() = onnxRuntimePath()
 
     private val webGpuLibrary: Path? by lazy(::onnxWebGpuPath)
 
-    fun configuration() = SemanticConfiguration(configuredDirectory(), runtime != null)
+    private data class ModelSelection(
+        val fp32: Path?, val fp16: Path?, val requested: InferenceProvider, val preferred: EmbeddingPrecision,
+    ) {
+        val directory: Path? get() = fp16?.takeIf { preferred == EmbeddingPrecision.Fp16 } ?: fp32
+        val needsDownload: Boolean get() = when (preferred) {
+            EmbeddingPrecision.Fp32 -> fp32 == null
+            EmbeddingPrecision.Fp16 -> fp16 == null
+        }
+    }
+
+    fun configuration(): SemanticConfiguration {
+        val selection = selection()
+        return SemanticConfiguration(selection.directory, runtime != null, selection.preferred.takeIf { selection.needsDownload })
+    }
 
     @Synchronized
     fun providerStatus(): ProviderStatus? {
         val pointer = model ?: return null
+        if (activeSelection?.requested != processing.inference(webGpuLibrary)) return null
         val json = nativeReply { nativeImages.semantic_model_status(pointer, it) }.jsonObject
         return ProviderStatus(
             checkNotNull(InferenceProvider.fromWire(json.optionalText("requested"))),
             checkNotNull(InferenceProvider.fromWire(json.optionalText("active"))),
             json.optionalText("device"), json.optionalText("fallback"),
+            EmbeddingPrecision.entries.firstOrNull { it.name.equals(json.optionalText("precision"), ignoreCase = true) },
         )
     }
 
-    fun configuredDirectory(): Path? {
-        val given = System.getenv("RAPIDRAW_EMBEDDING_MODEL")?.takeIf { it.isNotBlank() }
-        if (given != null) return Path.of(given).toAbsolutePath().normalize()
-        if (!Files.isRegularFile(preferences)) return null
-        val values = Properties().apply { Files.newInputStream(preferences).use(::load) }
-        return values.getProperty("directory")?.let { Path.of(it).toAbsolutePath().normalize() }
+    private fun modelProperties() = Properties().apply {
+        if (Files.isRegularFile(preferences)) Files.newInputStream(preferences).use(::load)
+    }
+
+    private fun selection(): ModelSelection {
+        val properties = modelProperties()
+        fun directory(precision: EmbeddingPrecision, variable: String) =
+            environmentPath(variable)
+                ?: properties.getProperty(precision.property)?.let { Path.of(it).toAbsolutePath().normalize() }
+        val requested = processing.inference(webGpuLibrary)
+        val useFp16 = requested == InferenceProvider.WebGpu && runtime?.let {
+            nativeImages.semantic_prefers_fp16(it.toString(), providerOptions(requested).toString()) != 0
+        } == true
+        return ModelSelection(
+            directory(EmbeddingPrecision.Fp32, "RAPIDRAW_EMBEDDING_MODEL"),
+            directory(EmbeddingPrecision.Fp16, "RAPIDRAW_EMBEDDING_MODEL_FP16"),
+            requested, if (useFp16) EmbeddingPrecision.Fp16 else EmbeddingPrecision.Fp32,
+        )
     }
 
     @Synchronized
-    fun selectDirectory(directory: Path) {
-        checkNative(nativeImages.semantic_verify_assets(directory.toString()), "Could not verify the EmbeddingGemma 2 files.")
-        writeProperties(preferences, Properties().apply {
-            setProperty("directory", directory.toAbsolutePath().normalize().toString())
-        }, "RapidRAW embedding model")
+    fun selectDirectory(directory: Path, precision: EmbeddingPrecision? = null) {
+        val detected = precision ?: if (Files.isRegularFile(directory.resolve("onnx/model_fp16.onnx")))
+            EmbeddingPrecision.Fp16 else EmbeddingPrecision.Fp32
+        val result = when (detected) {
+            EmbeddingPrecision.Fp32 -> nativeImages.semantic_verify_assets(directory.toString())
+            EmbeddingPrecision.Fp16 -> nativeImages.semantic_verify_fp16_assets(directory.toString())
+        }
+        checkNative(result, "Could not verify the EmbeddingGemma 2 files.")
+        saveModelProperties(modelProperties().apply {
+            setProperty(detected.property, directory.toAbsolutePath().normalize().toString())
+        })
         close()
     }
 
     @Synchronized
     fun clearDirectory() {
-        Files.deleteIfExists(preferences)
+        val selection = selection()
+        val precision = if (selection.preferred == EmbeddingPrecision.Fp16 && selection.fp16 != null)
+            EmbeddingPrecision.Fp16 else EmbeddingPrecision.Fp32
+        saveModelProperties(modelProperties().apply { remove(precision.property) })
         close()
     }
 
+    private fun saveModelProperties(properties: Properties) =
+        writeProperties(preferences, properties, "RapidRAW embedding model")
+
+    private fun providerOptions(requested: InferenceProvider) = buildJsonObject {
+        put("requested", requested.wireName)
+        webGpuLibrary?.let { put("webgpu_library", it.toString()) }
+        environmentPath("RAPIDRAW_INFERENCE_PROFILE_DIR")?.let { put("profile_directory", it.toString()) }
+        System.getenv("RAPIDRAW_INFERENCE_DEVICE_ID")?.toUIntOrNull()?.let { put("device_id", it.toLong()) }
+    }
+
     @Synchronized
-    private fun model(): Pointer {
-        val directory = configuredDirectory() ?: error("Choose the EmbeddingGemma 2 model files to use content search.")
+    private fun model(selection: ModelSelection = selection()): Pointer {
+        check(selection.directory != null) { "Choose the EmbeddingGemma 2 model files to use content search." }
         val runtime = runtime ?: error("The offline ONNX Runtime library is missing.")
-        val requested = processing.inference(webGpuLibrary)
-        if (activeDirectory == directory && activePreference == requested) model?.let { return it }
+        if (activeSelection == selection) model?.let { return it }
         close()
-        val options = buildJsonObject {
-            put("requested", requested.wireName)
-            webGpuLibrary?.let { put("webgpu_library", it.toString()) }
-            environmentPath("RAPIDRAW_INFERENCE_PROFILE_DIR")?.let { put("profile_directory", it.toString()) }
-            System.getenv("RAPIDRAW_INFERENCE_DEVICE_ID")?.toUIntOrNull()?.let { put("device_id", it.toLong()) }
-        }
-        val opened = nativeImages.semantic_model_open_v2(directory.toString(), runtime.toString(), options.toString())
+        val opened = nativeImages.semantic_model_open_v3(selection.fp32?.toString(), selection.fp16?.toString(),
+            runtime.toString(), providerOptions(selection.requested).toString())
             ?: error(nativeImages.image_error() ?: "Could not open the EmbeddingGemma 2 model.")
-        activeDirectory = directory
-        activePreference = requested
+        activeSelection = selection
         model = opened
         return opened
     }
@@ -163,8 +209,7 @@ internal class SemanticSearch(private val catalogue: Catalog, private val proces
     override fun close() {
         model?.let(nativeImages::semantic_model_close)
         model = null
-        activeDirectory = null
-        activePreference = null
+        activeSelection = null
     }
 
     private fun readStatus(json: JsonObject): EmbeddingStatus = EmbeddingStatus(

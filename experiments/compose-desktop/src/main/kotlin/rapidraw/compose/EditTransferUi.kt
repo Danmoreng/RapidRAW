@@ -43,6 +43,7 @@ internal enum class EditDialog(val label: String) {
 internal fun PresetMenu(state: EditorState, workspace: WorkspaceUi, viewport: Container) {
     val currentPhoto = state.selected?.id
     var dialog by remember(currentPhoto) { mutableStateOf<EditDialog?>(null) }
+    var managePresets by remember { mutableStateOf(false) }
     DisposableEffect(workspace) { onDispose { workspace.browsePresets = false } }
     Box {
         EditorIconButton(EditorIcon.Presets, "Presets (${EditorShortcuts.Presets.hint})",
@@ -59,10 +60,15 @@ internal fun PresetMenu(state: EditorState, workspace: WorkspaceUi, viewport: Co
                     workspace.browsePresets = false
                     dialog = EditDialog.SavePreset
                 },
+                managePresets = {
+                    workspace.browsePresets = false
+                    managePresets = true
+                },
             )
         }
     }
     dialog?.let { mode -> TransferDialog(state, mode, close = { dialog = null }) }
+    if (managePresets) PresetManagement(state) { managePresets = false }
 }
 
 @Composable
@@ -73,6 +79,7 @@ private fun PresetBrowser(
     dismiss: () -> Unit,
     chooseGroups: () -> Unit,
     savePreset: () -> Unit,
+    managePresets: () -> Unit,
 ) {
     var presets by remember { mutableStateOf<List<Pair<String, Result<EditSelection>>>?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -122,6 +129,7 @@ private fun PresetBrowser(
                     state.previewPreset(photo, null)
                 }
             }, onClick = chooseGroups)
+            EditorDropdownItem("Manage presets…", selected = false, onClick = managePresets)
         }
     }
 }

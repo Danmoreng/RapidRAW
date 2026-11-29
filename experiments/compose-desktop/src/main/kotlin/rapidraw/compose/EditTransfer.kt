@@ -1,7 +1,11 @@
 package rapidraw.compose
 
 import java.nio.file.Files
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.LinkOption
 import java.nio.file.NoSuchFileException
+import java.nio.file.Path
+import java.nio.file.StandardCopyOption
 import kotlin.io.path.name
 
 internal enum class AdjustmentGroup(val bit: Int, val label: String) {
@@ -88,17 +92,50 @@ internal object Presets {
     }
 
     fun load(name: String): EditSelection {
-        require(validName(name))
         val values = FloatArray(Edit.NATIVE_LENGTH)
         val groups = IntArray(1)
-        val path = directory.resolve(name.trim() + SUFFIX)
+        val path = path(name)
         checkNative(nativeImages.preset_load(path.toString(), values, Edit.NATIVE_LENGTH.toLong(), groups), "Could not load preset.")
         return EditSelection(Edit.fromNative(values), AdjustmentGroup.entries.filter { (it.bit and groups[0]) != 0 }.toSet())
     }
 
     fun save(name: String, selection: EditSelection) {
+        val target = path(name)
+        Files.createDirectories(directory)
+        write(target, selection)
+    }
+
+    fun update(name: String, edit: Edit) {
+        val target = path(name)
+        check(Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS)) { "The preset no longer exists." }
+        val original = load(name)
+        val staging = Files.createTempDirectory(directory, ".update-preset-")
+        val temporary = staging.resolve(target.fileName)
+        try {
+            write(temporary, original.copy(edit = edit))
+            try {
+                Files.move(temporary, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(temporary, target, StandardCopyOption.REPLACE_EXISTING)
+            }
+        } finally {
+            Files.deleteIfExists(temporary)
+            Files.deleteIfExists(staging)
+        }
+    }
+
+    fun remove(name: String) {
+        val target = path(name)
+        check(Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS)) { "The preset no longer exists." }
+        Files.delete(target)
+    }
+
+    private fun path(name: String): Path {
         require(validName(name))
-        val path = Files.createDirectories(directory).resolve(name.trim() + SUFFIX)
+        return directory.resolve(name.trim() + SUFFIX)
+    }
+
+    private fun write(path: Path, selection: EditSelection) {
         val values = selection.applyTo(Edit(), raw = true).native()
         val groups = selection.groups.sumOf { it.bit }
         checkNative(nativeImages.preset_save(path.toString(), values, Edit.NATIVE_LENGTH.toLong(), groups), "Could not save preset.")

@@ -181,6 +181,16 @@ internal class WorkspaceUi(initial: WorkspaceLayout) {
     var sourceQuery by mutableStateOf("")
     var showExif by mutableStateOf(false)
     var browsePresets by mutableStateOf(false)
+        private set
+
+    fun togglePresets() {
+        update { copy(hiddenDocks = hiddenDocks - DockPanel.Adjustments) }
+        browsePresets = !browsePresets
+    }
+
+    fun closePresets() {
+        browsePresets = false
+    }
 
     fun revealLibrary() = update { copy(hiddenDocks = hiddenDocks - DockPanel.Library) }
 
@@ -211,6 +221,7 @@ internal class WorkspaceUi(initial: WorkspaceLayout) {
     }
 
     fun showMasks() {
+        closePresets()
         update {
             copy(hiddenDocks = hiddenDocks - DockPanel.Adjustments, expanded = expanded + ToolSection.Masks,
                 adjustmentPage = AdjustmentPage.Masks)

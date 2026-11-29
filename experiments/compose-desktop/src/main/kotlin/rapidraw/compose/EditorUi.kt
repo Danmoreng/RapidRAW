@@ -203,6 +203,7 @@ internal fun EditorScreen(
                         state.photoFullscreen && key == Key.Escape -> toggleFullscreen()
                         state.settingsVisible && key == Key.Escape -> state.showSettings(false)
                         state.settingsVisible -> return@onPreviewKeyEvent false
+                        workspace.browsePresets && key == Key.Escape -> workspace.closePresets()
                         workspace.layout.libraryPage == LibraryPage.Export && key == Key.Escape -> exportUi.close()
                         state.cullPhotos != null && key == Key.Escape -> state.endCulling()
                         state.cropping && key == Key.Escape -> state.cancelCrop()
@@ -976,7 +977,8 @@ private fun AdjustmentTools(state: EditorState, session: EditSession, workspace:
                     EditorIconButton(EditorIcon.Mask, "Local masks (${EditorShortcuts.Masks.hint})", workspace::showMasks,
                         selected = workspace.layout.adjustmentPage == AdjustmentPage.Masks || state.maskTool != null)
                 }
-                PresetMenu(state, workspace, viewport)
+                EditorIconButton(EditorIcon.Presets, "Presets (${EditorShortcuts.Presets.hint})", workspace::togglePresets,
+                    enabled = state.canPreviewPreset || workspace.browsePresets, selected = workspace.browsePresets)
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1064,10 +1066,14 @@ private fun AdjustmentPanel(
     Island(modifier, padding = 8.dp, spacing = 6.dp) {
         val crop = state.cropDraft
         val activeTool = crop != null || state.healingBrush
+        val presetsOpen = !activeTool && workspace.browsePresets
+        DisposableEffect(workspace) { onDispose(workspace::closePresets) }
+        LaunchedEffect(activeTool) { if (activeTool) workspace.closePresets() }
         PanelTitle(when {
             state.drawingPerspective -> "Guided perspective"
             crop != null -> "Crop"
             state.healingBrush -> "Healing brush"
+            presetsOpen -> "Presets"
             else -> "Adjustments"
         })
         if (crop != null) {
@@ -1106,7 +1112,7 @@ private fun AdjustmentPanel(
         val page = if (state.pattern || !state.canAdjust || requestedPage == AdjustmentPage.Masks && !state.canMask) {
             AdjustmentPage.Light
         } else requestedPage
-        if (!activeTool && !state.pattern && state.canAdjust) {
+        if (!activeTool && !presetsOpen && !state.pattern && state.canAdjust) {
             val pages = AdjustmentPage.entries.takeWhile { it != AdjustmentPage.Masks }
             PrimaryTabRow(
                 selectedTabIndex = pages.indexOf(page).coerceAtLeast(0),
@@ -1142,16 +1148,20 @@ private fun AdjustmentPanel(
             }
         }
         val adjustmentScroll = key(page) { rememberScrollState() }
-        val scroll = if (activeTool) key(crop != null, state.drawingPerspective) { rememberScrollState() } else adjustmentScroll
+        val scroll = when {
+            activeTool -> key(crop != null, state.drawingPerspective) { rememberScrollState() }
+            presetsOpen -> key("Presets") { rememberScrollState() }
+            else -> adjustmentScroll
+        }
         LaunchedEffect(workspace.masksRequest) {
             if (workspace.masksRequest != 0) adjustmentScroll.scrollTo(0)
         }
         Box(Modifier.fillMaxWidth().weight(1f)) {
-            key(state.selected?.id) {
-                Column(
-                    Modifier.fillMaxSize().padding(end = 7.dp).verticalScroll(scroll),
-                    verticalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
+            val tools = Modifier.fillMaxSize().padding(end = 7.dp).verticalScroll(scroll)
+            if (presetsOpen) {
+                Column(tools, verticalArrangement = Arrangement.spacedBy(5.dp)) { PresetsPanel(state) }
+            } else key(state.selected?.id) {
+                Column(tools, verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     if (crop != null) {
                         CropControls(state, workspace, crop)
                         return@Column
@@ -1815,6 +1825,7 @@ internal fun Action(
     selected: Boolean = false,
     description: String? = null,
     horizontalPadding: Dp = 7.dp,
+    modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(6.dp)
@@ -1825,7 +1836,7 @@ internal fun Action(
         else -> colors.surfaceVariant
     }
     Box(
-        Modifier.height(25.dp).clip(shape)
+        modifier.height(25.dp).clip(shape)
             .background(background)
             .border(1.dp, if (selected) colors.primary else colors.outlineVariant, shape)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)

@@ -353,21 +353,21 @@ private fun openEditor(initialFolder: Path?, layout: WorkspaceLayout, pattern: B
         if (state.cropping) state.cancelCrop() else state.beginCrop()
     }
     bind(EditorShortcuts.Masks, { editingPhoto() && state.canMask }) { workspace.showMasks() }
-    bind(EditorShortcuts.Presets, { editingPhoto() && state.canPreviewPreset }) {
-        workspace.update { copy(hiddenDocks = hiddenDocks - DockPanel.Adjustments) }
-        workspace.browsePresets = !workspace.browsePresets
+    bind(EditorShortcuts.Presets, { editingPhoto() && (state.canPreviewPreset || workspace.browsePresets) }) {
+        workspace.togglePresets()
     }
     bind(EditorShortcuts.Filmstrip, editingPhoto) { workspace.toggleDock(DockPanel.Filmstrip) }
     bind(EditorShortcuts.LibraryDock, editingPhoto) { workspace.toggleDock(DockPanel.Library) }
     bind(EditorShortcuts.AdjustmentsDock, editingPhoto) { workspace.toggleDock(DockPanel.Adjustments) }
     bind(KeyStroke.getKeyStroke("ESCAPE"), {
-        workspace.layout.libraryPage == LibraryPage.Export || state.cropping || state.healingBrush ||
+        workspace.browsePresets || workspace.layout.libraryPage == LibraryPage.Export || state.cropping || state.healingBrush ||
             state.pickingWhiteBalance || state.comparison != Comparison.Off || state.cullPhotos != null ||
             state.photoFullscreen || state.settingsVisible || (!state.libraryVisible && !state.pattern && state.folder != null)
     }) {
         when {
             state.photoFullscreen -> toggleFullscreen()
             state.settingsVisible -> state.showSettings(false)
+            workspace.browsePresets -> workspace.closePresets()
             workspace.layout.libraryPage == LibraryPage.Export -> exportUi.close()
             state.cullPhotos != null -> state.endCulling()
             state.cropping -> state.cancelCrop()
@@ -2527,12 +2527,12 @@ internal class EditorState(
         return true
     }
 
-    fun applyEdits(selection: EditSelection, toMarked: Boolean) {
+    fun applyEdits(selection: EditSelection, toMarked: Boolean, historyLabel: String = "Apply settings") {
         val targets = if (toMarked) folderPhotos.filter { it.id in marked } else listOfNotNull(selected)
-        applyEdits(selection, targets)
+        applyEdits(selection, targets, historyLabel)
     }
 
-    fun applyEdits(selection: EditSelection, targets: List<Photo>) {
+    fun applyEdits(selection: EditSelection, targets: List<Photo>, historyLabel: String = "Apply settings") {
         if (!canModifyPhotos(targets) || selection.groups.isEmpty()) return
         val generation = folderGeneration
         applyingEdits = true
@@ -2562,7 +2562,7 @@ internal class EditorState(
                     for ((photo, diskRecipe) in loaded) {
                         // Selection and edits can change while the recipes are read.
                         val active = sessionFor(photo.id, diskRecipe)
-                        if (applyEditSelection(photo, active, selection, "Apply settings")) changed++
+                        if (applyEditSelection(photo, active, selection, historyLabel)) changed++
                     }
                     if (changed > 0) refreshViewport()
                     notice = when (changed) {

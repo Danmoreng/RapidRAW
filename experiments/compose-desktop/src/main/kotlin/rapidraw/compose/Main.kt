@@ -2249,6 +2249,19 @@ internal class EditorState(
         refreshViewport()
     }
 
+    fun resetSection(section: ToolSection, title: String) {
+        if (!canAdjust || cropping) return
+        val before = edit
+        val after = before.resetSection(section)
+        if (before == after) return
+        if (before.bm3d != after.bm3d) cancelBm3d()
+        if (comparison == Comparison.Before) comparison = Comparison.Off
+        val active = session
+        if (active != null) active.replace(active.current.copy(edit = after), "Reset ${title.lowercase()}")
+        else if (pattern) patternExposure = after.exposure
+        refreshViewport()
+    }
+
     fun reset() {
         if (cropping) return
         cancelBm3d()

@@ -2,6 +2,7 @@ package rapidraw.compose
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ContextMenuItem
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
@@ -96,6 +97,7 @@ internal fun Island(
 internal fun ToolPanel(
     section: ToolSection,
     workspace: WorkspaceUi,
+    state: EditorState,
     title: String = section.label,
     content: @Composable ColumnScope.() -> Unit,
 ) {
@@ -106,25 +108,31 @@ internal fun ToolPanel(
     val hovered by interactions.collectIsHoveredAsState()
 
     Column(Modifier.fillMaxWidth().clip(shape).background(colors.surface).border(1.dp, colors.outlineVariant, shape)) {
-        Row(
-            Modifier.fillMaxWidth().height(31.dp)
-                .background(if (hovered) colors.outlineVariant else colors.surfaceVariant)
-                .hoverable(interactions)
-                .clickable(role = Role.Button) { workspace.toggle(section) }
-                .semantics { stateDescription = if (expanded) "Expanded" else "Collapsed" }
-                .padding(horizontal = 9.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
+        val canReset = !state.cropping && state.edit.resetSection(section) != state.edit
+        WorkspaceContextArea(
+            items = { listOf(ContextMenuItem("Reset ${title.lowercase()}") { state.resetSection(section, title) }) },
+            enabled = canReset,
         ) {
-            Text(title, color = colors.onSurface, style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.SemiBold)
-            Canvas(Modifier.size(9.dp)) {
-                val color = colors.onSurfaceVariant
-                val start = if (expanded) Offset(0f, size.height * 0.35f) else Offset(size.width * 0.35f, 0f)
-                val mid = if (expanded) Offset(size.width / 2f, size.height * 0.70f) else Offset(size.width * 0.70f, size.height / 2f)
-                val end = if (expanded) Offset(size.width, start.y) else Offset(start.x, size.height)
-                drawLine(color, start, mid, strokeWidth = 1.4.dp.toPx(), cap = StrokeCap.Round)
-                drawLine(color, mid, end, strokeWidth = 1.4.dp.toPx(), cap = StrokeCap.Round)
+            Row(
+                Modifier.fillMaxWidth().height(31.dp)
+                    .background(if (hovered) colors.outlineVariant else colors.surfaceVariant)
+                    .hoverable(interactions)
+                    .clickable(role = Role.Button) { workspace.toggle(section) }
+                    .semantics { stateDescription = if (expanded) "Expanded" else "Collapsed" }
+                    .padding(horizontal = 9.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(title, color = colors.onSurface, style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold)
+                Canvas(Modifier.size(9.dp)) {
+                    val color = colors.onSurfaceVariant
+                    val start = if (expanded) Offset(0f, size.height * 0.35f) else Offset(size.width * 0.35f, 0f)
+                    val mid = if (expanded) Offset(size.width / 2f, size.height * 0.70f) else Offset(size.width * 0.70f, size.height / 2f)
+                    val end = if (expanded) Offset(size.width, start.y) else Offset(start.x, size.height)
+                    drawLine(color, start, mid, strokeWidth = 1.4.dp.toPx(), cap = StrokeCap.Round)
+                    drawLine(color, mid, end, strokeWidth = 1.4.dp.toPx(), cap = StrokeCap.Round)
+                }
             }
         }
         if (expanded) {

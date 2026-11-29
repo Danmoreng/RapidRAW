@@ -63,6 +63,7 @@ internal enum class EditorIcon(outline: String) {
     Compare("M3 5 H21 V19 H3 Z M12 3 V21 M6 8 V16 M15 15 H18"),
     Grid("M4 4 H20 V20 H4 Z M9.3 4 V20 M14.7 4 V20 M4 9.3 H20 M4 14.7 H20"),
     Clipping("M4 18 L12 4 L20 18 Z M12 9 V13 M12 15.5 H12.1"),
+    Pipette("M13 7 L17 11 M15 5 L18 8 M13 7 L7 13 L6 17 L10 16 L16 10 M6 18 L4 20"),
     Presets("M5 4 H19 V8 H5 Z M7 8 V20 H17 V8 M9 12 H15 M9 16 H15"),
     Crop("M6 3 V17 A1 1 0 0 0 7 18 H21 M3 6 H17 A1 1 0 0 1 18 7 V21"),
     Heal("M5 14 L14 5 A3.5 3.5 0 0 1 19 10 L10 19 A3.5 3.5 0 0 1 5 14 Z M8.5 10.5 L13.5 15.5 M10.5 8.5 L15.5 13.5"),

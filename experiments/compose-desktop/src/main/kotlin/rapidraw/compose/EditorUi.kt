@@ -1116,12 +1116,13 @@ private fun AdjustmentPanel(
                                 copy(adjustmentPage = item, expanded = groups)
                             }
                         },
-                        modifier = Modifier.semantics { contentDescription = "${item.label} adjustments" },
+                        modifier = Modifier.semantics {
+                            contentDescription = if (busy) "Detail adjustments, BM3D noise reduction is running"
+                                else "${item.label} adjustments"
+                        },
                     ) {
-                        FullLabelTooltip(if (busy) "BM3D noise reduction is running" else item.label) {
-                            Text(if (busy) "${item.label}…" else item.label, Modifier.padding(vertical = 8.dp),
-                                style = MaterialTheme.typography.labelSmall, maxLines = 1)
-                        }
+                        Text(if (busy) "${item.label}…" else item.label, Modifier.padding(vertical = 8.dp),
+                            style = MaterialTheme.typography.labelSmall, maxLines = 1)
                     }
                 }
             }
@@ -1154,14 +1155,14 @@ private fun AdjustmentPanel(
                     if (state.canAdjust) {
                         when (page) {
                             AdjustmentPage.Light ->
-                                ToolPanel(ToolSection.Basic, workspace) { BasicAdjustments(state, viewport.component, developed) }
+                                ToolPanel(ToolSection.Basic, workspace, state) { BasicAdjustments(state, viewport.component, developed) }
                             AdjustmentPage.Color -> {
                                 ColorAdjustments(state, canPickOnRaw = developed != null)
                                 ColorTools(state, workspace, viewport.component)
-                                ToolPanel(ToolSection.Lut, workspace) { LutPanel(state, viewport.component, chooseLut) }
+                                ToolPanel(ToolSection.Lut, workspace, state) { LutPanel(state, viewport.component, chooseLut) }
                             }
                             AdjustmentPage.Detail -> {
-                                ToolPanel(ToolSection.Bm3d, workspace) { Bm3dPanel(state) }
+                                ToolPanel(ToolSection.Bm3d, workspace, state) { Bm3dPanel(state) }
                                 SignedSlider("Clarity", edit.clarity, state::finishEdit) {
                                     state.changeEdit(state.edit.copy(clarity = it))
                                 }
@@ -1183,8 +1184,8 @@ private fun AdjustmentPanel(
                                     state::finishEdit) { state.changeEdit(state.edit.copy(colorNoiseReduction = it)) }
                             }
                             AdjustmentPage.Optics -> {
-                                if (developed != null) ToolPanel(ToolSection.Lens, workspace) { LensPanel(state, developed.lens) }
-                                ToolPanel(ToolSection.ChromaticAberration, workspace) {
+                                if (developed != null) ToolPanel(ToolSection.Lens, workspace, state) { LensPanel(state, developed.lens) }
+                                ToolPanel(ToolSection.ChromaticAberration, workspace, state) {
                                     SignedSlider("Red / Cyan", edit.chromaticAberrationRedCyan, state::finishEdit) {
                                         state.changeEdit(state.edit.copy(chromaticAberrationRedCyan = it))
                                     }
@@ -1192,7 +1193,7 @@ private fun AdjustmentPanel(
                                         state.changeEdit(state.edit.copy(chromaticAberrationBlueYellow = it))
                                     }
                                 }
-                                ToolPanel(ToolSection.Defringe, workspace) {
+                                ToolPanel(ToolSection.Defringe, workspace, state) {
                                     EditSlider("Purple fringing", edit.defringePurple, 0f..100f,
                                         SliderFormat.Number, state::finishEdit) {
                                         state.changeEdit(state.edit.copy(defringePurple = it))
@@ -1203,7 +1204,7 @@ private fun AdjustmentPanel(
                                     }
                                 }
                             }
-                            AdjustmentPage.Masks -> ToolPanel(ToolSection.Masks, workspace) {
+                            AdjustmentPage.Masks -> ToolPanel(ToolSection.Masks, workspace, state) {
                                     LocalMasksPanel(state, viewport.component)
                                 }
                         }
@@ -1266,8 +1267,8 @@ private fun BasicAdjustments(state: EditorState, photoViewport: Container, devel
 private fun ColorAdjustments(state: EditorState, canPickOnRaw: Boolean) {
     val edit = state.edit
     if (canPickOnRaw) {
-        Action("White balance picker", state::toggleWhiteBalancePicker,
-            enabled = state.canPickWhiteBalance, selected = state.pickingWhiteBalance)
+        EditorIconButton(EditorIcon.Pipette, "White balance picker", state::toggleWhiteBalancePicker,
+            enabled = state.canPickWhiteBalance, selected = state.pickingWhiteBalance, value = "White balance")
         if (state.pickingWhiteBalance) Detail("Click a neutral area in the photo.")
     }
     EditSlider("Temperature", edit.temperature, -100f..100f, SliderFormat.Signed, state::finishEdit, palette = SliderPalette.temperature) {

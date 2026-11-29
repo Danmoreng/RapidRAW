@@ -5,6 +5,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -22,6 +23,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.isPrimaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -29,17 +31,18 @@ import androidx.compose.ui.unit.dp
 import java.awt.Container
 import kotlin.math.abs
 import kotlin.math.hypot
+import kotlin.math.roundToInt
 
 @Composable
 internal fun ColorTools(state: EditorState, workspace: WorkspaceUi, photoViewport: Container) {
-    ToolPanel(ToolSection.Monochrome, workspace) { MonochromePanel(state, photoViewport) }
-    ToolPanel(ToolSection.Curves, workspace) { CurvePanel(state, workspace) }
+    ToolPanel(ToolSection.Monochrome, workspace, state) { MonochromePanel(state, photoViewport) }
+    ToolPanel(ToolSection.Curves, workspace, state) { CurvePanel(state, workspace) }
     if (state.edit.monochrome.enabled) {
-        ToolPanel(ToolSection.Mixer, workspace, "Black & white mixer") { MonochromeMixer(state, workspace, photoViewport) }
-        ToolPanel(ToolSection.Grading, workspace, "Toning") { MonochromeToningPanel(state, photoViewport) }
+        ToolPanel(ToolSection.Mixer, workspace, state, "Black & white mixer") { MonochromeMixer(state, workspace, photoViewport) }
+        ToolPanel(ToolSection.Grading, workspace, state, "Toning") { MonochromeToningPanel(state, photoViewport) }
     } else {
-        ToolPanel(ToolSection.Mixer, workspace) { MixerPanel(state, workspace, photoViewport) }
-        ToolPanel(ToolSection.Grading, workspace) { GradingPanel(state, photoViewport) }
+        ToolPanel(ToolSection.Mixer, workspace, state) { MixerPanel(state, workspace, photoViewport) }
+        ToolPanel(ToolSection.Grading, workspace, state) { GradingPanel(state, photoViewport) }
     }
 }
 
@@ -50,10 +53,10 @@ private fun CurvePanel(state: EditorState, workspace: WorkspaceUi) {
     val points = state.edit.curves[channel.ordinal].ifEmpty { CurveChannel.identity }
     val selection = selected?.takeIf { it in points.indices }
     val onChange = { value: List<CurvePoint> -> state.changeEdit(state.edit.withCurve(channel, value)) }
-    Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(3.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
         for (item in CurveChannel.entries) {
             Action(item.label, { workspace.update { copy(curveChannel = item) } },
-                selected = item == channel, description = "${item.name} curve")
+                selected = item == channel, description = "${item.label} curve")
         }
     }
     val colors = MaterialTheme.colorScheme
@@ -73,6 +76,7 @@ private fun CurvePanel(state: EditorState, workspace: WorkspaceUi) {
                 val hit = 9.dp.toPx()
                 awaitEachGesture {
                     val down = awaitFirstDown()
+                    if (!currentEvent.buttons.isPrimaryPressed) return@awaitEachGesture
                     val width = (size.width - inset * 2).coerceAtLeast(1f)
                     val height = (size.height - inset * 2).coerceAtLeast(1f)
                     fun input(position: Offset) = CurvePoint(
@@ -144,6 +148,10 @@ private fun CurvePanel(state: EditorState, workspace: WorkspaceUi) {
             drawCircle(line, 4.dp.toPx(), at)
             if (index != selection) drawCircle(colors.background, 2.5.dp.toPx(), at)
         }
+    }
+    selection?.let {
+        val point = points[it]
+        Detail("Input ${(point.x * 255f).roundToInt()}  ·  Output ${(point.y * 255f).roundToInt()}")
     }
     Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
         Action("Remove point", {

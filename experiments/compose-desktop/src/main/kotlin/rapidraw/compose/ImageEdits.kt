@@ -40,7 +40,7 @@ internal enum class RawProfile(val code: Float, val label: String, val canon: Bo
 internal data class CurvePoint(val x: Float, val y: Float)
 
 internal enum class CurveChannel(val label: String) {
-    Master("RGB"), Red("R"), Green("G"), Blue("B");
+    Master("RGB"), Red("Red"), Green("Green"), Blue("Blue");
 
     companion object {
         const val MAX_POINTS = 12
@@ -122,6 +122,29 @@ internal data class Edit(
 
     fun withMixer(color: MixerColor, value: MixerAdjustment): Edit =
         copy(mixer = mixer.mapIndexed { index, before -> if (index == color.ordinal) value else before })
+
+    fun resetSection(section: ToolSection): Edit = when (section) {
+        ToolSection.Basic -> copy(exposure = 0f, brightness = 0f, contrast = 0f,
+            highlights = 0f, shadows = 0f, whites = 0f, blacks = 0f)
+        ToolSection.Monochrome -> copy(monochrome = Monochrome(mix = monochrome.mix, toning = monochrome.toning))
+        ToolSection.Curves -> copy(curves = List(CurveChannel.entries.size) { emptyList() })
+        ToolSection.Mixer -> if (monochrome.enabled) {
+            copy(monochrome = monochrome.copy(mix = Monochrome().mix))
+        } else {
+            copy(mixer = List(MixerColor.entries.size) { MixerAdjustment() })
+        }
+        ToolSection.Grading -> if (monochrome.enabled) {
+            copy(monochrome = monochrome.copy(toning = MonochromeToning()))
+        } else {
+            copy(grading = ColorGrading())
+        }
+        ToolSection.Lut -> copy(lut = ColorLut())
+        ToolSection.Bm3d -> copy(bm3d = Bm3dSettings())
+        ToolSection.Lens -> copy(lensCorrections = 0)
+        ToolSection.ChromaticAberration -> copy(chromaticAberrationRedCyan = 0f, chromaticAberrationBlueYellow = 0f)
+        ToolSection.Defringe -> copy(defringePurple = 0f, defringeGreen = 0f)
+        ToolSection.Masks -> this
+    }
 
     fun native(): FloatArray {
         val values = FloatArray(NATIVE_LENGTH)

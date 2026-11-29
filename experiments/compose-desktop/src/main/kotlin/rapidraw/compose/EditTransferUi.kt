@@ -3,6 +3,12 @@ package rapidraw.compose
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -36,6 +42,32 @@ internal fun AdjustmentGroupChoices(
 }
 
 @Composable
+internal fun AdjustmentToolChoices(
+    groups: Set<AdjustmentGroup>,
+    available: Set<AdjustmentTool>,
+    checked: Set<AdjustmentTool>,
+    onChange: (Set<AdjustmentTool>) -> Unit,
+    enabled: Boolean = true,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    if (groups.isEmpty()) return
+    Action(if (expanded) "Hide individual tools" else "Choose individual tools…", { expanded = !expanded },
+        enabled = enabled, selected = expanded)
+    if (expanded) {
+        Column(Modifier.heightIn(max = 232.dp).verticalScroll(rememberScrollState()).padding(start = 8.dp)) {
+            for (group in AdjustmentGroup.entries.filter { it in groups }) {
+                Detail(group.label)
+                for (tool in AdjustmentTool.entries.filter { it.group == group && it in available }) {
+                    CompactCheckOption(tool.label, tool in checked, { value ->
+                        onChange(if (value) checked + tool else checked - tool)
+                    }, enabled)
+                }
+            }
+        }
+    }
+}
+
+@Composable
 internal fun TransferDialog(
     state: EditorState, mode: EditDialog, sourcePhoto: Photo? = null, targetPhotos: List<Photo>? = null,
     close: () -> Unit,
@@ -49,6 +81,10 @@ internal fun TransferDialog(
         })
     }
     var groups by remember(selection) { mutableStateOf(selection?.groups.orEmpty()) }
+    val availableGroups = if (applying) selection?.groups.orEmpty() else AdjustmentGroup.entries.toSet()
+    val availableTools = if (applying) selection?.selectedTools.orEmpty() else AdjustmentTool.inGroups(availableGroups)
+    var tools by remember(selection) { mutableStateOf(availableTools) }
+    val transfer = selection?.copy(groups = groups, tools = tools)
     var marked by remember(mode) { mutableStateOf(state.selected == null) }
     var problem by remember(mode) { mutableStateOf<String?>(null) }
 
@@ -71,9 +107,9 @@ internal fun TransferDialog(
         title = { Text(mode.label, style = MaterialTheme.typography.titleMedium) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                selection?.let { source ->
-                    AdjustmentGroupChoices(if (applying) source.groups else AdjustmentGroup.entries.toSet(),
-                        groups, { groups = it })
+                if (selection != null) {
+                    AdjustmentGroupChoices(availableGroups, groups, { groups = it })
+                    AdjustmentToolChoices(groups, availableTools, tools, { tools = it })
                 }
                 if (applying && targetPhotos == null) {
                     Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -89,13 +125,13 @@ internal fun TransferDialog(
         },
         confirmButton = {
             Action(if (applying) "Apply" else "Copy", {
-                selection?.copy(groups = groups)?.let { transfer ->
+                if (transfer != null) {
                     if (!applying) state.copyEdits(transfer)
                     else if (targetPhotos == null) state.applyEdits(transfer, marked)
                     else state.applyEdits(transfer, targetPhotos)
                     close()
                 }
-            }, enabled = selection != null && groups.isNotEmpty() && (!applying || eligibleTarget), primary = true)
+            }, enabled = transfer?.selectedTools?.isNotEmpty() == true && (!applying || eligibleTarget), primary = true)
         },
         dismissButton = { Action("Cancel", close) },
         containerColor = MaterialTheme.colorScheme.surface,

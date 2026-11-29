@@ -2547,7 +2547,7 @@ internal class EditorState(
         active.replace(current.copy(edit = next), label)
         if (photo.id == selected?.id) {
             session = active
-            if (AdjustmentGroup.Geometry in selection.groups) viewTransform = PreviewTransform()
+            if (selection.appliesGeometry) viewTransform = PreviewTransform()
             if (comparison == Comparison.Before) comparison = Comparison.Off
         }
         return true
@@ -2559,7 +2559,7 @@ internal class EditorState(
     }
 
     fun applyEdits(selection: EditSelection, targets: List<Photo>, historyLabel: String = "Apply settings") {
-        if (!canModifyPhotos(targets) || selection.groups.isEmpty()) return
+        if (!canModifyPhotos(targets) || selection.selectedTools.isEmpty()) return
         val generation = folderGeneration
         applyingEdits = true
         notice = null
@@ -3096,7 +3096,7 @@ internal class EditorState(
         val draft = cropDraft
         val active = if (draft == null) recipe else draft.applyTo(recipe)
         val shownComparison = comparison.takeUnless { cameraLoading || draft != null || preset != null } ?: Comparison.Off
-        val fitPreview = draft != null || preset?.groups?.contains(AdjustmentGroup.Geometry) == true
+        val fitPreview = draft != null || preset?.appliesGeometry == true
         viewport.update(ViewportState(
             image = pixels,
             denoised = denoised,

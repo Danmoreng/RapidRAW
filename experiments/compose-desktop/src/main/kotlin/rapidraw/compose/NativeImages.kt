@@ -118,8 +118,8 @@ interface PreviewLibrary : Library {
         renderer: Pointer, path: String, sourceKey: String, frame: Pointer?,
         edit: FloatArray, editLength: Long, healing: String, pixels: ByteArray, pixelLength: Long, dimensions: IntArray,
     ): Int
-    fun preset_load(path: String, edit: FloatArray, editLength: Long, groups: IntArray): Int
-    fun preset_save(path: String, edit: FloatArray, editLength: Long, groups: Int): Int
+    fun preset_load_v2(path: String, edit: FloatArray, editLength: Long, scope: IntArray): Int
+    fun preset_save_v2(path: String, edit: FloatArray, editLength: Long, groups: Int, tools: Int): Int
     fun export_capture_time(source: String, timestamp: ByteArray): Int
     fun raw_photo_metadata_v2(source: String, timestamp: ByteArray, values: DoubleArray, camera: ByteArray): Int
     fun raw_photo_details_json(source: String): Pointer?

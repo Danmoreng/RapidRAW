@@ -44,11 +44,15 @@ interface PreviewLibrary : Library {
     fun windows_choose_folder(owner: Pointer, title: String, initial: String?, accept: String,
         output: PointerByReference): Int
     fun windows_choose_lut(owner: Pointer, initial: String?, output: PointerByReference): Int
+    fun windows_save_photo(owner: Pointer, initial: String?, filename: String, extension: String,
+        output: PointerByReference): Int
     fun windows_free_folder(path: Pointer)
     fun windows_confirm_discard(owner: Pointer): Int
     fun photo_fullscreen_enter(window: Pointer): Pointer?
     fun photo_fullscreen_exit(state: Pointer): Int
     fun image_error(): String?
+    fun export_output_dimensions(edit: FloatArray, editLength: Long, width: Int, height: Int, edge: Int,
+        output: IntArray): Int
     fun catalog_open(path: String, installation: String): Pointer?
     fun catalog_close(catalog: Pointer)
     fun catalog_request(catalog: Pointer, request: String, output: PointerByReference): Int

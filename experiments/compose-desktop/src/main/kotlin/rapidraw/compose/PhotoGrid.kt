@@ -72,9 +72,9 @@ import kotlin.io.path.name
 
 @Composable
 internal fun PhotoGrid(
-    state: EditorState, workspace: WorkspaceUi, viewport: Container, modifier: Modifier,
+    state: EditorState, workspace: WorkspaceUi, exportUi: ExportUi, viewport: Container, modifier: Modifier,
     chooseFolder: () -> Unit, relinkCatalog: (CatalogRoot) -> Unit, backupCatalog: () -> Unit,
-    restoreCatalog: () -> Unit, showSettings: () -> Unit, showExport: () -> Unit,
+    restoreCatalog: () -> Unit, showSettings: () -> Unit, chooseExportDestination: (List<Photo>, ExportOptions) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val focus = remember { FocusRequester() }
@@ -99,8 +99,11 @@ internal fun PhotoGrid(
                     .background(colors.background).padding(7.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                LibraryPagePicker(workspace)
-                if (workspace.layout.libraryPage == LibraryPage.Info) {
+                LibraryPagePicker(workspace, exportUi::selectPage)
+                val page = workspace.layout.libraryPage
+                if (page == LibraryPage.Export) {
+                    ExportPanel(state, exportUi, viewport, Modifier.fillMaxWidth().weight(1f), chooseExportDestination)
+                } else if (page == LibraryPage.Info) {
                     val targets = when {
                         contentSearch -> listOfNotNull(state.semantic.selected)
                         catalogueScope != null -> catalogue.selection
@@ -177,7 +180,7 @@ internal fun PhotoGrid(
                         }
                     }
                 }
-                GallerySelectionBar(state, viewport, showExport)
+                GallerySelectionBar(state, viewport) { exportUi.open() }
             }
         }
     }
@@ -304,7 +307,7 @@ private fun GallerySelectionBar(state: EditorState, viewport: Container, showExp
             Action("Open editor", {
                 if (crossFolder) selectedPhoto?.let(state::openCataloguePhoto) else state.showLibrary(false)
             }, enabled = selectedPhoto != null && (!crossFolder || selectedPhoto.available) && !state.catalogImporting)
-            if (!search.visible) Action("Export…", showExport, enabled = state.canExport, primary = true)
+            Action("Export…", showExport, enabled = state.canExport, primary = true)
         }
     }
 }

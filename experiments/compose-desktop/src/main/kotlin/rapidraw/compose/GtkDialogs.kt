@@ -10,6 +10,7 @@ internal interface GtkDialogApi : Library {
     fun gtk_init_check(argc: Pointer?, argv: Pointer?): Int
     fun gtk_file_chooser_dialog_new(title: String, parent: Pointer?, action: Int, firstButton: String?): Pointer?
     fun gtk_file_chooser_set_current_folder(chooser: Pointer, folder: String): Int
+    fun gtk_file_chooser_set_current_name(chooser: Pointer, filename: String)
     fun gtk_file_chooser_get_filename(chooser: Pointer): Pointer?
     fun gtk_file_filter_new(): Pointer
     fun gtk_file_filter_set_name(filter: Pointer, name: String)
@@ -62,11 +63,17 @@ internal class GtkDialogs : PlatformDialogs {
     override fun chooseLut(owner: Pointer, initial: Path?): Path? =
         choosePath(owner, "Import LUT", initial, "_Import", openFile)
 
-    private fun choosePath(owner: Pointer, title: String, initial: Path?, accept: String, action: Int): Path? {
+    override fun savePhoto(owner: Pointer, initial: Path?, filename: String, extension: String): Path? =
+        choosePath(owner, "Save exported photo", initial, "_Save", saveFile, filename)
+
+    private fun choosePath(
+        owner: Pointer, title: String, initial: Path?, accept: String, action: Int, filename: String? = null,
+    ): Path? {
         val parent = NativeLong(Pointer.nativeValue(owner))
         val dialog = checkNotNull(gtk.gtk_file_chooser_dialog_new(title, null, action, null))
         try {
             initial?.let { gtk.gtk_file_chooser_set_current_folder(dialog, it.toString()) }
+            filename?.let { gtk.gtk_file_chooser_set_current_name(dialog, it) }
             if (action == openFile) {
                 val filter = gtk.gtk_file_filter_new()
                 gtk.gtk_file_filter_set_name(filter, "Color LUTs")
@@ -134,6 +141,7 @@ internal class GtkDialogs : PlatformDialogs {
 
     private companion object {
         const val openFile = 0
+        const val saveFile = 1
         const val selectFolder = 2
         const val warningMessage = 1
         const val noButtons = 0

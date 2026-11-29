@@ -70,7 +70,6 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -80,7 +79,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -124,7 +122,6 @@ import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
@@ -142,20 +139,15 @@ import java.awt.event.KeyEvent as AwtKeyEvent
 import java.awt.event.MouseEvent
 import java.awt.event.WindowAdapter
 import java.awt.event.WindowEvent
-import java.nio.file.FileAlreadyExistsException
-import java.time.LocalDateTime
 import java.util.Locale
 import javax.swing.SwingUtilities
 import kotlin.io.path.name
 import kotlin.math.abs
-import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private val matte = Color(photoMatteChannel, photoMatteChannel, photoMatteChannel)
-private val exportScrim = Color.Black.copy(alpha = 0.60f)
 private val dockHandleSize = 14.dp
 private val minimumLibraryWidth = 132.dp
 private val minimumAdjustmentWidth = 146.dp
@@ -167,9 +159,10 @@ internal fun EditorScreen(
     state: EditorState,
     viewport: NativeViewport,
     workspace: WorkspaceUi,
+    exportUi: ExportUi,
     chooseFolder: () -> Unit,
     chooseLut: () -> Unit,
-    chooseExportFolder: (ExportOptions) -> Unit,
+    chooseExportDestination: (List<Photo>, ExportOptions) -> Unit,
     relinkCatalog: (CatalogRoot) -> Unit,
     backupCatalog: () -> Unit,
     restoreCatalog: () -> Unit,
@@ -178,19 +171,13 @@ internal fun EditorScreen(
 ) {
     IslandsTheme {
         val colors = MaterialTheme.colorScheme
-        var showExport by remember { mutableStateOf(false) }
-        val exportOpen = showExport && state.canExport
+        val showExport = { exportUi.open() }
         val screenState = rememberSaveableStateHolder()
         val keyboardFocus = remember { FocusRequester() }
         val sliderValueFocus = remember { mutableStateOf<FocusRequester?>(null) }
         LaunchedEffect(state.photoFocusRequest) { keyboardFocus.requestFocus() }
         Column(
             modifier = Modifier.fillMaxSize().background(if (state.photoFullscreen) matte else colors.background)
-                .drawWithContent {
-                    drawContent()
-                    // The separately owned Windows dialog does not draw Material's scrim.
-                    if (exportOpen && Platform.isWindows()) drawRect(exportScrim)
-                }
                 .padding(if (state.photoFullscreen) 0.dp else 6.dp)
                 .onPreviewKeyEvent {
                     if (sliderValueFocus.value != null || it.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
@@ -199,26 +186,27 @@ internal fun EditorScreen(
                         state.photoFullscreen && key == Key.Escape -> toggleFullscreen()
                         state.settingsVisible && key == Key.Escape -> state.showSettings(false)
                         state.settingsVisible -> return@onPreviewKeyEvent false
-                        !showExport && state.cullPhotos != null && key == Key.Escape -> state.endCulling()
+                        workspace.layout.libraryPage == LibraryPage.Export && key == Key.Escape -> exportUi.close()
+                        state.cullPhotos != null && key == Key.Escape -> state.endCulling()
                         state.cropping && key == Key.Escape -> state.cancelCrop()
                         state.healingBrush && key == Key.Escape -> state.finishHealing()
                         (state.maskTool != null || state.selectedMask != null) && key == Key.Escape -> state.finishMasks()
                         state.pickingWhiteBalance && key == Key.Escape -> state.toggleWhiteBalancePicker()
                         state.cropping && key == Key.Enter -> state.applyCrop()
-                        !showExport && state.comparison != Comparison.Off && key == Key.Escape -> state.selectComparison(Comparison.Off)
-                        !showExport && !state.libraryVisible && !state.pattern && key == Key.Escape && state.folder != null ->
+                        state.comparison != Comparison.Off && key == Key.Escape -> state.selectComparison(Comparison.Off)
+                        !state.libraryVisible && !state.pattern && key == Key.Escape && state.folder != null ->
                             state.showLibrary(true)
-                        !showExport && key == Key.PageUp && state.canStep(-1) &&
+                        key == Key.PageUp && state.canStep(-1) &&
                             (!state.libraryVisible || state.catalogue.scope == null && !state.semantic.visible) -> state.step(-1)
-                        !showExport && key == Key.PageDown && state.canStep(1) &&
+                        key == Key.PageDown && state.canStep(1) &&
                             (!state.libraryVisible || state.catalogue.scope == null && !state.semantic.visible) -> state.step(1)
-                        !showExport && !state.libraryVisible && state.cullPhotos == null && !state.cropping &&
+                        !state.libraryVisible && state.cullPhotos == null && !state.cropping &&
                             it.isAltPressed && !it.isCtrlPressed && !it.isMetaPressed && !it.isShiftPressed &&
                             key in listOf(Key.DirectionLeft, Key.DirectionRight) -> {
                             val direction = if (key == Key.DirectionLeft) -1 else 1
                             if (state.canStep(direction)) state.step(direction)
                         }
-                        !showExport && !state.libraryVisible && state.cullPhotos == null && !state.cropping &&
+                        !state.libraryVisible && state.cullPhotos == null && !state.cropping &&
                             state.session != null && !it.isAltPressed && !it.isCtrlPressed &&
                             !it.isMetaPressed && !it.isShiftPressed && key in ratingKeys -> state.rate(ratingKeys.indexOf(key))
                         else -> return@onPreviewKeyEvent false
@@ -226,7 +214,7 @@ internal fun EditorScreen(
                     true
                 }
                 .onKeyEvent {
-                    if (showExport || state.settingsVisible || it.type != KeyEventType.KeyDown || it.isAltPressed ||
+                    if (state.settingsVisible || it.type != KeyEventType.KeyDown || it.isAltPressed ||
                         it.isMetaPressed || it.isShiftPressed) return@onKeyEvent false
                     if (state.libraryVisible && it.key == Key.A && it.isCtrlPressed) {
                         if (state.semantic.visible) return@onKeyEvent false
@@ -235,6 +223,10 @@ internal fun EditorScreen(
                         return@onKeyEvent true
                     }
                     if (it.isCtrlPressed) return@onKeyEvent false
+                    if (it.key == Key.E && !state.photoFullscreen && state.canExport) {
+                        showExport()
+                        return@onKeyEvent true
+                    }
                     val direction = when (it.key) {
                         Key.DirectionLeft -> -1
                         Key.DirectionRight -> 1
@@ -263,36 +255,32 @@ internal fun EditorScreen(
             } else if (state.settingsVisible) {
                 SettingsScreen(state, workspace, viewport.component, area, chooseModel) { state.showSettings(false) }
             } else if (culling != null) {
-                CullPanel(state, viewport, culling, Modifier.weight(1f).fillMaxWidth()) { showExport = true }
+                Row(area, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (workspace.layout.libraryPage == LibraryPage.Export) {
+                        Island(Modifier.width(230.dp).fillMaxHeight(), padding = 7.dp, spacing = 4.dp) {
+                            LibraryPagePicker(workspace, exportUi::selectPage)
+                            ExportPanel(state, exportUi, viewport.component, Modifier.fillMaxWidth().weight(1f),
+                                chooseExportDestination)
+                        }
+                    }
+                    CullPanel(state, viewport, culling, Modifier.weight(1f).fillMaxHeight(), showExport)
+                }
             } else if (state.libraryVisible) {
                 screenState.SaveableStateProvider("gallery") {
-                    PhotoGrid(state, workspace, viewport.component, area, chooseFolder,
-                        relinkCatalog, backupCatalog, restoreCatalog, showSettings) { showExport = true }
+                    PhotoGrid(state, workspace, exportUi, viewport.component, area, chooseFolder,
+                        relinkCatalog, backupCatalog, restoreCatalog, showSettings, chooseExportDestination)
                 }
             } else {
                 screenState.SaveableStateProvider("editor") {
                     CompositionLocalProvider(LocalSliderValueFocus provides sliderValueFocus) {
-                        EditorPanels(state, viewport, workspace, area, chooseFolder, chooseLut, { showExport = true },
-                            toggleFullscreen, showSettings)
+                        EditorPanels(state, viewport, workspace, exportUi, area, chooseFolder, chooseLut,
+                            chooseExportDestination, toggleFullscreen, showSettings)
                     }
                 }
             }
             if (!state.photoFullscreen) {
                 state.exportProgress?.let { progress -> ExportStatus(progress, state.exportCancelling, state::cancelExport) }
                 state.notice?.let { Detail(it) }
-            }
-        }
-        if (exportOpen) {
-            DisposableEffect(viewport) {
-                viewport.setModalDim(exportScrim.alpha)
-                onDispose { viewport.setModalDim(0f) }
-            }
-            ExportDialog(
-                state.exportOptions, state.exportCount, state.exportExampleSource, viewport.component,
-                close = { showExport = false },
-            ) { options ->
-                showExport = false
-                chooseExportFolder(options)
             }
         }
     }
@@ -348,8 +336,9 @@ private fun EditorCommandBar(
 
 @Composable
 private fun EditorPanels(
-    state: EditorState, viewport: NativeViewport, workspace: WorkspaceUi, modifier: Modifier,
-    chooseFolder: () -> Unit, chooseLut: () -> Unit, showExport: () -> Unit, toggleFullscreen: () -> Unit,
+    state: EditorState, viewport: NativeViewport, workspace: WorkspaceUi, exportUi: ExportUi, modifier: Modifier,
+    chooseFolder: () -> Unit, chooseLut: () -> Unit, chooseExportDestination: (List<Photo>, ExportOptions) -> Unit,
+    toggleFullscreen: () -> Unit,
     showSettings: () -> Unit,
 ) {
     val libraryOpen = DockPanel.Library !in workspace.layout.hiddenDocks
@@ -382,8 +371,8 @@ private fun EditorPanels(
         val handle = Modifier.width(dockHandleSize).fillMaxHeight()
 
         Row(Modifier.fillMaxSize()) {
-            if (libraryOpen) LibraryPanel(state, workspace, viewport.component,
-                Modifier.width(libraryWidth).fillMaxHeight(), chooseFolder, showSettings)
+            if (libraryOpen) LibraryPanel(state, workspace, exportUi, viewport.component,
+                Modifier.width(libraryWidth).fillMaxHeight(), chooseFolder, showSettings, chooseExportDestination)
             val libraryLimit = (availablePanelsWidth - adjustmentWidth).coerceAtLeast(minimumLibraryWidth)
             DockHandle(DockPanel.Library, workspace, handle, libraryWidth, minimumLibraryWidth..libraryLimit, startResize) { width ->
                 workspace.update { copy(libraryWidth = width.value) }
@@ -392,7 +381,7 @@ private fun EditorPanels(
                 val maxFilmstripHeight = (maxHeight * 0.45f)
                     .coerceIn(filmstripHeightRange.start.dp, filmstripHeightRange.endInclusive.dp)
                 Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    PreviewPanel(state, viewport, Modifier.weight(1f).fillMaxWidth(), showExport, toggleFullscreen)
+                    PreviewPanel(state, viewport, Modifier.weight(1f).fillMaxWidth(), { exportUi.open() }, toggleFullscreen)
                     if (state.photos.isNotEmpty()) FilmstripDock(state, workspace, viewport.component, maxFilmstripHeight)
                 }
             }
@@ -503,15 +492,19 @@ private fun DockHandle(
 
 @Composable
 private fun LibraryPanel(
-    state: EditorState, workspace: WorkspaceUi, photoViewport: Container, modifier: Modifier, chooseFolder: () -> Unit,
-    showSettings: () -> Unit,
+    state: EditorState, workspace: WorkspaceUi, exportUi: ExportUi, photoViewport: Container, modifier: Modifier,
+    chooseFolder: () -> Unit, showSettings: () -> Unit,
+    chooseExportDestination: (List<Photo>, ExportOptions) -> Unit,
 ) {
     Island(modifier, padding = 7.dp, spacing = 4.dp) {
         if (!state.pattern) {
-            LibraryPagePicker(workspace)
-            if (workspace.layout.libraryPage == LibraryPage.Info) {
-                PhotoInfoPanel(state, state.markedPhotos.ifEmpty { listOfNotNull(state.selected) }, photoViewport,
-                    Modifier.fillMaxWidth().weight(1f))
+            LibraryPagePicker(workspace, exportUi::selectPage)
+            val page = workspace.layout.libraryPage
+            if (page != LibraryPage.Sources) {
+                val content = Modifier.fillMaxWidth().weight(1f)
+                if (page == LibraryPage.Info) PhotoInfoPanel(state,
+                    state.markedPhotos.ifEmpty { listOfNotNull(state.selected) }, photoViewport, content)
+                else ExportPanel(state, exportUi, photoViewport, content, chooseExportDestination)
                 return@Island
             }
         }
@@ -1179,176 +1172,6 @@ private fun ColorAdjustments(state: EditorState, canPickOnRaw: Boolean) {
     EditSlider("Saturation", edit.saturation, -100f..100f, SliderFormat.Signed, state::finishEdit) {
         state.changeEdit(state.edit.copy(saturation = it))
     }
-}
-
-@Composable
-@OptIn(ExperimentalComposeUiApi::class)
-private fun ExportDialog(
-    initial: ExportOptions,
-    count: Int,
-    exampleSource: PhotoId?,
-    photoViewport: Container,
-    close: () -> Unit,
-    submit: (ExportOptions) -> Unit,
-) {
-    val scope = rememberCoroutineScope()
-    var options by remember { mutableStateOf(initial) }
-    var size by remember { mutableStateOf(initial.longestEdge.takeIf { it > 0 }?.toString().orEmpty()) }
-    var presets by remember { mutableStateOf(emptyList<String>()) }
-    var presetName by remember { mutableStateOf<String?>(null) }
-    var presetsOpen by remember { mutableStateOf(false) }
-    var tokensOpen by remember { mutableStateOf(false) }
-    var metadataOpen by remember { mutableStateOf(false) }
-    var working by remember { mutableStateOf(false) }
-    var presetMessage by remember { mutableStateOf<String?>(null) }
-    var captureTime by remember { mutableStateOf<LocalDateTime?>(null) }
-    val edge = size.toIntOrNull()
-    val validSize = size.isEmpty() || (edge != null && edge > 0)
-    val template = ExportNameTemplate.parse(options.filenameTemplate)
-    val valid = validSize && template != null
-    val current = options.copy(longestEdge = edge ?: 0)
-    LaunchedEffect(Unit) {
-        runCatching { withContext(Dispatchers.IO) { ExportPresets.names() } }
-            .onSuccess { presets = it }
-            .onFailure { presetMessage = "Could not read export presets." }
-    }
-    val needsCaptureTime = template?.needsCaptureTime == true
-    LaunchedEffect(exampleSource, needsCaptureTime) {
-        captureTime = if (exampleSource != null && needsCaptureTime) {
-            runCatching { withContext(Dispatchers.IO) { exportCaptureTime(exampleSource.source) } }.getOrNull()
-        } else null
-    }
-
-    val shape = RoundedCornerShape(10.dp)
-    AlertDialog(
-        onDismissRequest = close,
-        modifier = Modifier.border(1.dp, Color.White.copy(alpha = 0.14f), shape),
-        shape = shape,
-        properties = DialogProperties(scrimColor = exportScrim, animateTransition = false),
-        title = { PanelTitle(if (count == 1) "Export photo" else "Export $count photos") },
-        text = {
-            val refit = LocalAlertDialogRefit.current
-            val showPresetName = presetName != null
-            LaunchedEffect(refit, options.format, showPresetName, presetMessage, template != null) {
-                refit?.invoke()
-            }
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Box {
-                        Action("Presets ▾", { presetsOpen = true }, enabled = presets.isNotEmpty() && !working)
-                        EditorDropdown(presetsOpen, { presetsOpen = false }, photoViewport, Modifier.widthIn(min = 145.dp)) {
-                            for (name in presets) {
-                                EditorDropdownItem(name, selected = false) {
-                                    presetsOpen = false
-                                    working = true
-                                    scope.launch {
-                                        runCatching { withContext(Dispatchers.IO) { ExportPresets.load(name) } }
-                                            .onSuccess { saved ->
-                                                options = saved
-                                                size = saved.longestEdge.takeIf { it > 0 }?.toString().orEmpty()
-                                                presetMessage = null
-                                            }.onFailure { presetMessage = it.message ?: "Could not load export preset." }
-                                        working = false
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    Action("Save preset…", { presetName = "" }, enabled = valid && !working && presetName == null)
-                }
-                presetName?.let { name ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedTextField(name, { presetName = it }, Modifier.weight(1f),
-                            label = { Text("Preset name") }, singleLine = true, enabled = !working)
-                        Action("Cancel", { presetName = null }, enabled = !working)
-                        Action("Save", {
-                            working = true
-                            scope.launch {
-                                runCatching {
-                                    withContext(Dispatchers.IO) {
-                                        ExportPresets.save(name, current)
-                                        ExportPresets.names()
-                                    }
-                                }.onSuccess {
-                                    presets = it
-                                    presetName = null
-                                    presetMessage = null
-                                }.onFailure {
-                                    presetMessage = if (it is FileAlreadyExistsException) "A preset with that name already exists."
-                                        else it.message ?: "Could not save export preset."
-                                }
-                                working = false
-                            }
-                        }, enabled = valid && Presets.validName(name) && !working)
-                    }
-                }
-                presetMessage?.let { Detail(it, error = true) }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Action("JPEG", { options = options.copy(format = ExportFormat.Jpeg) }, selected = options.format == ExportFormat.Jpeg)
-                    Action("16-bit TIFF", { options = options.copy(format = ExportFormat.Tiff) }, selected = options.format == ExportFormat.Tiff)
-                }
-                OutlinedTextField(
-                    value = size,
-                    onValueChange = { if (it.all(Char::isDigit)) size = it },
-                    label = { Text("Longest edge (px)") },
-                    placeholder = { Text("Original size") },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    isError = !validSize,
-                )
-                if (options.format == ExportFormat.Jpeg) {
-                    EditSlider("JPEG quality", options.jpegQuality.toFloat(), 1f..100f, SliderFormat.Number, {},
-                        defaultValue = defaultJpegQuality.toFloat()) {
-                        options = options.copy(jpegQuality = it.roundToInt())
-                    }
-                }
-                Detail("Export noise reduction for photos without editor BM3D")
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Action("Off", { options = options.copy(denoise = false) }, selected = !options.denoise)
-                    Action("BM3D", { options = options.copy(denoise = true) }, selected = options.denoise)
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(
-                        options.filenameTemplate, { options = options.copy(filenameTemplate = it) },
-                        Modifier.weight(1f), label = { Text("Filename template") }, singleLine = true,
-                        isError = template == null,
-                    )
-                    Box {
-                        Action("Insert token ▾", { tokensOpen = true })
-                        EditorDropdown(tokensOpen, { tokensOpen = false }, photoViewport, Modifier.width(175.dp)) {
-                            for (token in ExportNameTemplate.tokenNames) {
-                                EditorDropdownItem("{$token}", selected = false) {
-                                    val suffix = "{$token}"
-                                    val pattern = options.filenameTemplate
-                                    options = options.copy(filenameTemplate = if (pattern.isEmpty()) suffix else "${pattern}_$suffix")
-                                    tokensOpen = false
-                                }
-                            }
-                        }
-                    }
-                }
-                val example = template?.stem(exampleSource?.exportStem ?: "4T1A0277", 1, count, captureTime)
-                if (example != null) Detail("${example}.${options.format.extension}")
-                else Detail("Use a filename without path separators and choose tokens from the list.", error = true)
-                Box {
-                    Action("Metadata · ${options.metadata.label} ▾", { metadataOpen = true })
-                    EditorDropdown(metadataOpen, { metadataOpen = false }, photoViewport, Modifier.width(154.dp)) {
-                        for (policy in ExportMetadata.entries) {
-                            EditorDropdownItem(policy.label, selected = options.metadata == policy) {
-                                options = options.copy(metadata = policy)
-                                metadataOpen = false
-                            }
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            Action("Choose folder…", { submit(current) }, enabled = valid && !working, primary = true)
-        },
-        dismissButton = { Action("Cancel", close) },
-        containerColor = MaterialTheme.colorScheme.surface,
-    )
 }
 
 @Composable

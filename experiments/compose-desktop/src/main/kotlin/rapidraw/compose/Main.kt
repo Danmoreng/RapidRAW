@@ -77,7 +77,12 @@ fun main(args: Array<String>) {
 
 internal enum class ExportFormat(val extension: String, val code: Int) {
     Jpeg("jpg", 0),
-    Tiff("tiff", 1),
+    Tiff("tiff", 1);
+
+    fun acceptsExtension(suffix: String): Boolean = when (this) {
+        Jpeg -> suffix.equals("jpg", true) || suffix.equals("jpeg", true)
+        Tiff -> suffix.equals("tiff", true) || suffix.equals("tif", true)
+    }
 }
 
 private fun enterPhotoFullscreen(window: JFrame): () -> Unit {
@@ -127,6 +132,7 @@ private fun openEditor(initialFolder: Path?, layout: WorkspaceLayout, pattern: B
     )
     state = EditorState(viewport, pattern, defaults)
     val workspace = WorkspaceUi(layout)
+    val exportUi = ExportUi(workspace)
     var restoreFullscreen: (() -> Unit)? = null
     fun layoutWindow() {
         if (!window.isDisplayable) return
@@ -168,9 +174,23 @@ private fun openEditor(initialFolder: Path?, layout: WorkspaceLayout, pattern: B
         val target = state.selected?.id
         if (target != null) dialogs.chooseLut(state.folder) { state.importLut(target, it) }
     }
-    val exportFolder: (ExportOptions) -> Unit = { options ->
+    val chooseExportDestination: (List<Photo>, ExportOptions) -> Unit = { photos, options ->
         EventQueue.invokeLater {
-            dialogs.chooseFolder("Choose export folder", state.folder, "_Choose") { state.export(it, options) }
+            val initial = state.lastExportDirectory ?: photos.firstOrNull()?.path?.parent ?: state.folder
+            val photo = photos.singleOrNull()
+            if (photo == null) {
+                dialogs.chooseFolder("Choose export folder", initial, "_Choose") { state.exportTo(it, options, photos) }
+            } else {
+                val naming = checkNotNull(ExportNameTemplate.parse(ExportNameTemplate.DEFAULT))
+                val stem = naming.stem(photo.id.exportStem, 1, 1, null)
+                val format = options.format
+                dialogs.savePhoto(initial, "$stem.${format.extension}", format.extension) { selected ->
+                    val name = selected.fileName.toString()
+                    val target = if (format.acceptsExtension(name.substringAfterLast('.', ""))) selected
+                        else selected.resolveSibling("$name.${format.extension}")
+                    state.exportTo(target, options, photos, saveFile = true)
+                }
+            }
         }
     }
     val relinkCatalog: (CatalogRoot) -> Unit = { root ->
@@ -201,7 +221,7 @@ private fun openEditor(initialFolder: Path?, layout: WorkspaceLayout, pattern: B
         background = windowBackground
         setContent {
             PlatformAlertDialogs {
-                EditorScreen(state, viewport, workspace, chooseFolder, chooseLut, exportFolder, relinkCatalog,
+                EditorScreen(state, viewport, workspace, exportUi, chooseFolder, chooseLut, chooseExportDestination, relinkCatalog,
                     backupCatalog, restoreCatalog, chooseModel, toggleFullscreen)
             }
         }
@@ -237,17 +257,20 @@ private fun openEditor(initialFolder: Path?, layout: WorkspaceLayout, pattern: B
     bind("released B", { !dialogs.active && editorOrGallery() && !state.libraryVisible && state.cullPhotos == null && state.canCompare },
         state::toggleBeforeAfter)
     bind("F", { !dialogs.active && (state.photoFullscreen || state.canShowPhotoFullscreen) }, toggleFullscreen)
+    bind("E", { !dialogs.active && editorOrGallery() && state.canExport }) { exportUi.open() }
     val docksVisible = { editorOrGallery() && !state.libraryVisible && state.cullPhotos == null && !dialogs.active }
     bind("released F6", docksVisible) { workspace.toggleDock(DockPanel.Filmstrip) }
     bind("released F7", docksVisible) { workspace.toggleDock(DockPanel.Library) }
     bind("released F8", docksVisible) { workspace.toggleDock(DockPanel.Adjustments) }
     bind("ESCAPE", {
-        state.cropping || state.healingBrush || state.pickingWhiteBalance || state.comparison != Comparison.Off || state.cullPhotos != null ||
+        workspace.layout.libraryPage == LibraryPage.Export || state.cropping || state.healingBrush ||
+            state.pickingWhiteBalance || state.comparison != Comparison.Off || state.cullPhotos != null ||
             state.photoFullscreen || state.settingsVisible || (!state.libraryVisible && !state.pattern && state.folder != null)
     }) {
         when {
             state.photoFullscreen -> toggleFullscreen()
             state.settingsVisible -> state.showSettings(false)
+            workspace.layout.libraryPage == LibraryPage.Export -> exportUi.close()
             state.cullPhotos != null -> state.endCulling()
             state.cropping -> state.cancelCrop()
             state.healingBrush -> state.finishHealing()
@@ -537,7 +560,7 @@ internal class EditorState(
         private set
     var exportCancelling by mutableStateOf(false)
         private set
-    var exportOptions by mutableStateOf(ExportOptions())
+    var lastExportDirectory: Path? = null
         private set
     var saving by mutableStateOf(false)
         private set
@@ -579,15 +602,30 @@ internal class EditorState(
     }
     private fun exportPhotos(): List<Photo> = when {
         cullFromCatalogue -> cullPhotos.orEmpty()
+        libraryVisible && semantic.visible -> listOfNotNull(semantic.selected.takeUnless { semantic.searching })
         libraryVisible && catalogue.scope != null && !semantic.visible ->
             if (catalogue.loading && catalogue.nextOffset == null) emptyList() else catalogue.selection
         marked.isEmpty() -> listOfNotNull(selected)
         else -> markedPhotos
     }
-    val exportCount: Int get() = exportPhotos().size
-    val exportExampleSource: PhotoId? get() = exportPhotos().firstOrNull()?.id
-    val canExport: Boolean get() = !catalogImporting && exportProgress == null && !bm3dRunning && !changingCopies && !cropping &&
-        exportPhotos().let { it.isNotEmpty() && it.all(Photo::editable) }
+    fun exportTargets(): List<Photo> = exportPhotos().let {
+        if (cullFromCatalogue || libraryVisible && (catalogue.scope != null || semantic.visible)) it
+        else photoSort.order(it, photoMetadata)
+    }
+    fun canExport(photos: List<Photo>) = !catalogImporting && exportProgress == null && !bm3dRunning &&
+        !changingCopies && !cropping && photos.isNotEmpty() && photos.all(Photo::editable)
+    val canExport: Boolean get() = canExport(exportPhotos())
+
+    fun exportDimensions(photo: Photo, edge: Int): String? {
+        val source = if (cullPhotos != null) cullLoads[photo.path]?.getOrNull()?.image
+            else pixels.takeIf { selected?.id == photo.id }
+        val width = source?.sourceWidth ?: return null
+        val height = source.sourceHeight
+        val edit = sessions[photo.id]?.current?.edit ?: return null
+        val result = IntArray(2)
+        val code = nativeImages.export_output_dimensions(edit.native(), Edit.NATIVE_LENGTH.toLong(), width, height, edge, result)
+        return if (code == 0) "${result[0]} × ${result[1]} px" else null
+    }
     val hasUnsavedEdits: Boolean get() = sessions.values.any { it.current != it.saved }
     val previewLabel: String? get() = when {
         camera -> "Camera JPEG reference"
@@ -2334,16 +2372,14 @@ internal class EditorState(
         }
     }
 
-    fun export(destination: Path, options: ExportOptions) {
-        if (!canExport) return
-        val template = ExportNameTemplate.parse(options.filenameTemplate) ?: return
-        val selection = exportPhotos()
-        val photos = if (cullFromCatalogue || libraryVisible && catalogue.scope != null) selection
-            else photoSort.order(selection, photoMetadata)
+    fun exportTo(destination: Path, options: ExportOptions, photos: List<Photo>, saveFile: Boolean = false) {
+        if (!canExport(photos) || saveFile && photos.size != 1) return
+        val template = ExportNameTemplate.parse(if (saveFile) ExportNameTemplate.DEFAULT else options.filenameTemplate) ?: return
+        val parent = if (saveFile) destination.parent else destination
         val snapshots = photos.map { it to sessions[it.id]?.current }
         val request = ExportRequest(processing.mode)
         exportRequest = request
-        exportOptions = options
+        lastExportDirectory = parent
         exportProgress = ExportProgress(0, snapshots.size)
         exportCancelling = false
         notice = null
@@ -2351,7 +2387,10 @@ internal class EditorState(
         var failure: Throwable? = null
         io.launch {
             failure = runCatching {
-                require(Files.isDirectory(destination)) { "Choose an existing export folder." }
+                require(Files.isDirectory(parent)) { "Choose an existing export folder." }
+                if (saveFile) check(!Files.exists(destination, LinkOption.NOFOLLOW_LINKS)) {
+                    "${destination.fileName} already exists. Choose a different name."
+                }
                 for ((index, entry) in snapshots.withIndex()) {
                     val (photo, cached) = entry
                     val id = photo.id
@@ -2365,12 +2404,17 @@ internal class EditorState(
                         check(photo.catalogVersion == null || saved.version != null) { "The catalogue location changed." }
                         cached ?: saved.recipe
                     } else cached
-                    val time = if (template.needsCaptureTime) exportCaptureTime(source) else null
-                    val stem = template.stem(id.exportStem, index + 1, snapshots.size, time)
-                    val format = options.format
-                    var target = destination.resolve("$stem.${format.extension}")
-                    var suffix = 1
-                    while (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) target = destination.resolve("${stem}_${suffix++}.${format.extension}")
+                    val target = if (saveFile) destination else {
+                        val time = if (template.needsCaptureTime) exportCaptureTime(source) else null
+                        val stem = template.stem(id.exportStem, index + 1, snapshots.size, time)
+                        val extension = options.format.extension
+                        var candidate = destination.resolve("$stem.$extension")
+                        var suffix = 1
+                        while (Files.exists(candidate, LinkOption.NOFOLLOW_LINKS)) {
+                            candidate = destination.resolve("${stem}_${suffix++}.$extension")
+                        }
+                        candidate
+                    }
                     request.write(source, target, effective, options)
                     completed++
                 }

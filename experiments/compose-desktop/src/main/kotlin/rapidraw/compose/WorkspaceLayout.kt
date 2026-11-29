@@ -29,7 +29,7 @@ internal enum class DockPanel(val label: String) {
     Library("library"), Adjustments("adjustments"), Filmstrip("filmstrip"),
 }
 
-internal enum class LibraryPage(val label: String) { Sources("Sources"), Info("Info") }
+internal enum class LibraryPage(val label: String) { Sources("Sources"), Info("Info"), Export("Export") }
 
 internal enum class GalleryThumbnailSize(val label: String, val width: Int, val height: Int) {
     Small("Small thumbnails", 120, 93),

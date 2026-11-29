@@ -11,6 +11,7 @@ import java.util.concurrent.Executors
 internal interface PlatformDialogs {
     fun chooseFolder(owner: Pointer, title: String, initial: Path?, accept: String): Path?
     fun chooseLut(owner: Pointer, initial: Path?): Path?
+    fun savePhoto(owner: Pointer, initial: Path?, filename: String, extension: String): Path?
     fun confirmDiscard(owner: Pointer): Boolean
 }
 
@@ -29,6 +30,10 @@ internal class SystemDialogs(private val owner: Window, private val onError: (St
 
     fun chooseLut(initial: Path?, onSelect: (Path) -> Unit) {
         request({ parent -> platform.chooseLut(parent, initial) }) { it?.let(onSelect) }
+    }
+
+    fun savePhoto(initial: Path?, filename: String, extension: String, onSelect: (Path) -> Unit) {
+        request({ parent -> platform.savePhoto(parent, initial, filename, extension) }) { it?.let(onSelect) }
     }
 
     fun confirmDiscard(onDiscard: () -> Unit) {

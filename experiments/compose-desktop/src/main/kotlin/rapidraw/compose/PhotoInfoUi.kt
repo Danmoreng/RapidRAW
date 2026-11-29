@@ -32,10 +32,10 @@ private val photoInfoDispatcher = Dispatchers.IO.limitedParallelism(1)
 private data class LoadedInfo(val details: PhotoInfoMetadata, val basic: PhotoMetadata?)
 
 @Composable
-internal fun LibraryPagePicker(workspace: WorkspaceUi) {
+internal fun LibraryPagePicker(workspace: WorkspaceUi, onSelect: (LibraryPage) -> Unit) {
     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         for (page in LibraryPage.entries) {
-            Action(page.label, { workspace.update { copy(libraryPage = page) } }, selected = workspace.layout.libraryPage == page)
+            Action(page.label, { onSelect(page) }, selected = workspace.layout.libraryPage == page)
         }
     }
 }

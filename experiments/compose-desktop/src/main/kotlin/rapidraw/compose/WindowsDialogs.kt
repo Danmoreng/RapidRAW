@@ -11,6 +11,9 @@ internal class WindowsDialogs : PlatformDialogs {
     override fun chooseLut(owner: Pointer, initial: Path?): Path? =
         selectPath { nativeImages.windows_choose_lut(owner, initial?.toString(), it) }
 
+    override fun savePhoto(owner: Pointer, initial: Path?, filename: String, extension: String): Path? =
+        selectPath { nativeImages.windows_save_photo(owner, initial?.toString(), filename, extension, it) }
+
     private fun selectPath(choose: (PointerByReference) -> Int): Path? {
         val result = PointerByReference()
         checkNative(choose(result), "Could not open the Windows file chooser.")

@@ -125,6 +125,28 @@ pub(crate) fn fit_longest_edge(width: u32, height: u32, edge: u32) -> (u32, u32)
     (scale(width), scale(height))
 }
 
+#[unsafe(no_mangle)]
+unsafe extern "C" fn export_output_dimensions(
+    edit: *const f32,
+    edit_length: usize,
+    width: u32,
+    height: u32,
+    edge: u32,
+    output: *mut [u32; 2],
+) -> c_int {
+    ffi_result(1, || {
+        ensure!(
+            !output.is_null() && width > 0 && height > 0 && !edit.is_null() && Edit::accepts_length(edit_length),
+            "Invalid source dimensions or edit."
+        );
+        let edit = unsafe { Edit::read_wire(edit, edit_length)? };
+        let (width, height) = edit.output_size(width, height);
+        let (width, height) = fit_longest_edge(width, height, edge);
+        unsafe { *output = [width, height] };
+        Ok(0)
+    })
+}
+
 fn export(
     source: &Path,
     destination: &Path,

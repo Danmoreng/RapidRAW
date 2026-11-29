@@ -9,8 +9,9 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::UI::Shell::{
     Common::COMDLG_FILTERSPEC, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR,
-    FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, FileOpenDialog,
-    IFileOpenDialog, IShellItem, SHCreateItemFromParsingName, SIGDN_FILESYSPATH,
+    FOS_OVERWRITEPROMPT, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, FileOpenDialog, FileSaveDialog,
+    IFileDialog, IFileOpenDialog, IFileSaveDialog, IShellItem, SHCreateItemFromParsingName,
+    SIGDN_FILESYSPATH,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_YESNO, MessageBoxW,
@@ -61,6 +62,12 @@ fn choose_path(
         }
         dialog.SetTitle(PCWSTR(wide(title).as_ptr()))?;
         dialog.SetOkButtonLabel(PCWSTR(wide(accept).as_ptr()))?;
+        show_path(&dialog, owner, initial)
+    }
+}
+
+fn show_path(dialog: &IFileDialog, owner: HWND, initial: Option<&str>) -> Result<Option<CString>> {
+    unsafe {
         if let Some(initial) = initial {
             let folder: windows::core::Result<IShellItem> =
                 SHCreateItemFromParsingName(PCWSTR(wide(initial).as_ptr()), None);
@@ -81,6 +88,39 @@ fn choose_path(
         CoTaskMemFree(Some(path.0.cast()));
         Ok(Some(CString::new(value?)?))
     }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn windows_save_photo(
+    owner: *mut c_void,
+    initial: *const c_char,
+    filename: *const c_char,
+    extension: *const c_char,
+    output: *mut *mut c_char,
+) -> c_int {
+    ffi_result(1, || {
+        ensure!(!owner.is_null() && !output.is_null(), "The save dialog has no owner.");
+        let initial = (!initial.is_null())
+            .then(|| unsafe { ffi_string(initial) })
+            .transpose()?;
+        let filename = unsafe { ffi_string(filename)? };
+        let extension = unsafe { ffi_string(extension)? };
+        let _com = Apartment::open()?;
+        let selected = unsafe {
+            let dialog: IFileSaveDialog =
+                CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER)?;
+            dialog.SetOptions(
+                (dialog.GetOptions()? & !FOS_OVERWRITEPROMPT) |
+                FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR,
+            )?;
+            dialog.SetTitle(w!("Save exported photo"))?;
+            dialog.SetFileName(PCWSTR(wide(filename).as_ptr()))?;
+            dialog.SetDefaultExtension(PCWSTR(wide(extension).as_ptr()))?;
+            show_path(&dialog, HWND(owner), initial)?
+        };
+        unsafe { *output = selected.map_or(ptr::null_mut(), CString::into_raw) };
+        Ok(0)
+    })
 }
 
 #[unsafe(no_mangle)]

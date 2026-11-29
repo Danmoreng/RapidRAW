@@ -40,93 +40,29 @@ internal enum class EditDialog(val label: String) {
 }
 
 @Composable
-internal fun EditMenu(
-    state: EditorState, photoViewport: Container, iconButton: Boolean = false,
-    openRequest: Int = 0, showTrigger: Boolean = true, presetsOnly: Boolean = false,
-) {
-    var open by remember { mutableStateOf(false) }
+internal fun PresetMenu(state: EditorState, workspace: WorkspaceUi, viewport: Container) {
     val currentPhoto = state.selected?.id
-    var browsePresets by remember(currentPhoto) { mutableStateOf(false) }
-    var dialog by remember { mutableStateOf<EditDialog?>(null) }
-    var removeCopy by remember { mutableStateOf<PhotoId?>(null) }
-    var cameraDefaults by remember { mutableStateOf(false) }
-    val enabled = state.canCopyEdits || state.canApplyEdits || state.canSaveAll || state.canCreateCopy
-    LaunchedEffect(openRequest) { if (openRequest > 0) open = true }
+    var dialog by remember(currentPhoto) { mutableStateOf<EditDialog?>(null) }
+    DisposableEffect(workspace) { onDispose { workspace.browsePresets = false } }
     Box {
-        val toggleMenu = {
-            if (browsePresets) browsePresets = false else open = !open
-        }
-        if (presetsOnly) {
-            EditorIconButton(EditorIcon.Presets, "Presets", { browsePresets = !browsePresets },
-                enabled = state.canPreviewPreset, selected = browsePresets)
-        } else if (showTrigger && iconButton) {
-            EditorIconButton(EditorIcon.Edits, "Edit transfer and presets", toggleMenu,
-                enabled = enabled, selected = open || browsePresets)
-        } else if (showTrigger) {
-            Action("Edits ▾", toggleMenu, enabled = enabled, description = "Edit transfer and presets")
-        }
-        EditorDropdown(open, { open = false }, photoViewport, Modifier) {
-            for (item in EditDialog.entries) {
-                val canOpen = when (item) {
-                    EditDialog.Copy, EditDialog.SavePreset -> state.canCopyEdits
-                    EditDialog.Paste -> state.canApplyEdits && state.copiedEdits != null
-                    EditDialog.ApplyPreset -> state.canApplyEdits
-                }
-                EditorDropdownItem("${item.label}…", selected = false, enabled = canOpen) {
-                    open = false
-                    if (item == EditDialog.ApplyPreset && state.canPreviewPreset) {
-                        browsePresets = true
-                    } else {
-                        dialog = item
-                    }
-                }
-            }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            EditorDropdownItem("Camera defaults…", selected = false) {
-                open = false
-                cameraDefaults = true
-            }
-            EditorDropdownItem("Save all edits", selected = false, enabled = state.canSaveAll) {
-                open = false
-                state.saveAll()
-            }
-            EditorDropdownItem("Create virtual copy", selected = false, enabled = state.canCreateCopy) {
-                open = false
-                state.createVirtualCopy()
-            }
-            val current = state.selected?.id
-            if (current != null && current.copy > 0) {
-                EditorDropdownItem("Remove virtual copy…", selected = false, enabled = state.canRemoveCopy) {
-                    open = false
-                    removeCopy = current
-                }
-            }
-        }
-        if (browsePresets && currentPhoto != null && state.canPreviewPreset) {
-            PresetBrowser(state, currentPhoto, photoViewport, { browsePresets = false }) {
-                browsePresets = false
-                dialog = EditDialog.ApplyPreset
-            }
+        EditorIconButton(EditorIcon.Presets, "Presets (${EditorShortcuts.Presets.hint})",
+            { workspace.browsePresets = !workspace.browsePresets },
+            enabled = state.canPreviewPreset, selected = workspace.browsePresets)
+        if (workspace.browsePresets && currentPhoto != null && state.canPreviewPreset) {
+            PresetBrowser(state, currentPhoto, viewport,
+                dismiss = { workspace.browsePresets = false },
+                chooseGroups = {
+                    workspace.browsePresets = false
+                    dialog = EditDialog.ApplyPreset
+                },
+                savePreset = {
+                    workspace.browsePresets = false
+                    dialog = EditDialog.SavePreset
+                },
+            )
         }
     }
-    dialog?.let { mode ->
-        TransferDialog(state, mode, close = { dialog = null })
-    }
-    if (cameraDefaults) CameraDefaultsDialog(state, photoViewport, close = { cameraDefaults = false })
-    removeCopy?.let { copy ->
-        AlertDialog(
-            onDismissRequest = { removeCopy = null },
-            title = { Text("Remove virtual copy?") },
-            text = { Text("This removes the saved edits for ${copy.name}.") },
-            dismissButton = { Action("Cancel", { removeCopy = null }) },
-            confirmButton = {
-                Action("Remove copy", {
-                    removeCopy = null
-                    state.removeVirtualCopy(copy)
-                })
-            },
-        )
-    }
+    dialog?.let { mode -> TransferDialog(state, mode, close = { dialog = null }) }
 }
 
 @Composable
@@ -136,6 +72,7 @@ private fun PresetBrowser(
     photoViewport: Container,
     dismiss: () -> Unit,
     chooseGroups: () -> Unit,
+    savePreset: () -> Unit,
 ) {
     var presets by remember { mutableStateOf<List<Pair<String, Result<EditSelection>>>?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -176,6 +113,8 @@ private fun PresetBrowser(
                 }.onFailure { state.showNotice(it.message ?: "Could not load preset $name.") }
             }
         }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        EditorDropdownItem("Save current as preset…", selected = false, onClick = savePreset)
         if (!entries.isNullOrEmpty()) {
             EditorDropdownItem("Choose adjustment groups…", selected = false, onHighlight = { active ->
                 if (active) {

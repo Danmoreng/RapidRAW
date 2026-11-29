@@ -13,10 +13,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -41,7 +38,9 @@ internal fun LibraryPagePicker(workspace: WorkspaceUi, onSelect: (LibraryPage) -
 }
 
 @Composable
-internal fun PhotoInfoPanel(state: EditorState, photos: List<Photo>, viewport: Container, modifier: Modifier) {
+internal fun PhotoInfoPanel(
+    state: EditorState, workspace: WorkspaceUi, photos: List<Photo>, viewport: Container, modifier: Modifier,
+) {
     if (photos.isEmpty()) {
         Column(modifier) { Detail("Select a photo to see its information.") }
         return
@@ -58,7 +57,6 @@ internal fun PhotoInfoPanel(state: EditorState, photos: List<Photo>, viewport: C
     }
     val extended = loaded?.details
     fun capture(photo: Photo) = state.metadataOf(photo) ?: loaded?.basic.takeIf { photo.id == single?.id }
-    var showExif by remember(single?.id) { mutableStateOf(false) }
     val targets = photos.map(Photo::id)
     val editable = photos.all(Photo::editable) && state.canApplyEdits
     fun common(map: (Photo) -> String?): String? {
@@ -118,8 +116,9 @@ internal fun PhotoInfoPanel(state: EditorState, photos: List<Photo>, viewport: C
         OrganizePhotosMenu(state, photos.filter(Photo::editable), viewport)
         val rows = extended?.exif.orEmpty()
         if (rows.isNotEmpty()) {
-            Action(if (showExif) "Hide extended EXIF" else "Extended EXIF", { showExif = !showExif }, selected = showExif)
-            if (showExif) SelectionContainer {
+            Action(if (workspace.showExif) "Hide extended EXIF" else "Extended EXIF",
+                { workspace.showExif = !workspace.showExif }, selected = workspace.showExif)
+            if (workspace.showExif) SelectionContainer {
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     rows.forEach { (name, value) -> InfoValue(name, value) }
                 }

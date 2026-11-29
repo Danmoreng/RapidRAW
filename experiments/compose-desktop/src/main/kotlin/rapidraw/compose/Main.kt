@@ -17,6 +17,8 @@ import java.awt.Dimension
 import java.awt.EventQueue
 import java.awt.Frame
 import java.awt.GraphicsEnvironment
+import java.awt.Toolkit
+import java.awt.datatransfer.StringSelection
 import java.awt.event.ActionEvent
 import java.awt.event.ComponentAdapter
 import java.awt.event.ComponentEvent
@@ -254,32 +256,110 @@ private fun openEditor(initialFolder: Path?, layout: WorkspaceLayout, pattern: B
         add(viewport.component)
     }
     val inputMap = window.rootPane.getInputMap(JComponent.WHEN_IN_FOCUSED_WINDOW)
-    fun bind(key: String, enabled: () -> Boolean = { true }, action: () -> Unit) {
-        inputMap.put(KeyStroke.getKeyStroke(key), key)
+    fun bind(key: KeyStroke, enabled: () -> Boolean = { true }, action: () -> Unit) {
+        inputMap.put(key, key)
         window.rootPane.actionMap.put(key, object : AbstractAction() {
             override fun isEnabled() = enabled()
             override fun actionPerformed(event: ActionEvent) = action()
         })
     }
+    fun bind(shortcut: EditorShortcut, enabled: () -> Boolean = { true }, action: () -> Unit) {
+        shortcut.keys.forEach { bind(it, enabled, action) }
+    }
     val editorOrGallery = { !state.settingsVisible && !state.photoFullscreen }
-    bind("ctrl O", { !state.catalogImporting && editorOrGallery() }, chooseFolder)
-    bind("ctrl S") { if (state.libraryVisible || state.cullPhotos != null) state.saveAll() else state.save() }
-    bind("ctrl G", { !state.cropping && editorOrGallery() }) {
+    val ready = { !shortcutFocus.editingText && !dialogs.active && editorOrGallery() && photoContext.request == null }
+    val editingPhoto = { ready() && !state.libraryVisible && state.cullPhotos == null }
+    val matchingPhotos = { ready() && state.canModifyPhotos(state.shortcutPhotos()) }
+    val zooming = { ready() && !state.libraryVisible && (state.canZoom || state.canZoomCull) }
+    bind(EditorShortcuts.OpenFolder, { !dialogs.active && !state.catalogImporting && editorOrGallery() }, chooseFolder)
+    bind(EditorShortcuts.Save) { if (state.libraryVisible || state.cullPhotos != null) state.saveAll() else state.save() }
+    bind(EditorShortcuts.ToggleGallery, { !dialogs.active && !state.cropping && editorOrGallery() }) {
         if (state.cullPhotos != null) state.endCulling() else state.showLibrary(!state.libraryVisible)
     }
-    bind("ctrl Z", { !shortcutFocus.editingText }, state::undo)
-    bind("ctrl Y", { !shortcutFocus.editingText }, state::redo)
-    bind("released B", { !shortcutFocus.editingText && !dialogs.active && editorOrGallery() &&
-        !state.libraryVisible && state.cullPhotos == null && state.canCompare },
-        state::toggleBeforeAfter)
-    bind("F", { !shortcutFocus.editingText && !dialogs.active &&
+    bind(EditorShortcuts.OpenPhoto, { ready() && (state.cropping || state.libraryVisible && !state.catalogImporting) }) {
+        if (state.cropping) state.applyCrop() else state.openActiveGalleryPhoto()
+    }
+    bind(EditorShortcuts.SelectAll, { ready() && state.libraryVisible && !state.semantic.visible }) {
+        if (state.catalogue.scope == null) state.selectAllInGrid() else state.catalogue.selectAllLoaded()
+    }
+    bind(EditorShortcuts.CopyPath, { ready() && state.activeShortcutPhoto() != null }) {
+        state.activeShortcutPhoto()?.let { photo ->
+            runCatching {
+                Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(photo.path.toString()), null)
+            }.onFailure { state.showNotice("Could not copy the photo path.") }
+        }
+    }
+    bind(EditorShortcuts.Settings, { !dialogs.active && !shortcutFocus.editingText && editorOrGallery() }) {
+        state.showSettings(true)
+    }
+    bind(EditorShortcuts.PreviousPhoto, { editingPhoto() && state.canStep(-1) }) { state.step(-1) }
+    bind(EditorShortcuts.NextPhoto, { editingPhoto() && state.canStep(1) }) { state.step(1) }
+    bind(EditorShortcuts.Undo, ready, state::undo)
+    bind(EditorShortcuts.Redo, ready, state::redo)
+    bind(EditorShortcuts.Copy, { ready() && state.activeShortcutPhoto()?.editable == true && state.canChangePhotoEdits }) {
+        state.activeShortcutPhoto()?.let(photoContext::copy)
+    }
+    bind(EditorShortcuts.Paste, { matchingPhotos() && state.copiedEdits != null }) { photoContext.paste(state.shortcutPhotos()) }
+    bind(EditorShortcuts.RotateLeft, { editingPhoto() && state.canAdjust }) { state.rotateFromShortcut(-1) }
+    bind(EditorShortcuts.RotateRight, { editingPhoto() && state.canAdjust }) { state.rotateFromShortcut(1) }
+    bind(EditorShortcuts.Before, { editingPhoto() && state.canCompare }, state::toggleBeforeAfter)
+    bind(EditorShortcuts.Fit, zooming) { state.setZoom(0f) }
+    bind(EditorShortcuts.Zoom100, zooming) { state.setZoom(1f) }
+    bind(EditorShortcuts.ZoomIn, { zooming() && !state.cropping }) { viewport.stepCenteredZoom(true) }
+    bind(EditorShortcuts.ZoomOut, { zooming() && !state.cropping }) { viewport.stepCenteredZoom(false) }
+    bind(EditorShortcuts.CycleZoom, zooming) { state.setZoom(if (state.viewTransform.zoom == 0f) 1f else 0f) }
+    bind(EditorShortcuts.Fullscreen, { !shortcutFocus.editingText && !dialogs.active &&
         (state.photoFullscreen || state.canShowPhotoFullscreen) }, toggleFullscreen)
-    bind("E", { !shortcutFocus.editingText && !dialogs.active && editorOrGallery() && state.canExport }) { exportUi.open() }
-    val docksVisible = { editorOrGallery() && !state.libraryVisible && state.cullPhotos == null && !dialogs.active }
-    bind("released F6", docksVisible) { workspace.toggleDock(DockPanel.Filmstrip) }
-    bind("released F7", docksVisible) { workspace.toggleDock(DockPanel.Library) }
-    bind("released F8", docksVisible) { workspace.toggleDock(DockPanel.Adjustments) }
-    bind("ESCAPE", {
+    EditorShortcuts.Rating.forEachIndexed { rating, shortcut ->
+        bind(shortcut, matchingPhotos) {
+            if (!state.libraryVisible && state.session != null) state.rate(rating)
+            else state.ratePhotos(state.shortcutPhotos().map(Photo::id), rating)
+        }
+    }
+    fun changeFlag(flag: PhotoFlag) {
+        val photos = state.shortcutPhotos()
+        val value = if (photos.all { state.flagOf(it) == flag }) PhotoFlag.None else flag
+        state.flagPhotos(photos.map(Photo::id), value)
+    }
+    bind(EditorShortcuts.Pick, matchingPhotos) { changeFlag(PhotoFlag.Pick) }
+    bind(EditorShortcuts.Reject, matchingPhotos) { changeFlag(PhotoFlag.Reject) }
+    bind(EditorShortcuts.Unflag, matchingPhotos) { changeFlag(PhotoFlag.None) }
+    EditorShortcuts.ColorLabels.forEachIndexed { index, shortcut ->
+        bind(shortcut, matchingPhotos) {
+            state.labelPhotos(state.shortcutPhotos().map(Photo::id), PhotoColorLabel.entries[index])
+        }
+    }
+    val sourcesVisible = { ready() && state.cullPhotos == null && !state.pattern }
+    bind(EditorShortcuts.Sources, sourcesVisible) {
+        val alreadyOpen = workspace.layout.libraryPage == LibraryPage.Sources &&
+            (state.libraryVisible || DockPanel.Library !in workspace.layout.hiddenDocks)
+        workspace.revealLibrary()
+        exportUi.selectPage(LibraryPage.Sources)
+        workspace.update { copy(catalogueTreeOpen = !alreadyOpen || !catalogueTreeOpen) }
+    }
+    bind(EditorShortcuts.Info, sourcesVisible) {
+        workspace.revealLibrary()
+        exportUi.selectPage(if (workspace.layout.libraryPage == LibraryPage.Info) LibraryPage.Sources else LibraryPage.Info)
+    }
+    bind(EditorShortcuts.Exif, sourcesVisible) {
+        val alreadyOpen = workspace.layout.libraryPage == LibraryPage.Info
+        workspace.revealLibrary()
+        exportUi.selectPage(LibraryPage.Info)
+        workspace.showExif = !alreadyOpen || !workspace.showExif
+    }
+    bind(EditorShortcuts.Export, { ready() && state.canExport }) { exportUi.open() }
+    bind(EditorShortcuts.Crop, { editingPhoto() && state.canAdjust }) {
+        if (state.cropping) state.cancelCrop() else state.beginCrop()
+    }
+    bind(EditorShortcuts.Masks, { editingPhoto() && state.canMask }) { workspace.showMasks() }
+    bind(EditorShortcuts.Presets, { editingPhoto() && state.canPreviewPreset }) {
+        workspace.update { copy(hiddenDocks = hiddenDocks - DockPanel.Adjustments) }
+        workspace.browsePresets = !workspace.browsePresets
+    }
+    bind(EditorShortcuts.Filmstrip, editingPhoto) { workspace.toggleDock(DockPanel.Filmstrip) }
+    bind(EditorShortcuts.LibraryDock, editingPhoto) { workspace.toggleDock(DockPanel.Library) }
+    bind(EditorShortcuts.AdjustmentsDock, editingPhoto) { workspace.toggleDock(DockPanel.Adjustments) }
+    bind(KeyStroke.getKeyStroke("ESCAPE"), {
         workspace.layout.libraryPage == LibraryPage.Export || state.cropping || state.healingBrush ||
             state.pickingWhiteBalance || state.comparison != Comparison.Off || state.cullPhotos != null ||
             state.photoFullscreen || state.settingsVisible || (!state.libraryVisible && !state.pattern && state.folder != null)
@@ -296,9 +376,6 @@ private fun openEditor(initialFolder: Path?, layout: WorkspaceLayout, pattern: B
             else -> state.showLibrary(true)
         }
     }
-    bind("ENTER", { !shortcutFocus.editingText && state.cropping }, state::applyCrop)
-    bind("PAGE_UP", { !shortcutFocus.editingText && state.canStep(-1) }) { state.step(-1) }
-    bind("PAGE_DOWN", { !shortcutFocus.editingText && state.canStep(1) }) { state.step(1) }
 
     window.defaultCloseOperation = WindowConstants.DO_NOTHING_ON_CLOSE
     val screen = GraphicsEnvironment.getLocalGraphicsEnvironment().maximumWindowBounds
@@ -639,6 +716,21 @@ internal class EditorState(
     fun canExport(photos: List<Photo>) = !catalogImporting && exportProgress == null && !bm3dRunning &&
         !changingCopies && !cropping && photos.isNotEmpty() && photos.all(Photo::editable)
     val canExport: Boolean get() = canExport(exportPhotos())
+
+    fun activeShortcutPhoto(): Photo? = when {
+        cullPhotos != null -> cullPhotos?.getOrNull(focusedCull)
+        libraryVisible && semantic.visible -> semantic.selected.takeUnless { semantic.searching }
+        libraryVisible && catalogue.scope != null -> catalogue.selected.takeUnless { catalogue.loading && catalogue.nextOffset == null }
+        else -> selected
+    }
+
+    fun shortcutPhotos(): List<Photo> = if (libraryVisible) exportTargets() else listOfNotNull(activeShortcutPhoto())
+
+    fun openActiveGalleryPhoto() {
+        val photo = activeShortcutPhoto() ?: return
+        if (semantic.visible || catalogue.scope != null) openCataloguePhoto(photo)
+        else if (photo.available) showLibrary(false)
+    }
 
     fun exportDimensions(photo: Photo, edge: Int): String? {
         val source = if (cullPhotos != null) cullLoads[photo.path]?.getOrNull()?.image
@@ -2646,6 +2738,16 @@ internal class EditorState(
         val crop = cropDraft ?: return
         replaceCropDraft(crop.copy(turns = (crop.turns + turns).mod(4)))
         refreshViewport()
+    }
+
+    fun rotateFromShortcut(turns: Int) {
+        if (cropping) {
+            rotate(turns)
+            return
+        }
+        if (!canAdjust || session == null) return
+        changeEdit(edit.copy(quarterTurns = (edit.quarterTurns + turns).mod(4)))
+        finishEdit()
     }
 
     private fun imageAspect(turns: Int = 0): Float? {

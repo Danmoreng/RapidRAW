@@ -88,7 +88,7 @@ internal fun PhotoGrid(
     val filters = CatalogFilters(null, state.minimumRating, state.flagFilter, state.colorFilter, state.captureFilter,
         catalogueScope?.album)
     BoxWithConstraints(modifier.onPreviewKeyEvent {
-        if (it.type == KeyEventType.KeyDown && it.key == Key.F && it.isCtrlPressed) {
+        if (EditorShortcuts.FindPhotos.matches(it)) {
             searchFocus.requestFocus()
             true
         } else false
@@ -337,7 +337,7 @@ private fun GalleryTiles(state: EditorState, size: GalleryThumbnailSize, focus: 
 private fun Modifier.galleryNavigation(state: EditorState, focus: FocusRequester, columns: Int): Modifier =
     onPreviewKeyEvent { event ->
         if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-        if (event.key == Key.Enter) {
+        if (EditorShortcuts.OpenPhoto.matches(event)) {
             state.showLibrary(false)
             return@onPreviewKeyEvent true
         }

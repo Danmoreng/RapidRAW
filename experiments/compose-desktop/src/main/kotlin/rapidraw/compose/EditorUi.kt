@@ -155,7 +155,6 @@ internal fun galleryLibraryWidthLimit(windowWidth: Dp) =
     (windowWidth - 350.dp - dockHandleSize).coerceAtLeast(minimumLibraryWidth)
 private val minimumAdjustmentWidth = 146.dp
 private val minimumPreviewWidth = 300.dp
-private val ratingKeys = listOf(Key.Zero, Key.One, Key.Two, Key.Three, Key.Four, Key.Five)
 
 @Composable
 internal fun EditorScreen(
@@ -197,6 +196,7 @@ internal fun EditorScreen(
                         return@onPreviewKeyEvent false
                     }
                     val key = it.key
+                    val rating = EditorShortcuts.Rating.indexOfFirst { shortcut -> shortcut.matches(it) }
                     when {
                         state.photoFullscreen && key == Key.Escape -> toggleFullscreen()
                         state.settingsVisible && key == Key.Escape -> state.showSettings(false)
@@ -222,8 +222,7 @@ internal fun EditorScreen(
                             if (state.canStep(direction)) state.step(direction)
                         }
                         !state.libraryVisible && state.cullPhotos == null && !state.cropping &&
-                            state.session != null && !it.isAltPressed && !it.isCtrlPressed &&
-                            !it.isMetaPressed && !it.isShiftPressed && key in ratingKeys -> state.rate(ratingKeys.indexOf(key))
+                            state.session != null && rating >= 0 -> state.rate(rating)
                         else -> return@onPreviewKeyEvent false
                     }
                     true
@@ -232,14 +231,14 @@ internal fun EditorScreen(
                     if (shortcutFocus.editingText || sliderValueFocus.value != null || state.settingsVisible ||
                         it.type != KeyEventType.KeyDown || it.isAltPressed ||
                         it.isMetaPressed || it.isShiftPressed) return@onKeyEvent false
-                    if (state.libraryVisible && it.key == Key.A && it.isCtrlPressed) {
+                    if (state.libraryVisible && EditorShortcuts.SelectAll.matches(it)) {
                         if (state.semantic.visible) return@onKeyEvent false
                         if (state.catalogue.scope == null) state.selectAllInGrid()
                         else state.catalogue.selectAllLoaded()
                         return@onKeyEvent true
                     }
                     if (it.isCtrlPressed) return@onKeyEvent false
-                    if (it.key == Key.E && !state.photoFullscreen && state.canExport) {
+                    if (EditorShortcuts.Export.matches(it) && !state.photoFullscreen && state.canExport) {
                         showExport()
                         return@onKeyEvent true
                     }
@@ -347,11 +346,13 @@ private fun EditorCommandBar(
                 }
             }
             Row(flank, horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End)) {
-                EditorIconButton(EditorIcon.Fullscreen, "View photo fullscreen (F). Press Esc to exit",
+                EditorIconButton(EditorIcon.Fullscreen,
+                    "View photo fullscreen (${EditorShortcuts.Fullscreen.hint}). Press Esc to exit",
                     toggleFullscreen, enabled = state.canShowPhotoFullscreen)
                 if (!state.pattern) {
                     EditorIconButton(EditorIcon.Save, "Save edits", state::save, enabled = state.canSave)
-                    EditorIconButton(EditorIcon.Export, "Export photo", showExport, enabled = state.canExport, primary = true)
+                    EditorIconButton(EditorIcon.Export, "Export photo (${EditorShortcuts.Export.hint})",
+                        showExport, enabled = state.canExport, primary = true)
                 }
             }
         }
@@ -528,7 +529,7 @@ internal fun LibrarySidebar(
         if (!state.pattern) LibraryPagePicker(workspace, exportUi::selectPage)
         when (if (state.pattern) LibraryPage.Sources else workspace.layout.libraryPage) {
             LibraryPage.Sources -> sources()
-            LibraryPage.Info -> PhotoInfoPanel(state, infoPhotos(), viewport, Modifier.fillMaxWidth().weight(1f))
+            LibraryPage.Info -> PhotoInfoPanel(state, workspace, infoPhotos(), viewport, Modifier.fillMaxWidth().weight(1f))
             LibraryPage.Export -> ExportPanel(state, exportUi, viewport, Modifier.fillMaxWidth().weight(1f), chooseExportDestination)
         }
     }
@@ -670,11 +671,11 @@ private fun PreviewPanel(
 @Composable
 private fun PreviewContextMenu(state: EditorState, viewport: NativeViewport, showExport: () -> Unit) {
     EditorDropdown(true, viewport::dismissContextMenu, viewport.component, Modifier.width(166.dp)) {
-        EditorDropdownItem("Fit", state.viewTransform.zoom == 0f) {
+        EditorDropdownItem("Fit", state.viewTransform.zoom == 0f, shortcut = EditorShortcuts.Fit) {
             viewport.dismissContextMenu()
             state.setZoom(0f)
         }
-        EditorDropdownItem("100%", state.viewTransform.zoom == 1f) {
+        EditorDropdownItem("100%", state.viewTransform.zoom == 1f, shortcut = EditorShortcuts.Zoom100) {
             viewport.dismissContextMenu()
             state.setZoom(1f)
         }
@@ -693,7 +694,7 @@ private fun PreviewContextMenu(state: EditorState, viewport: NativeViewport, sho
         }
         if (state.canExport) {
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            EditorDropdownItem("Export…", false) {
+            EditorDropdownItem("Export…", false, shortcut = EditorShortcuts.Export) {
                 viewport.dismissContextMenu()
                 showExport()
             }
@@ -949,13 +950,13 @@ private fun AdjustmentTools(state: EditorState, session: EditSession, workspace:
                 Action("Done", state::finishHealing, primary = true, enabled = !state.findingHealingSource,
                     description = "Finish healing")
             } else {
-                EditorIconButton(EditorIcon.Crop, "Crop", state::beginCrop, enabled = state.canAdjust)
+                EditorIconButton(EditorIcon.Crop, "Crop (${EditorShortcuts.Crop.hint})", state::beginCrop, enabled = state.canAdjust)
                 if (state.canHeal) EditorIconButton(EditorIcon.Heal, "Healing brush", state::beginHealing)
                 if (state.canMask) {
-                    EditorIconButton(EditorIcon.Mask, "Local masks", workspace::showMasks,
+                    EditorIconButton(EditorIcon.Mask, "Local masks (${EditorShortcuts.Masks.hint})", workspace::showMasks,
                         selected = workspace.layout.adjustmentPage == AdjustmentPage.Masks || state.maskTool != null)
                 }
-                EditMenu(state, viewport, presetsOnly = true)
+                PresetMenu(state, workspace, viewport)
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1425,7 +1426,7 @@ internal fun EditorDropdown(
 internal fun EditorDropdownItem(
     label: String, selected: Boolean, enabled: Boolean = true,
     leading: (@Composable () -> Unit)? = null, onHighlight: ((Boolean) -> Unit)? = null,
-    showFullLabel: Boolean = false, onClick: () -> Unit,
+    showFullLabel: Boolean = false, shortcut: EditorShortcut? = null, onClick: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val interactions = remember { MutableInteractionSource() }
@@ -1459,6 +1460,9 @@ internal fun EditorDropdownItem(
             }
             Box(Modifier.weight(1f)) {
                 if (showFullLabel) FullLabelTooltip(label, text) else text()
+            }
+            if (shortcut != null) {
+                Text(shortcut.hint, color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
             }
             if (selected) {
                 Text("✓", color = colors.primary, style = MaterialTheme.typography.labelMedium)

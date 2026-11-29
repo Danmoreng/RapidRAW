@@ -179,6 +179,10 @@ internal class WorkspaceUi(initial: WorkspaceLayout) {
     var masksRequest by mutableIntStateOf(0)
         private set
     var sourceQuery by mutableStateOf("")
+    var showExif by mutableStateOf(false)
+    var browsePresets by mutableStateOf(false)
+
+    fun revealLibrary() = update { copy(hiddenDocks = hiddenDocks - DockPanel.Library) }
 
     fun update(transform: WorkspaceLayout.() -> WorkspaceLayout) {
         layout = layout.transform()

@@ -517,6 +517,17 @@ internal class NativeViewport(
         )))
     }
 
+    fun stepCenteredZoom(increase: Boolean) {
+        val available = viewportSize()
+        val pane = panes(state, available).getOrNull(state.cull?.focused ?: 0) ?: return
+        val current = placement(pane.view, pane.available) ?: return
+        val fit = placement(pane.view.copy(transform = PreviewTransform()), pane.available) ?: return
+        val factor = if (increase) 1.25f else 0.8f
+        val next = (current.sourceScale * factor).coerceIn(min(0.05f, fit.sourceScale), max(2f, fit.sourceScale))
+        val center = Point(pane.bounds.x + pane.available.x / 2f, pane.bounds.y + pane.available.y / 2f)
+        zoomAt(center, next)
+    }
+
     fun place(bounds: Rect) {
         val transform = component.graphicsConfiguration?.defaultTransform ?: return
         val left = (bounds.left / transform.scaleX).roundToInt()

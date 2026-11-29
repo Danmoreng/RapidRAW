@@ -38,6 +38,14 @@ internal class PhotoContextUi(private val state: EditorState, private val export
         request = null
     }
 
+    fun copy(photo: Photo) {
+        request = Request(Action.CopyEdits, listOf(photo))
+    }
+
+    fun paste(photos: List<Photo>) {
+        request = Request(Action.PasteEdits, photos)
+    }
+
     fun items(photo: Photo, open: () -> Unit): List<ContextMenuItem> {
         val selected = when {
             !state.libraryVisible -> emptyList()
@@ -54,9 +62,9 @@ internal class PhotoContextUi(private val state: EditorState, private val export
                 if (photos.any { it.catalogVersion != null } && state.catalogue.albums.isNotEmpty()) {
                     add(ContextMenuItem("Add to or remove from album…") { request = Request(Action.Albums, photos) })
                 }
-                add(ContextMenuItem("Copy edits…") { request = Request(Action.CopyEdits, listOf(photo)) })
+                add(ContextMenuItem("Copy edits…  (${EditorShortcuts.Copy.hint})") { copy(photo) })
                 if (state.copiedEdits != null) {
-                    add(ContextMenuItem("Paste edits…") { request = Request(Action.PasteEdits, photos) })
+                    add(ContextMenuItem("Paste edits…  (${EditorShortcuts.Paste.hint})") { paste(photos) })
                 }
             }
             if (state.canCreateCopyOf(photo)) add(ContextMenuItem("Create virtual copy") { state.createVirtualCopy(photo) })

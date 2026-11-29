@@ -26,7 +26,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import java.awt.Container
 
-private enum class SettingsPage(val title: String) { General("General"), CatalogueData("Catalogue and data") }
+private enum class SettingsPage(val title: String) {
+    General("General"), CatalogueData("Catalogue and data"), Shortcuts("Shortcuts"),
+}
 
 @Composable
 internal fun SettingsScreen(
@@ -68,7 +70,7 @@ internal fun SettingsScreen(
                         { workspace.update { copy(soloAdjustmentGroups = !soloAdjustmentGroups) } },
                         selected = workspace.layout.soloAdjustmentGroups)
                 }
-            } else {
+            } else if (page == SettingsPage.CatalogueData) {
                 CatalogueDataSettings(state, chooseCatalogueDirectory, relinkCatalog, backupCatalog, restoreCatalog)
                 Island(Modifier.fillMaxWidth().bringIntoViewRequester(masks)) {
                     PanelTitle("Automatic mask models")
@@ -78,6 +80,8 @@ internal fun SettingsScreen(
                     PanelTitle("Content search")
                     EmbeddingModelSettings(state.semantic, chooseModel)
                 }
+            } else {
+                ShortcutSettings()
             }
         }
     }

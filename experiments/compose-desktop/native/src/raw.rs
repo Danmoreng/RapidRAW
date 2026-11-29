@@ -258,7 +258,7 @@ pub(crate) fn read_sensor(path: &Path, cancel: Option<(DecodeRequest, usize)>) -
     }
     if std::env::var_os("RAPIDRAW_COMPOSE_TRACE").is_some() {
         eprintln!(
-            "decoded_raw: RapidRAW/Rawler CPU development {width}x{height}, {:.0} ms",
+            "decoded_raw: RapidRAW/Rawler development and RGBA packing {width}x{height}, {:.0} ms",
             start.elapsed().as_secs_f64() * 1000.0
         );
     }

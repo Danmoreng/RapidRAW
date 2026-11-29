@@ -25,6 +25,11 @@ pub mod raw_processing;
 pub mod white_balance;
 
 mod gpu_fallback {
+    use std::sync::{Arc, Mutex, OnceLock};
+    use std::time::Instant;
+
+    use anyhow::{Result, ensure};
+
     use super::super::render::gpu::context::DecodeGpu;
     pub(crate) use super::gpu_scope::scoped;
 
@@ -33,9 +38,99 @@ mod gpu_fallback {
         pub demosaic: bool,
     }
 
-    // Decode uses RapidRAW's existing CPU path. Editing and presentation use
-    // the viewport's independent, long-lived Vulkan device.
-    pub fn on_gpu<T>(_load: Load, _run: impl FnOnce(&DecodeGpu) -> anyhow::Result<T>) -> Option<T> {
-        None
+    struct Worker {
+        gpu: DecodeGpu,
+        failed_at: Option<usize>,
+    }
+
+    fn open_worker() -> Result<Worker> {
+        let adapter = pollster::block_on(crate::renderer::vulkan_instance().request_adapter(
+            &wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                ..Default::default()
+            },
+        ))?;
+        let info = adapter.get_info();
+        ensure!(
+            info.device_type != wgpu::DeviceType::Cpu,
+            "No hardware Vulkan adapter"
+        );
+        let supported = adapter.limits();
+        let limits = wgpu::Limits {
+            max_buffer_size: supported.max_buffer_size.min(768 << 20),
+            max_storage_buffer_binding_size: supported
+                .max_storage_buffer_binding_size
+                .min(512 << 20),
+            ..Default::default()
+        };
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                label: Some("RapidRAW RAW development"),
+                required_limits: limits.clone(),
+                ..Default::default()
+            }))?;
+        eprintln!(
+            "RapidRAW RAW development: {} ({:?})",
+            info.name, info.backend
+        );
+        Ok(Worker {
+            gpu: DecodeGpu {
+                device: Arc::new(device),
+                queue: Arc::new(queue),
+                limits,
+            },
+            failed_at: None,
+        })
+    }
+
+    pub fn on_gpu<T>(load: Load, run: impl FnOnce(&DecodeGpu) -> Result<T>) -> Option<T> {
+        static ENABLED: OnceLock<bool> = OnceLock::new();
+        if !*ENABLED
+            .get_or_init(|| std::env::var("RAPIDRAW_RAW_DEVELOPMENT").as_deref() == Ok("vulkan"))
+        {
+            return None;
+        }
+        static WORKER: OnceLock<Option<Mutex<Worker>>> = OnceLock::new();
+        let worker = WORKER
+            .get_or_init(|| match open_worker() {
+                Ok(worker) => Some(Mutex::new(worker)),
+                Err(error) => {
+                    eprintln!("RapidRAW RAW development falls back to CPU: {error:#}");
+                    None
+                }
+            })
+            .as_ref()?;
+        // A background indexing or export job must not enqueue competing compute on
+        // the decode worker or wait for resources held by a different RAW load.
+        let mut worker = worker.try_lock().ok()?;
+        let bytes = (load.pixels as u64).checked_mul(12)?;
+        if bytes > worker.gpu.limits.max_storage_buffer_binding_size
+            || worker.failed_at.is_some_and(|limit| load.pixels >= limit)
+        {
+            return None;
+        }
+        let started = Instant::now();
+        match scoped(&worker.gpu.device, || run(&worker.gpu)) {
+            Ok(image) => {
+                if std::env::var_os("RAPIDRAW_COMPOSE_TRACE").is_some() {
+                    let phase = if load.demosaic {
+                        "mosaic and finish"
+                    } else {
+                        "finish"
+                    };
+                    eprintln!(
+                        "RapidRAW RAW Vulkan: {phase}, {} pixels, {:.1} ms",
+                        load.pixels,
+                        started.elapsed().as_secs_f64() * 1000.0
+                    );
+                }
+                Some(image)
+            }
+            Err(error) => {
+                worker.failed_at = Some(load.pixels);
+                eprintln!("RapidRAW RAW development falls back to CPU: {error:#}");
+                None
+            }
+        }
     }
 }

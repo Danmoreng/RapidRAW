@@ -70,7 +70,7 @@ internal class PreviewFrameCache : AutoCloseable {
             val fallback = IntArray(1)
             nativeImages.bm3d_read_cached(path, fallback)?.let { DenoisedPreview(it, fallback[0] != 0) }
         }
-        if (result != null && trace) System.err.println("BM3D ${key.settings.strength}% disk cache hit")
+        if (result != null && trace) System.err.println("${key.settings.method.label} ${key.settings.strength}% disk cache hit")
         return result
     }
 
@@ -84,7 +84,8 @@ internal class PreviewFrameCache : AutoCloseable {
     }
 
     private fun bm3dPath(key: Bm3dCacheKey): Path =
-        cachePath("bm3d", "${key.source}\n${key.settings.strength.toRawBits()}\n${key.mode.name}")
+        cachePath("bm3d", "${key.source}\n${key.settings.strength.toRawBits()}\n${key.mode.name}" +
+            if (key.settings.method == DenoiseMethod.Nind) "\nNIND-v7" else "")
 
     private fun cachePath(kind: String, identity: String): Path {
         val hash = MessageDigest.getInstance("SHA-256").digest(identity.toByteArray(Charsets.UTF_8))

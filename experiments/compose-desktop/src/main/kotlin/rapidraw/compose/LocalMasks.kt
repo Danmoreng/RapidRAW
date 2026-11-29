@@ -26,10 +26,11 @@ internal enum class MaskKind(val wire: String, val label: String) {
     Radial("radial", "Radial gradient"),
     Subject("subject", "Subject"),
     Foreground("foreground", "Foreground"),
+    Sky("sky", "Sky"),
     Color("color", "Color range"),
     Luminance("luminance", "Luminance range");
 
-    val automatic: Boolean get() = this == Subject || this == Foreground
+    val automatic: Boolean get() = this == Subject || this == Foreground || this == Sky
     val range: Boolean get() = this == Color || this == Luminance
     val dragGuide: Boolean get() = this == Linear || this == Radial || this == Subject
 }

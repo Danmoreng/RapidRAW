@@ -13,7 +13,7 @@ internal enum class ToolSection(val label: String, val page: AdjustmentPage) {
     Monochrome("Black & white", AdjustmentPage.Color), Curves("Curves", AdjustmentPage.Color),
     Mixer("Color mixer", AdjustmentPage.Color), Grading("Color grading", AdjustmentPage.Color),
     Lut("LUT", AdjustmentPage.Color), Lens("Lens correction", AdjustmentPage.Optics),
-    Bm3d("BM3D noise reduction", AdjustmentPage.Detail),
+    Bm3d("Model denoising", AdjustmentPage.Detail),
     ChromaticAberration("Chromatic aberration", AdjustmentPage.Optics), Defringe("Defringe", AdjustmentPage.Optics);
 
     companion object {

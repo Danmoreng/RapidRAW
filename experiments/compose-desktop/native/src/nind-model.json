@@ -1,0 +1,7 @@
+{
+  "repository": "CyberTimon/RapidRAW-Models",
+  "revision": "ff05eefb296eaa917b9f35be618e8782b5f15ad2",
+  "files": [
+    {"path": "nind_denoise_utnet_684.onnx", "bytes": 124202581, "sha256": "ee3586279d514df557ff3f7dec6df37fafc51ba5d3a3435b2cc9ac2d9017e7fe"}
+  ]
+}

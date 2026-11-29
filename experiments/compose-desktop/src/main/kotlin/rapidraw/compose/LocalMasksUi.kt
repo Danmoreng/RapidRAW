@@ -46,9 +46,8 @@ internal fun LocalMasksPanel(state: EditorState, viewport: Container) {
     val mask = index?.let { state.localMasks.getOrNull(it) }
     val canAdd = state.localMasks.size < maximumLocalMasks
     var renaming by remember(state.localMasks.size) { mutableStateOf<Int?>(null) }
-    val automaticReady = state.maskModels != null && state.maskRuntimeReady
     val groups = listOf(
-        "AI" to listOf(MaskKind.Subject, MaskKind.Foreground),
+        "AI" to listOf(MaskKind.Subject, MaskKind.Foreground, MaskKind.Sky),
         "Draw" to listOf(MaskKind.Brush, MaskKind.Linear, MaskKind.Radial),
         "Ranges" to listOf(MaskKind.Color, MaskKind.Luminance),
     )
@@ -65,13 +64,14 @@ internal fun LocalMasksPanel(state: EditorState, viewport: Container) {
                 val icon = when (kind) {
                     MaskKind.Subject -> EditorIcon.MaskSubject
                     MaskKind.Foreground -> EditorIcon.MaskForeground
+                    MaskKind.Sky -> EditorIcon.MaskSky
                     MaskKind.Brush -> EditorIcon.MaskBrush
                     MaskKind.Linear -> EditorIcon.MaskLinear
                     MaskKind.Radial -> EditorIcon.MaskRadial
                     MaskKind.Color -> EditorIcon.Pipette
                     MaskKind.Luminance -> EditorIcon.MaskLevels
                 }
-                val available = !kind.automatic || automaticReady
+                val available = !kind.automatic || state.automaticMaskReady(kind)
                 val item: @Composable () -> Unit = {
                     EditorIconButton(icon, "New ${kind.label.lowercase(Locale.ROOT)}", { state.startMask(kind) },
                         enabled = canAdd && available, selected = index == null && tool == kind, value = label, iconSize = 14.dp)
@@ -81,7 +81,7 @@ internal fun LocalMasksPanel(state: EditorState, viewport: Container) {
             if (group == "Ranges") EditorIconButton(EditorIcon.MaskWhole, "New whole-image mask",
                 state::addWholeImageMask, enabled = canAdd, value = "Whole image", iconSize = 14.dp)
         }
-        if (group == "AI" && !automaticReady) Action("Model settings…", state::showMaskModelSettings)
+        if (group == "AI" && kinds.any { !state.automaticMaskReady(it) }) Action("Model settings…", state::showMaskModelSettings)
     }
     if (state.copiedLocalMask != null) Action("Paste mask", state::pasteLocalMask, enabled = canAdd)
     state.automaticMaskWork?.let { pending ->
@@ -108,6 +108,7 @@ internal fun LocalMasksPanel(state: EditorState, viewport: Container) {
             MaskKind.Radial -> "Drag from the center to the outer edge."
             MaskKind.Subject -> "Click the subject or draw a box around it."
             MaskKind.Foreground -> "Select the main foreground automatically."
+            MaskKind.Sky -> "Select the sky automatically."
             MaskKind.Color -> "Click the color you want to select."
             MaskKind.Luminance -> "Click an area with the brightness you want to select."
         })
@@ -129,9 +130,9 @@ internal fun LocalMasksPanel(state: EditorState, viewport: Container) {
             if (kind != null && tool == null && state.automaticMaskWork == null) {
                 Action(when (kind) {
                     MaskKind.Brush -> "Paint"
-                    MaskKind.Subject, MaskKind.Foreground -> "Reselect"
+                    MaskKind.Subject, MaskKind.Foreground, MaskKind.Sky -> "Reselect"
                     else -> "Redraw"
-                }, { state.startMask(kind, index) }, enabled = !kind.automatic || state.maskModels != null && state.maskRuntimeReady)
+                }, { state.startMask(kind, index) }, enabled = !kind.automatic || state.automaticMaskReady(kind))
             }
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {

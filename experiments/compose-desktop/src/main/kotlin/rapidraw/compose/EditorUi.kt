@@ -1136,11 +1136,11 @@ private fun AdjustmentPanel(
                             }
                         },
                         modifier = Modifier.semantics {
-                            contentDescription = if (busy) "Detail adjustments, BM3D noise reduction is running"
+                            contentDescription = if (busy) "Detail adjustments, noise reduction is running"
                                 else "${item.label} adjustments"
                         },
                     ) {
-                        FullLabelTooltip(if (busy) "Detail · BM3D noise reduction is running" else item.label) {
+                        FullLabelTooltip(if (busy) "Detail · noise reduction is running" else item.label) {
                             Text(if (busy) "${item.label}…" else item.label, Modifier.padding(vertical = 8.dp),
                                 style = MaterialTheme.typography.labelSmall, maxLines = 1)
                         }

@@ -256,7 +256,7 @@ pub(crate) fn export(
     } else {
         edit.bm3d
     };
-    let prefer_gpu = options.prefer_gpu.unwrap_or(denoise.method == DenoiseMethod::Bm3dVulkan);
+    let prefer_gpu = options.prefer_gpu.unwrap_or(matches!(denoise.method, DenoiseMethod::Bm3dVulkan | DenoiseMethod::Nind));
     // Optional denoising uses its own device. Export rendering starts after the filter completes.
     denoise.apply(&mut source, prefer_gpu, check_cancel, |_| {}, || {})?;
     let instance = vulkan_instance();

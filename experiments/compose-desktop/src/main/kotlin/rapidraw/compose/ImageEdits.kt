@@ -186,8 +186,7 @@ internal data class Edit(
         values[CHROMATIC_ABERRATION_OFFSET + 1] = chromaticAberrationBlueYellow
         values[DEFRINGE_OFFSET] = defringePurple
         values[DEFRINGE_OFFSET + 1] = defringeGreen
-        // Legacy readers interpret an enabled recipe as BM3D CPU.
-        values[BM3D_OFFSET] = if (bm3d.enabled) 1f else 0f
+        values[BM3D_OFFSET] = if (bm3d.enabled) bm3d.method.wireCode.toFloat() else 0f
         values[BM3D_OFFSET + 1] = bm3d.strength
         return values
     }
@@ -249,7 +248,8 @@ internal data class Edit(
             defringePurple = v.getOrElse(DEFRINGE_OFFSET) { 0f },
             defringeGreen = v.getOrElse(DEFRINGE_OFFSET + 1) { 0f },
             bm3d = if (v.getOrElse(BM3D_OFFSET) { 0f } == 0f) Bm3dSettings() else
-                Bm3dSettings(v[BM3D_OFFSET + 1]),
+                Bm3dSettings(v[BM3D_OFFSET + 1],
+                    if (v[BM3D_OFFSET] == DenoiseMethod.Nind.wireCode.toFloat()) DenoiseMethod.Nind else DenoiseMethod.Bm3d),
         )
     }
 }
@@ -380,7 +380,7 @@ private fun describeChange(before: Recipe, after: Recipe): String {
     number("Luma noise reduction", a.lumaNoiseReduction, b.lumaNoiseReduction)
     number("Color noise reduction", a.colorNoiseReduction, b.colorNoiseReduction)
     if (a.bm3d != b.bm3d) {
-        changes += if (b.bm3d.enabled) "BM3D ${b.bm3d.strength.roundToInt()}%" else "BM3D off"
+        changes += if (b.bm3d.enabled) "${b.bm3d.method.label} ${b.bm3d.strength.roundToInt()}%" else "Denoising off"
     }
     if (a.rawProfile != b.rawProfile) changes += b.rawProfile.label
     if (a.lensCorrections != b.lensCorrections) changes += "Lens correction"

@@ -26,6 +26,17 @@ use crate::renderer::{SourceColor, vulkan_instance};
 mod bm3d;
 #[path = "../../../../src-tauri/src/ai/denoise_post.rs"]
 mod post;
+#[path = "../../../../src-tauri/src/ai/denoise_grid.rs"]
+mod grid;
+#[allow(dead_code)]
+#[path = "../../../../src-tauri/src/ai/tiling.rs"]
+mod tiling;
+mod nind;
+
+fn gpu_inference<T>(result: ort::Result<T>) -> Result<T> {
+    // NIND retries with a new CPU session when its GPU run fails.
+    Ok(result?)
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -34,6 +45,7 @@ pub(crate) enum DenoiseMethod {
     Off,
     Bm3dCpu,
     Bm3dVulkan,
+    Nind,
 }
 
 impl DenoiseMethod {
@@ -42,7 +54,8 @@ impl DenoiseMethod {
             0 => Self::Off,
             1 => Self::Bm3dCpu,
             2 => Self::Bm3dVulkan,
-            _ => anyhow::bail!("Invalid BM3D method."),
+            3 => Self::Nind,
+            _ => anyhow::bail!("Invalid denoising method."),
         })
     }
 
@@ -51,6 +64,7 @@ impl DenoiseMethod {
             Self::Off => 0.0,
             Self::Bm3dCpu => 1.0,
             Self::Bm3dVulkan => 2.0,
+            Self::Nind => 3.0,
         }
     }
 }
@@ -68,7 +82,7 @@ impl Bm3dSettings {
     pub fn from_values(method: f32, strength: f32) -> Result<Self> {
         ensure!(
             method.fract() == 0.0 && strength.is_finite(),
-            "Invalid BM3D settings."
+            "Invalid denoising settings."
         );
         let method = DenoiseMethod::from_code(method as i32)?;
         Ok(if method == DenoiseMethod::Off {
@@ -104,32 +118,13 @@ impl Bm3dSettings {
             .flat_map_iter(|p| p[..3].iter().copied())
             .collect();
         let mut original = Rgb32FImage::from_raw(source.width, source.height, rgb)
-            .context("Invalid BM3D source dimensions.")?;
+            .context("Invalid denoising source dimensions.")?;
         let intensity = self.strength / 100.0;
-        let mut used_gpu = false;
-        let gpu_result = if prefer_gpu && source.width.min(source.height) > bm3d::BLOCK_SIZE as u32
-        {
-            Some(
-                catch_unwind(AssertUnwindSafe(|| {
-                    filter_vulkan(&original, intensity, &check_cancel, &progress)
-                }))
-                .unwrap_or_else(|_| Err(anyhow::anyhow!("Vulkan BM3D stopped unexpectedly."))),
-            )
+        let (mut filtered, backend) = if self.method == DenoiseMethod::Nind {
+            let filtered = nind::filter(&original, prefer_gpu, &check_cancel, &progress, &on_fallback)?;
+            (filtered, "NIND")
         } else {
-            None
-        };
-        let mut filtered = match gpu_result {
-            Some(Ok(filtered)) => {
-                used_gpu = true;
-                filtered
-            }
-            Some(Err(error)) => {
-                check_cancel()?;
-                eprintln!("BM3D GPU fallback to CPU: {error:#}");
-                on_fallback();
-                filter(&original, intensity, None, &check_cancel, &progress)?
-            }
-            None => filter(&original, intensity, None, &check_cancel, &progress)?,
+            filter_bm3d(&original, intensity, prefer_gpu, &check_cancel, &progress, &on_fallback)?
         };
         check_cancel()?;
         progress(0.93);
@@ -140,7 +135,8 @@ impl Bm3dSettings {
             .map(|&v| f16::from_f32(v))
             .collect();
         drop(filtered);
-        post::blend_into(&mut original, &cached, (1.0, 0.15));
+        let amount = if self.method == DenoiseMethod::Nind { intensity } else { 1.0 };
+        post::blend_into(&mut original, &cached, (amount, 0.15));
         check_cancel()?;
         source
             .rgba
@@ -148,14 +144,36 @@ impl Bm3dSettings {
             .zip(original.as_raw().par_chunks_exact(3))
             .for_each(|(pixel, rgb)| pixel[..3].copy_from_slice(rgb));
         if std::env::var_os("RAPIDRAW_COMPOSE_TRACE").is_some() {
-            eprintln!(
-                "BM3D {} with transfers and detail recovery: {:.3}s",
-                if used_gpu { "Vulkan" } else { "CPU" },
-                started.elapsed().as_secs_f64()
-            );
+            eprintln!("{backend} with transfers and detail recovery: {:.3}s", started.elapsed().as_secs_f64());
         }
         Ok(())
     }
+}
+
+fn filter_bm3d(
+    original: &Rgb32FImage,
+    intensity: f32,
+    prefer_gpu: bool,
+    check_cancel: &(impl Fn() -> Result<()> + Sync),
+    progress: &(impl Fn(f32) + Sync),
+    on_fallback: &impl Fn(),
+) -> Result<(Rgb32FImage, &'static str)> {
+    if prefer_gpu && original.width().min(original.height()) > bm3d::BLOCK_SIZE as u32 {
+        let gpu_result = catch_unwind(AssertUnwindSafe(|| {
+            filter_vulkan(original, intensity, check_cancel, progress)
+        }))
+        .unwrap_or_else(|_| Err(anyhow::anyhow!("Vulkan BM3D stopped unexpectedly.")));
+        match gpu_result {
+            Ok(filtered) => return Ok((filtered, "BM3D Vulkan")),
+            Err(error) => {
+                check_cancel()?;
+                eprintln!("BM3D GPU fallback to CPU: {error:#}");
+                on_fallback();
+            }
+        }
+    }
+    let filtered = filter(original, intensity, None, check_cancel, progress)?;
+    Ok((filtered, "BM3D CPU"))
 }
 
 fn filter(
@@ -258,7 +276,7 @@ pub(crate) struct DenoiseRequest {
 
 impl DenoiseRequest {
     fn check(&self) -> Result<()> {
-        ensure!(self.cancel.load(Ordering::Acquire) == 0, "BM3D cancelled.");
+        ensure!(self.cancel.load(Ordering::Acquire) == 0, "Denoising cancelled.");
         Ok(())
     }
 }
@@ -303,9 +321,24 @@ unsafe extern "C" fn bm3d_preview(
     preview_limit: u32,
     request: &DenoiseRequest,
 ) -> *mut DenoisedFrame {
+    unsafe { denoise_preview(path, method, strength, preview_limit, method == 2, request) }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn denoise_preview_v2(
+    path: *const c_char, method: c_int, strength: f32, preview_limit: u32,
+    prefer_gpu: c_int, request: &DenoiseRequest,
+) -> *mut DenoisedFrame {
+    unsafe { denoise_preview(path, method, strength, preview_limit, prefer_gpu != 0, request) }
+}
+
+unsafe fn denoise_preview(
+    path: *const c_char, method: c_int, strength: f32, preview_limit: u32,
+    prefer_gpu: bool, request: &DenoiseRequest,
+) -> *mut DenoisedFrame {
     ffi_result(ptr::null_mut(), || {
         let settings = Bm3dSettings::from_values(method as f32, strength)?;
-        ensure!(!settings.is_off(), "Choose a BM3D method.");
+        ensure!(!settings.is_off(), "Choose a denoising method.");
         request.check()?;
         let mut source = load_source(
             Path::new(unsafe { ffi_string(path)? }),
@@ -314,11 +347,11 @@ unsafe extern "C" fn bm3d_preview(
         request.check()?;
         ensure!(
             preview_limit == 0 || source.width.max(source.height) <= preview_limit,
-            "This photo exceeds the GPU texture size for a full-resolution BM3D preview."
+            "This photo exceeds the GPU texture size for a full-resolution denoising preview."
         );
         settings.apply(
             &mut source,
-            settings.method == DenoiseMethod::Bm3dVulkan,
+            prefer_gpu,
             || request.check(),
             |fraction| {
                 request.progress.fetch_max(

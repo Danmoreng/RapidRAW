@@ -88,8 +88,8 @@ internal fun SettingsScreen(
             } else if (page == SettingsPage.CatalogueData) {
                 CatalogueDataSettings(state, chooseCatalogueDirectory, relinkCatalog, backupCatalog, restoreCatalog)
                 Island(Modifier.fillMaxWidth().bringIntoViewRequester(masks)) {
-                    PanelTitle("Automatic mask models")
-                    MaskModelSettings(state)
+                    PanelTitle("Local photo models")
+                    PhotoModelSettings(state)
                 }
                 Island(Modifier.fillMaxWidth()) {
                     PanelTitle("Content search")
@@ -188,18 +188,25 @@ private fun CatalogueNameFields(entry: NamedCatalogue?, close: () -> Unit, save:
 }
 
 @Composable
-private fun MaskModelSettings(state: EditorState) {
-    val progress = state.maskDownloadProgress
-    when {
-        !state.maskRuntimeReady -> Detail("Automatic masks need ONNX Runtime.")
-        progress != null -> {
-            val message = if (progress.total == 0L) "Preparing model download…"
-                else "Downloading models · ${progress.downloaded / 1_000_000} / ${progress.total / 1_000_000} MB"
-            Detail(message)
-            Action("Pause download", state::pauseMaskDownload)
+private fun PhotoModelSettings(state: EditorState) {
+    if (!state.photoModelRuntimeReady) {
+        Detail("Local photo models need ONNX Runtime.")
+        return
+    }
+    for (model in PhotoModel.entries) {
+        val progress = state.photoModelProgress.takeIf { state.photoModelDownloading == model }
+        when {
+            progress != null -> {
+                val message = if (progress.total == 0L) "Preparing ${model.label} download…"
+                    else "${model.label} · ${progress.downloaded / 1_000_000} / ${progress.total / 1_000_000} MB"
+                Detail(message)
+                Action("Pause download", state::pausePhotoModelDownload)
+            }
+            state.photoModelReady(model) -> Detail("${model.label} is available.")
+            else -> Action("Download ${model.label} · ${state.photoModelMegabytes(model)} MB",
+                { state.downloadPhotoModel(model) }, enabled = state.photoModelDownloading == null)
         }
-        state.maskModels != null -> Detail("Automatic mask models are available.")
-        else -> Action("Download models · ${state.maskModelMegabytes} MB", state::downloadMaskModels)
+        state.photoModelError(model)?.let { Detail(it, error = true) }
     }
     state.automaticMaskStatus?.let { Detail(it) }
 }

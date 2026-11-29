@@ -13,26 +13,29 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
 import kotlinx.serialization.json.put
 
-internal class AutomaticMasks(private val processing: ProcessingPreferences) : AutoCloseable {
-    private val manifestText by lazy { nativeImages.segmentation_manifest() }
-    private val manifest by lazy { Json.parseToJsonElement(manifestText).jsonObject }
-    private val preferences = composeConfigDirectory.resolve("segmentation-model.properties")
-    private var handle: Pointer? = null
-    private var directory: Path? = null
-    private var activePreference: InferenceProvider? = null
+internal enum class PhotoModel(val folder: String, val environment: String, val label: String, val code: Int?) {
+    Mask("segmentation", "RAPIDRAW_SEGMENTATION_MODELS", "Subject and foreground", null),
+    Sky("sky", "RAPIDRAW_SKY_MODELS", "Sky", 0),
+    Nind("nind", "RAPIDRAW_NIND_MODELS", "NIND", 1),
+}
 
-    val runtimeReady: Boolean get() = onnxRuntimePath() != null
+internal class PhotoModelAssets(private val model: PhotoModel) {
+    private val manifestText by lazy {
+        model.code?.let(nativeImages::photo_model_manifest) ?: nativeImages.segmentation_manifest()
+    }
+    private val manifest by lazy { Json.parseToJsonElement(manifestText).jsonObject }
+    private val preferences = composeConfigDirectory.resolve("${model.folder}-model.properties")
     val modelMegabytes: Long get() = manifest.getValue("files").jsonArray
         .sumOf { it.jsonObject.getValue("bytes").jsonPrimitive.long }.let { (it + 999_999) / 1_000_000 }
 
     fun configuredDirectory(): Path? {
-        val configured = System.getenv("RAPIDRAW_SEGMENTATION_MODELS")?.takeIf(String::isNotBlank)?.let(Path::of)
+        val configured = System.getenv(model.environment)?.takeIf(String::isNotBlank)?.let(Path::of)
         val preferred = if (Files.isRegularFile(preferences)) runCatching {
             val property = Properties().apply { Files.newInputStream(preferences).use(::load) }
             property.getProperty("directory")?.let(Path::of)
         }.getOrNull() else null
         val revision = manifest.getValue("revision").jsonPrimitive.content.take(12)
-        val fallback = composeConfigDirectory.resolve("models/segmentation-$revision")
+        val fallback = composeConfigDirectory.resolve("models/${model.folder}-$revision")
         return listOfNotNull(configured, preferred, fallback).distinct().firstOrNull { root ->
             manifest.getValue("files").jsonArray.all { value ->
                 val spec = value.jsonObject
@@ -44,14 +47,23 @@ internal class AutomaticMasks(private val processing: ProcessingPreferences) : A
     }
 
     suspend fun download(progress: (ModelDownloadProgress) -> Unit): Path {
-        val folder = downloadPinnedModel("segmentation", manifestText, nativeImages::segmentation_verify, progress)
-        writeProperties(preferences, Properties().apply { setProperty("directory", folder.toString()) }, "RapidRAW mask models")
+        val folder = downloadPinnedModel(model.folder, manifestText, { directory ->
+            model.code?.let { nativeImages.photo_model_verify(it, directory) } ?: nativeImages.segmentation_verify(directory)
+        }, progress)
+        writeProperties(preferences, Properties().apply { setProperty("directory", folder.toString()) }, "RapidRAW ${model.label} models")
         return folder
     }
+}
+
+internal class AutomaticMasks(private val processing: ProcessingPreferences) : AutoCloseable {
+    private var handle: Pointer? = null
+    private var directory: Path? = null
+    private var activePreference: InferenceProvider? = null
+    private var activeSky = false
 
     @Synchronized
     fun prepareSubject(models: Path, path: Path, image: PreviewImage) {
-        val model = open(models)
+        val model = open(models, sky = false)
         val stamp = if (image is DevelopedRaw) image.sourceStamp else ImageSourceStamp.read(path)
         fun prepare(frame: Pointer?): Int = nativeImages.segmentation_prepare_subject(model, path.toString(), stamp.toString(), frame)
         val result = if (image is DevelopedRaw) image.withFrame(::prepare) ?: error("The selected photo changed.") else prepare(null)
@@ -60,9 +72,14 @@ internal class AutomaticMasks(private val processing: ProcessingPreferences) : A
 
     @Synchronized
     fun select(models: Path, path: Path, image: PreviewImage, method: MaskKind, points: FloatArray): AutomaticMaskResult {
-        val model = open(models)
+        val model = open(models, sky = method == MaskKind.Sky)
         val stamp = if (image is DevelopedRaw) image.sourceStamp else ImageSourceStamp.read(path)
-        val code = if (method == MaskKind.Subject) 0 else 1
+        val code = when (method) {
+            MaskKind.Subject -> 0
+            MaskKind.Foreground -> 1
+            MaskKind.Sky -> 2
+            else -> error("Choose an automatic mask.")
+        }
         fun infer(frame: Pointer?) = nativeReply {
             nativeImages.segmentation_run(model, path.toString(), stamp.toString(), frame, code, points, it)
         }.jsonObject
@@ -77,21 +94,23 @@ internal class AutomaticMasks(private val processing: ProcessingPreferences) : A
             status["fallback"]?.jsonPrimitive?.contentOrNull)
     }
 
-    private fun open(models: Path): Pointer {
+    private fun open(models: Path, sky: Boolean): Pointer {
         val webGpuLibrary = onnxWebGpuPath()
         val requested = processing.inference(webGpuLibrary)
-        if (directory == models && activePreference == requested) handle?.let { return it }
+        if (directory == models && activePreference == requested && activeSky == sky) handle?.let { return it }
         close()
         val runtime = onnxRuntimePath() ?: error("The ONNX Runtime library for automatic masks is missing.")
         val options = buildJsonObject {
             put("requested", requested.wireName)
             webGpuLibrary?.let { put("webgpu_library", it.toString()) }
         }
-        val model = nativeImages.segmentation_open(models.toString(), runtime.toString(), options.toString())
+        val open = if (sky) nativeImages::segmentation_open_sky else nativeImages::segmentation_open
+        val model = open(models.toString(), runtime.toString(), options.toString())
             ?: error(nativeImages.image_error()?.takeIf(String::isNotBlank) ?: "Could not open automatic mask models.")
         handle = model
         directory = models
         activePreference = requested
+        activeSky = sky
         return model
     }
 

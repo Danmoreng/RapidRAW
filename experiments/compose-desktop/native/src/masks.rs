@@ -61,6 +61,7 @@ pub(crate) enum Shape {
 pub(crate) enum AutomaticMethod {
     Subject,
     Foreground,
+    Sky,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
@@ -310,6 +311,10 @@ impl LocalMask {
 
     pub(crate) fn uses_extended_mask(&self) -> bool {
         matches!(self.shape, Shape::Automatic { .. }) || !self.refinements.is_empty()
+    }
+
+    pub(crate) fn uses_sky_mask(&self) -> bool {
+        matches!(self.shape, Shape::Automatic { method: AutomaticMethod::Sky, .. })
     }
 
     pub(crate) fn uses_range_mask(&self) -> bool {

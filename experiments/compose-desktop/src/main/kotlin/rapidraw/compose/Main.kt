@@ -57,6 +57,8 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
 fun main(args: Array<String>) {
     if (!Platform.isWindows()) {
@@ -460,6 +462,7 @@ internal class EditorState(
     var savingCameraDefaults by mutableStateOf(false)
         private set
     private val automaticMasks = AutomaticMasks(processing)
+    private val photoModelAssets = PhotoModel.entries.associateWith(::PhotoModelAssets)
     private val raw = RawRequest()
     private val previewFrames = PreviewFrameCache()
     private val catalog = Catalog()
@@ -477,6 +480,7 @@ internal class EditorState(
     private var cameraJob: Job? = null
     private val bm3dWorker = Dispatchers.IO.limitedParallelism(1)
     private data class Bm3dWork(val request: Bm3dRequest, val key: Bm3dCacheKey, val previous: Bm3dSettings)
+    val runningDenoiseMethod get() = bm3dWork?.key?.settings?.method ?: edit.bm3d.method
     private data class Bm3dResult(val image: DenoisedPreview, val fromDisk: Boolean)
     private var bm3dWork by mutableStateOf<Bm3dWork?>(null)
     private var shownBm3d: Pair<Bm3dCacheKey, DenoisedPreview>? = null
@@ -638,13 +642,23 @@ internal class EditorState(
         private set
     var automaticMaskStatus by mutableStateOf<String?>(null)
         private set
-    private var maskDownloadJob: Job? = null
-    var maskDownloadProgress by mutableStateOf<ModelDownloadProgress?>(null)
+    private val photoModelFolders = mutableStateMapOf<PhotoModel, Path>().apply {
+        for ((model, assets) in photoModelAssets) assets.configuredDirectory()?.let { put(model, it) }
+        configureNind(this[PhotoModel.Nind])
+    }
+    private var photoModelDownloadJob: Job? = null
+    var photoModelDownloading by mutableStateOf<PhotoModel?>(null)
         private set
-    var maskModels by mutableStateOf(automaticMasks.configuredDirectory())
+    var photoModelProgress by mutableStateOf<ModelDownloadProgress?>(null)
         private set
-    val maskRuntimeReady get() = automaticMasks.runtimeReady
-    val maskModelMegabytes get() = automaticMasks.modelMegabytes
+    private val photoModelErrors = mutableStateMapOf<PhotoModel, String>()
+    val photoModelRuntimeReady get() = onnxRuntimePath() != null
+    fun photoModelReady(model: PhotoModel) = model in photoModelFolders
+    fun photoModelError(model: PhotoModel) = photoModelErrors[model]
+    fun photoModelMegabytes(model: PhotoModel) = photoModelAssets.getValue(model).modelMegabytes
+    fun automaticMaskReady(kind: MaskKind) = photoModelRuntimeReady && photoModelReady(maskModel(kind))
+
+    private fun maskModel(kind: MaskKind) = if (kind == MaskKind.Sky) PhotoModel.Sky else PhotoModel.Mask
     var showMaskOverlay by mutableStateOf(false)
         private set
     var maskRadius by mutableFloatStateOf(defaultMaskBrushRadius)
@@ -1684,17 +1698,21 @@ internal class EditorState(
         val cached = cachedBm3d(key)
         if (cached != null) {
             if (shownBm3d?.second !== cached && System.getenv("RAPIDRAW_COMPOSE_TRACE") != null) {
-                System.err.println("BM3D ${key.settings.strength}% preview cache selected")
+                System.err.println("${key.settings.method.label} ${key.settings.strength}% preview cache selected")
             }
             showBm3d(key, cached)
             return cached
         }
         // Keep displaying the last filtered version of this source while an uncached version is prepared.
-        return shownBm3d?.takeIf { it.first.source == key.source }?.second
+        return shownBm3d?.takeIf { it.first.source == key.source && it.first.settings.method == key.settings.method }?.second
     }
 
     fun applyBm3d(settings: Bm3dSettings) {
         if (!canUseBm3d || bm3dRunning || !settings.enabled) return
+        if (settings.method == DenoiseMethod.Nind && (!photoModelReady(PhotoModel.Nind) || !photoModelRuntimeReady)) {
+            showNotice("Install the NIND model in Settings.")
+            return
+        }
         val key = bm3dKey(settings) ?: return
         skippedBm3d = null
         if (cachedBm3d(key) != null) {
@@ -1758,6 +1776,10 @@ internal class EditorState(
                     if (stillCurrent) {
                         if (!record || settings == work.previous) skippedBm3d = settings
                         result.exceptionOrNull()?.takeUnless { work.request.cancelled }?.let {
+                            if (settings.method == DenoiseMethod.Nind && it.message?.contains("Checksum failed") == true) {
+                                photoModelFolders.remove(PhotoModel.Nind)
+                                configureNind(null)
+                            }
                             notice = it.message ?: "Could not denoise the photo."
                         }
                     }
@@ -1803,7 +1825,7 @@ internal class EditorState(
         val previous = target?.let(localMasks::getOrNull)
         if (!canMask || target == null && localMasks.size >= maximumLocalMasks ||
             target != null && (previous == null || !kind.range && previous.shape.kind != kind) ||
-            kind.automatic && (maskModels == null || !maskRuntimeReady)) return
+            kind.automatic && !automaticMaskReady(kind)) return
         cancelAutomaticMask()
         session?.finish()
         exitHealing()
@@ -1817,7 +1839,7 @@ internal class EditorState(
         automaticMaskStatus = null
         when (kind) {
             MaskKind.Subject -> prepareSubjectMask()
-            MaskKind.Foreground -> {
+            MaskKind.Foreground, MaskKind.Sky -> {
                 maskTool = null
                 runAutomaticMask(kind, FloatArray(4))
             }
@@ -1886,36 +1908,61 @@ internal class EditorState(
         refreshViewport()
     }
 
-    fun downloadMaskModels() {
-        if (maskDownloadJob != null || !maskRuntimeReady) return
-        automaticMaskStatus = null
-        maskDownloadProgress = ModelDownloadProgress(0, 0)
-        maskDownloadJob = io.launch(maskIo) {
+    private fun configureNind(folder: Path?) {
+        val runtime = onnxRuntimePath()
+        if (folder == null || runtime == null) {
+            nativeImages.nind_configure(null, null, null)
+            return
+        }
+        val webGpu = onnxWebGpuPath()
+        val requested = if (Platform.isWindows() && webGpu == null) InferenceProvider.DirectMl else InferenceProvider.WebGpu
+        val options = buildJsonObject {
+            put("requested", requested.wireName)
+            webGpu?.let { put("webgpu_library", it.toString()) }
+        }
+        checkNative(nativeImages.nind_configure(folder.toString(), runtime.toString(), options.toString()),
+            "Could not configure NIND.")
+    }
+
+    fun downloadPhotoModel(model: PhotoModel) {
+        if (photoModelDownloadJob != null || !photoModelRuntimeReady) return
+        photoModelErrors.remove(model)
+        photoModelDownloading = model
+        photoModelProgress = ModelDownloadProgress(0, 0)
+        photoModelDownloadJob = io.launch(maskIo) {
             var installed: Path? = null
             var failure: String? = null
             try {
-                installed = automaticMasks.download { progress ->
-                    EventQueue.invokeLater { if (!closed) maskDownloadProgress = progress }
+                installed = photoModelAssets.getValue(model).download { progress ->
+                    EventQueue.invokeLater { if (!closed) photoModelProgress = progress }
                 }
             } catch (_: CancellationException) {
                 // Downloads resume from the verified staging directory.
             } catch (error: Exception) {
-                failure = error.message ?: "Could not download automatic mask models."
+                failure = error.message ?: "Could not download ${model.label} models."
             } finally {
                 EventQueue.invokeLater {
                     if (!closed) {
-                        installed?.let { maskModels = it }
-                        automaticMaskStatus = failure
-                        maskDownloadProgress = null
-                        maskDownloadJob = null
+                        installed?.let {
+                            photoModelFolders[model] = it
+                            if (model == PhotoModel.Nind) {
+                                configureNind(it)
+                                skippedBm3d = null
+                                refreshViewport()
+                            }
+                        }
+                        failure?.let { photoModelErrors[model] = it }
+                        photoModelProgress = null
+                        photoModelDownloading = null
+                        photoModelDownloadJob = null
                     }
                 }
             }
         }
     }
 
-    fun pauseMaskDownload() {
-        maskDownloadJob?.cancel()
+    fun pausePhotoModelDownload() {
+        photoModelDownloadJob?.cancel()
     }
 
     fun cancelAutomaticMask() {
@@ -1930,7 +1977,7 @@ internal class EditorState(
     }
 
     private fun prepareSubjectMask() {
-        val models = maskModels ?: return
+        val models = photoModelFolders[PhotoModel.Mask] ?: return
         val photo = selected ?: return
         val image = pixels ?: return
         val request = maskRequest
@@ -1949,14 +1996,14 @@ internal class EditorState(
                 releaseMaskSessionsWhenIdle()
                 if (closed || request != maskRequest) return@invokeLater
                 maskPreparationJob = null
-                error?.let { reportMaskFailure(it) }
+                error?.let { reportMaskFailure(MaskKind.Subject, it) }
             }
         }
     }
 
-    private fun reportMaskFailure(error: Exception) {
+    private fun reportMaskFailure(kind: MaskKind, error: Exception) {
         automaticMaskStatus = error.message ?: "Could not calculate the mask."
-        if (error.message?.startsWith("Checksum failed") == true) maskModels = null
+        if (error.message?.contains("Checksum failed") == true) photoModelFolders.remove(maskModel(kind))
     }
 
     private fun releaseMaskSessionsWhenIdle() {
@@ -1969,7 +2016,7 @@ internal class EditorState(
     }
 
     private fun runAutomaticMask(kind: MaskKind, points: FloatArray) {
-        val models = maskModels ?: return
+        val models = photoModelFolders[maskModel(kind)] ?: return
         val photo = selected ?: return
         val image = pixels ?: return
         val active = session ?: return
@@ -2011,7 +2058,7 @@ internal class EditorState(
                     showMaskOverlay = true
                     refreshViewport()
                 }.onFailure { error ->
-                    if (error is Exception) reportMaskFailure(error)
+                    if (error is Exception) reportMaskFailure(kind, error)
                     if (kind == MaskKind.Subject) {
                         maskTool = kind
                         refreshViewport()

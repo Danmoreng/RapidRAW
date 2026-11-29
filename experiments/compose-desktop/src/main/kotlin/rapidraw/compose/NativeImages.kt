@@ -28,6 +28,10 @@ interface PreviewLibrary : Library {
     fun segmentation_manifest(): String
     fun segmentation_verify(directory: String): Int
     fun segmentation_open(directory: String, runtime: String, options: String): Pointer?
+    fun segmentation_open_sky(directory: String, runtime: String, options: String): Pointer?
+    fun photo_model_manifest(model: Int): String
+    fun photo_model_verify(model: Int, directory: String): Int
+    fun nind_configure(directory: String?, runtime: String?, options: String?): Int
     fun segmentation_prepare_subject(model: Pointer, path: String, key: String, frame: Pointer?): Int
     fun segmentation_run(model: Pointer, path: String, key: String, frame: Pointer?, method: Int, points: FloatArray,
         output: PointerByReference): Int
@@ -77,6 +81,7 @@ interface PreviewLibrary : Library {
     fun raw_set_gpu_preference(enabled: Int)
     fun raw_request_create(): Pointer
     fun bm3d_request_create(): Pointer
+    fun denoise_preview_v2(path: String, method: Int, strength: Float, previewLimit: Int, preferGpu: Int, request: Pointer): Pointer?
     fun bm3d_request_cancel(request: Pointer)
     fun bm3d_request_progress(request: Pointer): Int
     fun bm3d_request_cpu_fallback(request: Pointer): Int

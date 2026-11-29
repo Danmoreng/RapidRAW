@@ -18,6 +18,7 @@ mod color_edits;
 mod decode;
 mod export;
 mod denoise;
+mod photo_models;
 mod export_metadata;
 mod frame_cache;
 mod global_adjustments;

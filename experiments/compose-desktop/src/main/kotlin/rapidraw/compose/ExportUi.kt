@@ -194,7 +194,7 @@ internal fun ExportPanel(
                 }
             }
         }
-        Detail("Noise reduction for photos without editor BM3D")
+        Detail("Noise reduction for photos without editor denoising")
         CompactCheckOption("BM3D", options.denoise, { export.options = options.copy(denoise = it) })
         if (batch) {
             Detail("Filename template")

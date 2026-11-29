@@ -1,8 +1,8 @@
-use crate::ai::processing::{CachedDepthMap, Esam3Features, ImageEmbeddings};
+use crate::ai::processing::{CachedDepthMap, ESAM3_PROMPT_TOKENS, Esam3Features, Esam3Prompt, ImageEmbeddings};
 use crate::effects::maps::EffectMapKind;
 use crate::masks::face::FaceAnalysis;
 use anyhow::Result;
-use ndarray::{Array, IxDyn};
+use ndarray::Array;
 use once_cell::sync::OnceCell;
 use ort::editor::{Graph, Model, Node, ONNX_DOMAIN, Opset};
 use ort::environment::Environment;
@@ -446,27 +446,8 @@ impl AiModels {
         if let Some(prompt) = slot.as_ref() {
             return Ok(Arc::clone(prompt));
         }
-        let bytes = fs::read(self.models_dir.join(filename))?;
-        let values: Vec<f32> = bytes
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|&chunk| f32::from_le_bytes(chunk))
-            .collect();
-        let feature_len = ESAM3_PROMPT_TOKENS * ESAM3_EMBED_DIM;
-        if values.len() != feature_len + ESAM3_PROMPT_TOKENS {
-            return Err(anyhow::anyhow!("Invalid prompt embedding {}", filename));
-        }
-        let prompt = Arc::new(Esam3Prompt {
-            features: Array::from_shape_vec(
-                IxDyn(&[ESAM3_PROMPT_TOKENS, 1, ESAM3_EMBED_DIM]),
-                values[..feature_len].to_vec(),
-            )?,
-            padding: Array::from_shape_vec(
-                IxDyn(&[1, ESAM3_PROMPT_TOKENS]),
-                values[feature_len..].to_vec(),
-            )?,
-        });
+        let path = self.models_dir.join(filename);
+        let prompt = Arc::new(Esam3Prompt::from_bytes(&fs::read(path)?)?);
         *slot = Some(Arc::clone(&prompt));
         Ok(prompt)
     }
@@ -1251,15 +1232,6 @@ fn reap_parked_sessions() {
             return;
         }
     }
-}
-
-const ESAM3_PROMPT_TOKENS: usize = 16;
-
-const ESAM3_EMBED_DIM: usize = 256;
-
-pub struct Esam3Prompt {
-    pub features: Array<f32, IxDyn>,
-    pub padding: Array<f32, IxDyn>,
 }
 
 #[derive(Default)]

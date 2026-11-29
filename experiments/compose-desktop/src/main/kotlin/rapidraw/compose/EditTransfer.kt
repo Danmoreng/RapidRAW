@@ -34,7 +34,7 @@ internal enum class AdjustmentTool(val group: AdjustmentGroup, val label: String
     Presence(AdjustmentGroup.Detail, "Clarity, structure and dehaze"),
     Sharpening(AdjustmentGroup.Detail, "Sharpening"),
     Noise(AdjustmentGroup.Detail, "Luma and color noise"),
-    Bm3d(AdjustmentGroup.Detail, "BM3D"),
+    Bm3d(AdjustmentGroup.Detail, "Model denoising"),
     Crop(AdjustmentGroup.Geometry, "Crop, straighten and rotation", blends = false),
     Perspective(AdjustmentGroup.Geometry, "Guided perspective", blends = false),
     LensCorrection(AdjustmentGroup.Lens, "Lens profile corrections", blends = false),
@@ -108,7 +108,11 @@ internal data class EditSelection(
                     sharpeningThreshold = blend(result.sharpeningThreshold, edit.sharpeningThreshold))
                 AdjustmentTool.Noise -> result.copy(lumaNoiseReduction = blend(result.lumaNoiseReduction, edit.lumaNoiseReduction),
                     colorNoiseReduction = blend(result.colorNoiseReduction, edit.colorNoiseReduction))
-                AdjustmentTool.Bm3d -> result.copy(bm3d = Bm3dSettings(blend(result.bm3d.strength, edit.bm3d.strength)))
+                AdjustmentTool.Bm3d -> when {
+                    full -> result.copy(bm3d = edit.bm3d)
+                    edit.bm3d.enabled && result.bm3d.method != edit.bm3d.method -> result
+                    else -> result.copy(bm3d = result.bm3d.copy(strength = blend(result.bm3d.strength, edit.bm3d.strength)))
+                }
                 AdjustmentTool.Crop -> if (full) result.copy(crop = edit.crop, cropAspect = edit.cropAspect,
                     angle = edit.angle, quarterTurns = edit.quarterTurns) else result
                 AdjustmentTool.Perspective -> if (full) result.copy(perspective = edit.perspective) else result

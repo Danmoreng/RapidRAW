@@ -1,6 +1,6 @@
-use crate::ai::models::{DENOISE_OUTPUT, gpu_inference};
+use super::gpu_inference;
 use anyhow::Result;
-use image::{DynamicImage, Rgb32FImage};
+use image::Rgb32FImage;
 use ndarray::Array4;
 use ort::session::{OutputSelector, RunOptions, Session};
 use ort::value::Tensor;
@@ -12,14 +12,12 @@ struct TileParams {
     cs: usize,
     margin: usize,
     overlap: usize,
-    output: &'static str,
 }
 
 const DENOISE_TILE: TileParams = TileParams {
     cs: 504,
     margin: 40,
     overlap: 56,
-    output: DENOISE_OUTPUT,
 };
 
 pub const UPSCALE_TILE_SIZE: usize = 544;
@@ -28,7 +26,6 @@ const UPSCALE_TILE: TileParams = TileParams {
     cs: UPSCALE_TILE_SIZE,
     margin: 16,
     overlap: 16,
-    output: "output",
 };
 
 #[inline]
@@ -97,6 +94,8 @@ fn run_tiled(
     session: &Mutex<Session>,
     params: TileParams,
     scale: u32,
+    output: Option<&str>,
+    check_cancel: &(dyn Fn() -> Result<()> + Sync),
     on_progress: &dyn Fn(f32),
 ) -> Result<Rgb32FImage> {
     let s = scale as usize;
@@ -126,13 +125,20 @@ fn run_tiled(
         scope.spawn(move || {
             for &(y0, x0) in origins_ref {
                 let tile = (|| -> Result<Array4<f32>> {
+                    check_cancel()?;
                     let crop = extract_tile_mirror(img, x0, y0, params.cs);
                     let t_input = Tensor::from_array(crop)?;
-                    let run_options = RunOptions::new()?
-                        .with_outputs(OutputSelector::no_default().with(params.output));
                     let mut sess = session.lock().unwrap();
-                    let outputs =
-                        gpu_inference(sess.run_with_options(ort::inputs![t_input], &run_options))?;
+                    let options = output.map(|name| {
+                        RunOptions::new().map(|options| {
+                            options.with_outputs(OutputSelector::no_default().with(name))
+                        })
+                    }).transpose()?;
+                    let outputs = if let Some(options) = &options {
+                        gpu_inference(sess.run_with_options(ort::inputs![t_input], options))?
+                    } else {
+                        gpu_inference(sess.run(ort::inputs![t_input]))?
+                    };
                     outputs[0]
                         .try_extract_array::<f32>()?
                         .as_standard_layout()
@@ -148,6 +154,7 @@ fn run_tiled(
         });
 
         for (i, (&(y0, x0), tile)) in origins.iter().zip(receiver).enumerate() {
+            check_cancel()?;
             on_progress(i as f32 / total as f32);
             let tile = tile?;
             let (tile_h, tile_w) = (tile.dim().2, tile.dim().3);
@@ -195,6 +202,7 @@ fn run_tiled(
         }
         Ok(())
     })?;
+    check_cancel()?;
 
     accumulator
         .par_chunks_exact_mut(3)
@@ -212,10 +220,11 @@ fn run_tiled(
 pub fn run_ai_denoise(
     rgb_img: &Rgb32FImage,
     session: &Mutex<Session>,
+    output: Option<&str>,
+    check_cancel: &(dyn Fn() -> Result<()> + Sync),
     on_progress: &dyn Fn(f32),
-) -> Result<DynamicImage> {
-    let out = run_tiled(rgb_img, session, DENOISE_TILE, 1, on_progress)?;
-    Ok(DynamicImage::ImageRgb32F(out))
+) -> Result<Rgb32FImage> {
+    run_tiled(rgb_img, session, DENOISE_TILE, 1, output, check_cancel, on_progress)
 }
 
 pub fn run_ai_upscale(
@@ -224,5 +233,5 @@ pub fn run_ai_upscale(
     scale: u32,
     on_progress: &dyn Fn(f32),
 ) -> Result<Rgb32FImage> {
-    run_tiled(rgb_img, session, UPSCALE_TILE, scale, on_progress)
+    run_tiled(rgb_img, session, UPSCALE_TILE, scale, Some("output"), &|| Ok(()), on_progress)
 }

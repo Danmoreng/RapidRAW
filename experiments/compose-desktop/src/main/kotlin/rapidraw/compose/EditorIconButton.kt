@@ -69,6 +69,7 @@ internal enum class EditorIcon(outline: String) {
     Mask("M4 10 A8 8 0 0 1 7 6 M9 4 A8 8 0 0 1 14 4 M17 6 A8 8 0 0 1 20 10 M20 14 A8 8 0 0 1 17 18 M14 20 A8 8 0 0 1 9 20 M7 18 A8 8 0 0 1 4 14 M12 8 V16 M8 12 H16"),
     MaskSubject("M5 21 V18 C5 14 8 13 12 13 C16 13 19 14 19 18 V21 M12 4 A3 3 0 1 1 12 10 A3 3 0 1 1 12 4 Z"),
     MaskForeground("M3 5 H21 V19 H3 Z M4 18 L10 11 L13 15 L16 12 L21 17 M16 8 H16.1"),
+    MaskSky("M6 18 H18 A4 4 0 0 0 18 10 H17 A5 5 0 0 0 7 10 A4 4 0 0 0 6 18 Z"),
     MaskBrush("M7 16 L15 6 C18 2 22 6 18 9 L10 18 M8 16 C5 14 4 17 4 19 L2 21 C6 22 10 20 10 18"),
     MaskLinear("M4 6 H20 M4 12 H20 M4 18 H12"),
     MaskRadial("M12 3 A9 9 0 1 1 12 21 A9 9 0 1 1 12 3 Z M12 8 A4 4 0 1 1 12 16 A4 4 0 1 1 12 8 Z"),

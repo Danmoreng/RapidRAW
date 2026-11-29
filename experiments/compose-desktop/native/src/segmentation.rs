@@ -9,14 +9,13 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use image::{DynamicImage, GenericImageView, GrayImage};
 use ort::session::Session;
-use serde::Deserialize;
 use serde_json::json;
 
 use crate::{
     masks::{AutomaticMethod, MaskBitmap},
+    photo_models,
     raw::{RawFrame, ffi_result, ffi_string},
     semantic::{
-        assets::{FileSpec, verify_file},
         provider::{InferenceContext, Options, Preference},
     },
     thumbnail::ThumbnailRenderer,
@@ -27,11 +26,24 @@ use crate::{
 mod guided_filter;
 #[path = "../../../../src-tauri/src/ai/segmentation.rs"]
 mod inference;
+#[allow(dead_code)]
+#[path = "../../../../src-tauri/src/ai/esam3.rs"]
+mod esam3;
+
+use guided_filter::fast_color_guided_filter;
+
+fn gpu_inference<T>(result: ort::Result<T>) -> Result<T> {
+    // The request owns its provider and can retry on CPU.
+    Ok(result?)
+}
 
 const MANIFEST: &str = include_str!("segmentation-models.json");
 const SAM_ENCODER: &str = "sam_vit_b_01ec64_encoder.onnx";
 const SAM_DECODER: &str = "sam_vit_b_01ec64_decoder.onnx";
 const BIREFNET: &str = "birefnet_general_lite.onnx";
+const SKY_ENCODER: &str = "efficientsam3_ev_m_image_encoder.onnx";
+const SKY_DECODER: &str = "efficientsam3_ev_m_decoder.onnx";
+const SKY_PROMPT: &str = "efficientsam3_sky_prompt.bin";
 
 fn birefnet_cpu_splits() -> String {
     // Each of these split nodes in the pinned model has 16 or 32 outputs plus its input.
@@ -42,20 +54,8 @@ fn birefnet_cpu_splits() -> String {
         .join("\n")
 }
 
-#[derive(Deserialize)]
-struct Manifest {
-    files: Vec<FileSpec>,
-}
-
 fn verify(directory: &Path) -> Result<()> {
-    let directory = directory
-        .canonicalize()
-        .context("Missing automatic mask models.")?;
-    let manifest: Manifest = serde_json::from_str(MANIFEST)?;
-    for file in &manifest.files {
-        verify_file(&directory, file)?;
-    }
-    Ok(())
+    photo_models::verify(directory, MANIFEST).context("Invalid automatic mask models")
 }
 
 struct Source {
@@ -67,19 +67,21 @@ struct Source {
 
 struct Segmenter {
     model_dir: PathBuf,
+    sky_only: bool,
     sam_context: InferenceContext,
     foreground_context: InferenceContext,
     renderer: Option<ThumbnailRenderer>,
     source: Option<Source>,
     sam: Option<(Mutex<Session>, Mutex<Session>)>,
     foreground: Option<Mutex<Session>>,
+    sky: Option<(Mutex<Session>, Mutex<Session>, esam3::Esam3Prompt)>,
 }
 
 impl Segmenter {
     fn context(&self, method: AutomaticMethod) -> &InferenceContext {
         match method {
             AutomaticMethod::Subject => &self.sam_context,
-            AutomaticMethod::Foreground => &self.foreground_context,
+            AutomaticMethod::Foreground | AutomaticMethod::Sky => &self.foreground_context,
         }
     }
 
@@ -135,7 +137,7 @@ impl Segmenter {
         Ok(())
     }
 
-    fn mask(&mut self, method: AutomaticMethod, [x1, y1, x2, y2]: [f32; 4]) -> Result<GrayImage> {
+    fn mask(&mut self, method: AutomaticMethod, [x1, y1, x2, y2]: [f32; 4]) -> Result<Option<GrayImage>> {
         match method {
             AutomaticMethod::Subject => {
                 self.prepare_subject()?;
@@ -155,7 +157,7 @@ impl Segmenter {
                     point(x1, y1),
                     point(x2, y2),
                     Some(&source.image),
-                )
+                ).map(Some)
             }
             AutomaticMethod::Foreground => {
                 let source = self
@@ -173,6 +175,21 @@ impl Segmenter {
                     &source.image,
                     self.foreground.as_ref().unwrap(),
                     |run| Ok(run?),
+                ).map(Some)
+            }
+            AutomaticMethod::Sky => {
+                let source = self.source.as_ref().context("Missing photo for automatic masking.")?;
+                if self.sky.is_none() {
+                    let encoder = self.foreground_context.session(&self.model_dir.join(SKY_ENCODER), "sky-encoder", None)?;
+                    let decoder = self.foreground_context.session(&self.model_dir.join(SKY_DECODER), "sky-decoder", None)?;
+                    let prompt = esam3::Esam3Prompt::from_bytes(&std::fs::read(self.model_dir.join(SKY_PROMPT))?)?;
+                    self.sky = Some((Mutex::new(encoder), Mutex::new(decoder), prompt));
+                }
+                let (encoder, decoder, prompt) = self.sky.as_ref().unwrap();
+                let features = esam3::run_esam3_image_encoder(&source.image, encoder)?;
+                esam3::run_esam3_decoder(
+                    decoder, &features, prompt, &source.image,
+                    esam3::ESAM3_SKY_SCORE_THRESHOLD, esam3::ESAM3_SKY_REFINE_EPS,
                 )
             }
         }
@@ -196,6 +213,10 @@ impl Segmenter {
                     AutomaticMethod::Foreground => {
                         self.foreground_context.fall_back(&failure);
                         self.foreground = None;
+                    }
+                    AutomaticMethod::Sky => {
+                        self.foreground_context.fall_back(&failure);
+                        self.sky = None;
                     }
                 }
                 work(self).context("Automatic masking also failed on the CPU.")
@@ -226,20 +247,35 @@ unsafe extern "C" fn segmentation_open(
     runtime: *const c_char,
     options: *const c_char,
 ) -> *mut Segmenter {
+    unsafe { open_segmenter(directory, runtime, options, false) }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn segmentation_open_sky(
+    directory: *const c_char, runtime: *const c_char, options: *const c_char,
+) -> *mut Segmenter {
+    unsafe { open_segmenter(directory, runtime, options, true) }
+}
+
+unsafe fn open_segmenter(
+    directory: *const c_char, runtime: *const c_char, options: *const c_char, sky_only: bool,
+) -> *mut Segmenter {
     ffi_result(ptr::null_mut(), || {
         let model_dir = PathBuf::from(unsafe { ffi_string(directory)? }).canonicalize()?;
-        verify(&model_dir)?;
+        photo_models::verify(&model_dir, if sky_only { photo_models::SKY } else { MANIFEST })?;
         let runtime = Path::new(unsafe { ffi_string(runtime)? });
         let options: Options = serde_json::from_str(unsafe { ffi_string(options)? })?;
         let context = InferenceContext::open(runtime, options)?;
         Ok(Box::into_raw(Box::new(Segmenter {
             model_dir,
+            sky_only,
             sam_context: context.clone(),
             foreground_context: context,
             renderer: None,
             source: None,
             sam: None,
             foreground: None,
+            sky: None,
         })))
     })
 }
@@ -249,6 +285,7 @@ unsafe extern "C" fn segmentation_release_sessions(segmenter: *mut Segmenter) {
     if let Some(segmenter) = unsafe { segmenter.as_mut() } {
         segmenter.sam = None;
         segmenter.foreground = None;
+        segmenter.sky = None;
     }
 }
 
@@ -269,6 +306,7 @@ unsafe extern "C" fn segmentation_prepare_subject(
     ffi_result(1, || {
         let segmenter =
             unsafe { segmenter.as_mut() }.context("Automatic masking is unavailable.")?;
+        ensure!(!segmenter.sky_only, "Subject models are unavailable.");
         let path = Path::new(unsafe { ffi_string(path)? });
         let key = unsafe { ffi_string(key)? };
         segmenter.prepare(path, key, unsafe { raw.cast::<RawFrame>().as_ref() })?;
@@ -297,18 +335,25 @@ unsafe extern "C" fn segmentation_run(
         let method = match method {
             0 => AutomaticMethod::Subject,
             1 => AutomaticMethod::Foreground,
+            2 => AutomaticMethod::Sky,
             _ => anyhow::bail!("Invalid automatic mask method."),
         };
+        ensure!(segmenter.sky_only == matches!(method, AutomaticMethod::Sky), "The selected mask model is unavailable.");
         let points = unsafe { points.as_ref() }.copied().unwrap_or_default();
         ensure!(
             points.iter().all(|point| (0.0..=1.0).contains(point)),
             "Invalid automatic mask coordinates."
         );
         segmenter.prepare(path, key, unsafe { raw.cast::<RawFrame>().as_ref() })?;
-        let mask = segmenter.run(method, |segmenter| segmenter.mask(method, points))?;
+        let mask = segmenter.run(method, |segmenter| segmenter.mask(method, points))?
+            .context("No sky found.")?;
         ensure!(
             mask.as_raw().iter().any(|&alpha| alpha >= 128),
-            "No clear subject found. Try drawing a frame around it."
+            if matches!(method, AutomaticMethod::Sky) {
+                "No sky found."
+            } else {
+                "No clear subject found. Try drawing a frame around it."
+            }
         );
         let bitmap = MaskBitmap::encode(&mask)?;
         let status = segmenter.context(method).status();

@@ -6,7 +6,12 @@ import java.util.concurrent.atomic.AtomicInteger
 
 internal const val defaultBm3dStrength = 15f
 
-internal data class Bm3dSettings(val strength: Float = 0f) {
+internal enum class DenoiseMethod(val label: String, val wireCode: Int, val defaultStrength: Float) {
+    Bm3d("BM3D", 1, defaultBm3dStrength),
+    Nind("NIND", 3, 100f),
+}
+
+internal data class Bm3dSettings(val strength: Float = 0f, val method: DenoiseMethod = DenoiseMethod.Bm3d) {
     val enabled: Boolean get() = strength > 0f
 }
 
@@ -33,8 +38,9 @@ internal class Bm3dRequest {
             nativeImages.bm3d_request_create().also { handle = it }
         }
         try {
-            val backend = if (mode == ProcessingMode.PreferGpu) 2 else 1
-            val frame = nativeImages.bm3d_preview(path.toString(), backend, settings.strength, previewLimit, request)
+            val preferGpu = if (mode == ProcessingMode.PreferGpu) 1 else 0
+            val frame = nativeImages.denoise_preview_v2(path.toString(), settings.method.wireCode, settings.strength,
+                previewLimit, preferGpu, request)
                 ?: error(nativeImages.image_error()?.takeIf { it.isNotBlank() } ?: "Could not denoise the photo.")
             return DenoisedPreview(frame, nativeImages.bm3d_request_cpu_fallback(request) != 0)
         } finally {

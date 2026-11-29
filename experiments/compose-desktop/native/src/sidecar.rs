@@ -116,8 +116,11 @@ const RANGE_MASK_VERSION: u32 = 17;
 const CHROMATIC_ABERRATION_VERSION: u32 = 18;
 const DEFRINGE_VERSION: u32 = 19;
 const BM3D_VERSION: u32 = 20;
+const PHOTO_AI_VERSION: u32 = 21;
 pub(crate) fn catalogue_recipe_version(edit: Edit, masks: &[LocalMask]) -> u32 {
-    if !edit.bm3d.is_off() {
+    if edit.bm3d.method == crate::denoise::DenoiseMethod::Nind || masks.iter().any(LocalMask::uses_sky_mask) {
+        PHOTO_AI_VERSION
+    } else if !edit.bm3d.is_off() {
         BM3D_VERSION
     } else if edit.has_defringe() {
         DEFRINGE_VERSION
@@ -166,7 +169,9 @@ pub(crate) fn from_compose(bytes: &[u8]) -> Result<Sidecar> {
     let mut sidecar: Sidecar =
         serde_json::from_slice(bytes).context("Compose sidecar is damaged.")?;
     ensure!(
-        (BASE_VERSION..=BM3D_VERSION).contains(&sidecar.version)
+        (BASE_VERSION..=PHOTO_AI_VERSION).contains(&sidecar.version)
+            && (sidecar.version >= PHOTO_AI_VERSION || (sidecar.edit.bm3d.method != crate::denoise::DenoiseMethod::Nind
+                && !sidecar.masks.iter().any(LocalMask::uses_sky_mask)))
             && (sidecar.version >= BM3D_VERSION || sidecar.edit.bm3d.is_off())
             && (sidecar.version >= DEFRINGE_VERSION || !sidecar.edit.has_defringe())
             && (sidecar.version >= CHROMATIC_ABERRATION_VERSION || !sidecar.edit.has_manual_ca())

@@ -11,3 +11,5 @@ pub mod processing;
 pub mod speech;
 pub mod tiling;
 pub mod upscale;
+
+use models::gpu_inference;

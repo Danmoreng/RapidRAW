@@ -6,15 +6,16 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -22,6 +23,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -37,6 +45,7 @@ internal fun LocalMasksPanel(state: EditorState, viewport: Container) {
     val tool = state.maskTool
     val mask = index?.let { state.localMasks.getOrNull(it) }
     val canAdd = state.localMasks.size < maximumLocalMasks
+    var renaming by remember(state.localMasks.size) { mutableStateOf<Int?>(null) }
     val automaticReady = state.maskModels != null && state.maskRuntimeReady
     val groups = listOf(
         "AI" to listOf(MaskKind.Subject, MaskKind.Foreground),
@@ -83,7 +92,8 @@ internal fun LocalMasksPanel(state: EditorState, viewport: Container) {
     state.automaticMaskStatus?.let { MaskMessage(it) }
     if (state.localMasks.isNotEmpty()) MaskMessage("Masks")
     state.localMasks.forEachIndexed { id, layer ->
-        MaskListRow(state, viewport, id, layer, index == id, canAdd)
+        MaskListRow(state, viewport, id, layer, index == id, canAdd, renaming == id,
+            beginRename = { renaming = id }, endRename = { renaming = null })
     }
     if (tool != null) {
         MaskMessage(when (tool) {
@@ -174,53 +184,74 @@ internal fun LocalMasksPanel(state: EditorState, viewport: Container) {
 }
 
 @Composable
-private fun MaskListRow(state: EditorState, viewport: Container, id: Int, layer: LocalMask, selected: Boolean, canAdd: Boolean) {
+private fun MaskListRow(
+    state: EditorState, viewport: Container, id: Int, layer: LocalMask, selected: Boolean, canAdd: Boolean,
+    renaming: Boolean, beginRename: () -> Unit, endRename: () -> Unit,
+) {
     val colors = MaterialTheme.colorScheme
     var menu by remember { mutableStateOf(false) }
-    var rename by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp))
         .background(if (selected) colors.surfaceVariant else Color.Transparent),
         horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(layer.label, Modifier.weight(1f).clickable { state.selectMask(id) }.padding(5.dp),
-            maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall,
-            color = if (layer.enabled) colors.onSurface else colors.onSurfaceVariant)
-        CompactCheckMark(layer.enabled, Modifier
-            .toggleable(layer.enabled, role = Role.Checkbox, onValueChange = { checked ->
-                state.updateMask(index = id) { it.copy(enabled = checked) }
-            }).semantics { contentDescription = "Enable ${layer.label}" })
-        EditorIconButton(EditorIcon.Eye, "Overlay for ${layer.label}", {
-            if (selected) state.toggleMaskOverlay() else state.selectMask(id)
-        }, selected = selected && state.showMaskOverlay)
-        Box {
-            EditorIconButton(EditorIcon.More, "Actions for ${layer.label}", { menu = true }, selected = menu)
-            EditorDropdown(menu, { menu = false }, viewport, Modifier.widthIn(min = 165.dp)) {
-                fun apply(action: () -> Unit) { menu = false; action() }
-                EditorDropdownItem("Rename…", selected = false) { apply { rename = true } }
-                EditorDropdownItem("Invert", selected = layer.inverted) {
-                    apply { state.updateMask(index = id) { it.copy(inverted = !it.inverted) } }
+        if (renaming) {
+            MaskNameField(layer.label, onSave = { name ->
+                if (name != layer.label) state.updateMask(index = id) { it.copy(name = name) }
+                endRename()
+            }, onCancel = endRename)
+        } else {
+            Text(layer.label, Modifier.weight(1f).clickable { state.selectMask(id) }.padding(5.dp),
+                maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall,
+                color = if (layer.enabled) colors.onSurface else colors.onSurfaceVariant)
+            CompactCheckMark(layer.enabled, Modifier
+                .toggleable(layer.enabled, role = Role.Checkbox, onValueChange = { checked ->
+                    state.updateMask(index = id) { it.copy(enabled = checked) }
+                }).semantics { contentDescription = "Enable ${layer.label}" })
+            EditorIconButton(EditorIcon.Eye, "Overlay for ${layer.label}", {
+                if (selected) state.toggleMaskOverlay() else state.selectMask(id)
+            }, selected = selected && state.showMaskOverlay)
+            Box {
+                EditorIconButton(EditorIcon.More, "Actions for ${layer.label}", { menu = true }, selected = menu)
+                EditorDropdown(menu, { menu = false }, viewport, Modifier.widthIn(min = 165.dp)) {
+                    fun apply(action: () -> Unit) { menu = false; action() }
+                    EditorDropdownItem("Rename…", selected = false) { apply(beginRename) }
+                    EditorDropdownItem("Invert", selected = layer.inverted) {
+                        apply { state.updateMask(index = id) { it.copy(inverted = !it.inverted) } }
+                    }
+                    EditorDropdownItem("Duplicate", selected = false, enabled = canAdd) {
+                        apply { state.duplicateLocalMask(id, invert = false) }
+                    }
+                    EditorDropdownItem("Duplicate and invert", selected = false, enabled = canAdd) {
+                        apply { state.duplicateLocalMask(id, invert = true) }
+                    }
+                    EditorDropdownItem("Copy mask", selected = false) { apply { state.copyLocalMask(id) } }
+                    EditorDropdownItem("Remove mask", selected = false) { apply { state.removeMask(id) } }
                 }
-                EditorDropdownItem("Duplicate", selected = false, enabled = canAdd) {
-                    apply { state.duplicateLocalMask(id, invert = false) }
-                }
-                EditorDropdownItem("Duplicate and invert", selected = false, enabled = canAdd) {
-                    apply { state.duplicateLocalMask(id, invert = true) }
-                }
-                EditorDropdownItem("Copy mask", selected = false) { apply { state.copyLocalMask(id) } }
-                EditorDropdownItem("Remove mask", selected = false) { apply { state.removeMask(id) } }
             }
+            EditorIconButton(EditorIcon.Trash, "Remove ${layer.label}", { state.removeMask(id) })
         }
-        EditorIconButton(EditorIcon.Trash, "Remove ${layer.label}", { state.removeMask(id) })
     }
-    if (rename) {
-        var text by remember { mutableStateOf(layer.label) }
-        AlertDialog(onDismissRequest = { rename = false }, title = { Text("Rename mask") },
-            text = { CompactTextField(text, { text = it.take(80) }, "Mask name") },
-            dismissButton = { Action("Cancel", { rename = false }) },
-            confirmButton = { Action("Rename", {
-                state.updateMask(index = id) { it.copy(name = text.trim()) }
-                rename = false
-            }, enabled = text.isNotBlank(), primary = true) })
-    }
+}
+
+@Composable
+private fun RowScope.MaskNameField(
+    name: String, onSave: (String) -> Unit, onCancel: () -> Unit,
+) {
+    var draft by remember { mutableStateOf(name) }
+    val focus = remember { FocusRequester() }
+    val valid = draft.isNotBlank()
+    val save = { if (valid) onSave(draft.trim()) }
+    CompactTextField(draft, { draft = it.take(80) }, "Mask name",
+        modifier = Modifier.weight(1f).focusRequester(focus).onPreviewKeyEvent { event ->
+            if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+            when (event.key) {
+                Key.Enter, Key.NumPadEnter -> { save(); true }
+                Key.Escape -> { onCancel(); true }
+                else -> false
+            }
+        }, isError = !valid)
+    EditorIconButton(EditorIcon.Confirm, "Save mask name", save, enabled = valid)
+    EditorIconButton(EditorIcon.Cancel, "Cancel mask rename", onCancel)
+    LaunchedEffect(Unit) { focus.requestFocus() }
 }
 
 @Composable

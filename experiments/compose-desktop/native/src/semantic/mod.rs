@@ -6,6 +6,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, ensure};
+use ::image::DynamicImage;
 use ort::{
     session::{OutputSelector, RunOptions},
     value::{Outlet, TensorElementType, TensorRef, ValueType},
@@ -13,7 +14,7 @@ use ort::{
 use tokenizers::Tokenizer;
 
 use crate::{
-    export::load_raster_source,
+    export::{decode_raster, linear_raster_source},
     export_metadata::is_cr3,
     raw::{ffi_result, ffi_string},
     render::color_space::srgb_encode,
@@ -71,7 +72,7 @@ impl SemanticModel {
             if provider::Provider::prefers_fp16(runtime, options) {
                 match Self::open_profile(gpu_model, runtime, options, Precision::Fp16) {
                     Ok(model)
-                        if model.provider.status.active == provider::Preference::WebGpu
+                        if model.provider.status.active != provider::Preference::Cpu
                             || directory.is_none() =>
                     {
                         return Ok(model);
@@ -169,19 +170,7 @@ impl SemanticModel {
                 .expect("initialized RAW preview")
                 .semantic_base(path)?
         } else {
-            let source = load_raster_source(path)?;
-            let pixels = source
-                .rgba
-                .into_iter()
-                .flat_map(|[r, g, b, a]| {
-                    [r, g, b].map(|sample| {
-                        (srgb_encode(sample * a.clamp(0.0, 1.0)).clamp(0.0, 1.0) * 255.0).round()
-                            as u8
-                    })
-                })
-                .collect();
-            ::image::RgbImage::from_raw(source.width, source.height, pixels)
-                .context("Invalid sRGB photo.")?
+            raster_thumbnail(path)?
         };
         self.embed_tensors(&image::prepare(&rgb)?)
     }
@@ -280,6 +269,25 @@ impl SemanticModel {
         validate_embedding(values)?;
         Ok(values.try_into()?)
     }
+}
+
+fn raster_thumbnail(path: &Path) -> Result<::image::RgbImage> {
+    let source = match decode_raster(path)? {
+        // The original sRGB bytes are already the exact model input before resizing.
+        // Avoid the linear float round trip for opaque, unprofiled RGB8 files.
+        (DynamicImage::ImageRgb8(rgb), None) => return Ok(rgb),
+        (image, profile) => linear_raster_source(image, profile)?,
+    };
+    let pixels = source
+        .rgba
+        .into_iter()
+        .flat_map(|[r, g, b, a]| {
+            [r, g, b].map(|sample| {
+                (srgb_encode(sample * a.clamp(0.0, 1.0)).clamp(0.0, 1.0) * 255.0).round() as u8
+            })
+        })
+        .collect();
+    ::image::RgbImage::from_raw(source.width, source.height, pixels).context("Invalid sRGB photo.")
 }
 
 pub(crate) fn validate_embedding(values: &[f32]) -> Result<()> {

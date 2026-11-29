@@ -3,6 +3,24 @@ use std::{env, fs, path::PathBuf};
 use super::*;
 
 #[test]
+fn unprofiled_rgb8_matches_the_linear_round_trip() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("rgb.png");
+    let image = ::image::RgbImage::from_fn(256, 1, |x, _| {
+        ::image::Rgb([x as u8, 255 - x as u8, (x as u8).rotate_left(2)])
+    });
+    image.save(&path)?;
+    let original = crate::export::load_raster_source(&path)?;
+    for (pixel, [r, g, b, alpha]) in image.pixels().zip(original.rgba) {
+        let rgb = [r, g, b]
+            .map(|sample| (srgb_encode(sample * alpha).clamp(0.0, 1.0) * 255.0).round() as u8);
+        assert_eq!(pixel.0, rgb);
+    }
+    assert_eq!(raster_thumbnail(&path)?, image);
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires the pinned offline model, runtime and NumPy reference fixture"]
 fn agrees_with_fp32_reference() {
     let assets = PathBuf::from(env::var_os("RR_SEMANTIC_TEST_MODEL").unwrap());

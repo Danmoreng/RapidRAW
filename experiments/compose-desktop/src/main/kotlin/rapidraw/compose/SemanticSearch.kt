@@ -23,7 +23,7 @@ internal data class EmbeddingStatus(val indexed: Int, val pending: Int, val fail
 internal data class EmbeddingStep(val advanced: Boolean, val busy: Boolean, val status: EmbeddingStatus)
 
 internal enum class InferenceProvider(val wireName: String, val label: String) {
-    Auto("auto", "Auto"), Cpu("cpu", "CPU"), WebGpu("web_gpu", "WebGPU"), DirectMl("direct_ml", "DirectML");
+    Auto("auto", "Auto"), Cpu("cpu", "CPU"), WebGpu("web_gpu", "WebGPU"), DirectMl("direct_ml", "DirectML"), Cuda("cuda", "CUDA");
 
     companion object {
         fun fromWire(value: String?) = entries.firstOrNull { it.wireName == value }
@@ -94,7 +94,7 @@ internal class SemanticSearch(private val catalogue: Catalog, private val proces
     @Synchronized
     fun providerStatus(): ProviderStatus? {
         val pointer = model ?: return null
-        if (activeSelection?.requested != processing.inference(webGpuLibrary)) return null
+        if (activeSelection?.requested != providerPreference()) return null
         val json = nativeReply { nativeImages.semantic_model_status(pointer, it) }.jsonObject
         return ProviderStatus(
             checkNotNull(InferenceProvider.fromWire(json.optionalText("requested"))),
@@ -113,8 +113,8 @@ internal class SemanticSearch(private val catalogue: Catalog, private val proces
         fun directory(precision: EmbeddingPrecision, variable: String) =
             environmentPath(variable)
                 ?: properties.getProperty(precision.property)?.let { Path.of(it).toAbsolutePath().normalize() }
-        val requested = processing.inference(webGpuLibrary)
-        val useFp16 = requested == InferenceProvider.WebGpu && runtime?.let {
+        val requested = providerPreference()
+        val useFp16 = (requested == InferenceProvider.WebGpu || requested == InferenceProvider.Cuda) && runtime?.let {
             nativeImages.semantic_prefers_fp16(it.toString(), providerOptions(requested).toString()) != 0
         } == true
         return ModelSelection(
@@ -122,6 +122,14 @@ internal class SemanticSearch(private val catalogue: Catalog, private val proces
             directory(EmbeddingPrecision.Fp16, "RAPIDRAW_EMBEDDING_MODEL_FP16"),
             requested, if (useFp16) EmbeddingPrecision.Fp16 else EmbeddingPrecision.Fp32,
         )
+    }
+
+    private fun providerPreference(): InferenceProvider {
+        val preferred = processing.inference(webGpuLibrary)
+        return if (preferred != InferenceProvider.Cpu && Platform.isWindows() &&
+            System.getenv("RAPIDRAW_EMBEDDING_CUDA") == "1" &&
+            runtime?.resolveSibling("onnxruntime_providers_cuda.dll")?.let(Files::isRegularFile) == true)
+            InferenceProvider.Cuda else preferred
     }
 
     @Synchronized

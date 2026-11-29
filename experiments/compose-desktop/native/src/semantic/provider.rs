@@ -37,6 +37,8 @@ pub(crate) enum Preference {
     Cpu,
     WebGpu,
     DirectMl,
+    #[cfg(windows)]
+    Cuda,
 }
 
 #[derive(Default, Deserialize)]
@@ -99,6 +101,8 @@ enum DeviceChoice {
     },
     #[cfg(windows)]
     DirectMl(Option<i32>),
+    #[cfg(windows)]
+    Cuda(i32),
 }
 
 #[derive(Default)]
@@ -114,6 +118,8 @@ impl DeviceChoice {
             Self::WebGpu { .. } => Preference::WebGpu,
             #[cfg(windows)]
             Self::DirectMl(_) => Preference::DirectMl,
+            #[cfg(windows)]
+            Self::Cuda(_) => Preference::Cuda,
         }
     }
 
@@ -186,6 +192,10 @@ impl InferenceContext {
 
 impl Provider {
     pub(super) fn prefers_fp16(runtime: &Path, options: &Options) -> bool {
+        #[cfg(windows)]
+        if options.requested == Preference::Cuda {
+            return runtime.with_file_name("onnxruntime_providers_cuda.dll").is_file();
+        }
         if !matches!(options.requested, Preference::Auto | Preference::WebGpu)
             || options.webgpu_library.is_none()
         {
@@ -310,6 +320,11 @@ impl Provider {
                     format!("{name} · {id:04x}"),
                 ))
             }
+            #[cfg(windows)]
+            Preference::Cuda => {
+                let index = options.device_id.map(i32::try_from).transpose()?.unwrap_or(0);
+                Ok((DeviceChoice::Cuda(index), format!("NVIDIA GPU {index}")))
+            }
             Preference::DirectMl => {
                 #[cfg(windows)]
                 {
@@ -419,6 +434,14 @@ impl Provider {
                     .with_execution_providers([dml.build().error_on_failure()])
                     .map_err(session_error)?
             }
+            #[cfg(windows)]
+            DeviceChoice::Cuda(index) => builder
+                .with_execution_providers([ort::ep::CUDA::default()
+                    .with_device_id(*index)
+                    .with_tf32(false)
+                    .build()
+                    .error_on_failure()])
+                .map_err(session_error)?,
         };
         Ok(builder.commit_from_file(path)?)
     }

@@ -58,6 +58,11 @@ pub(crate) fn load_source(path: &Path, cancel: Option<(DecodeRequest, usize)>) -
 }
 
 pub(crate) fn load_raster_source(path: &Path) -> Result<ExportSource> {
+    let (image, profile) = decode_raster(path)?;
+    linear_raster_source(image, profile)
+}
+
+pub(crate) fn decode_raster(path: &Path) -> Result<(DynamicImage, Option<Vec<u8>>)> {
     let mut decoder = ImageReader::open(path)?
         .with_guessed_format()?
         .into_decoder()?;
@@ -65,6 +70,13 @@ pub(crate) fn load_raster_source(path: &Path) -> Result<ExportSource> {
     let profile = decoder.icc_profile()?;
     let mut image = DynamicImage::from_decoder(decoder)?;
     image.apply_orientation(orientation);
+    Ok((image, profile))
+}
+
+pub(crate) fn linear_raster_source(
+    image: DynamicImage,
+    profile: Option<Vec<u8>>,
+) -> Result<ExportSource> {
     let rgb = image.into_rgba32f();
     let (width, height) = rgb.dimensions();
     let raw = rgb.into_raw();

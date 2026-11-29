@@ -152,49 +152,52 @@ internal fun EditorIconButton(
         EditorGlyph(icon, tint, Modifier.size(iconSize), filled = icon == EditorIcon.Star && selected)
         if (value != null) Text(value, color = tint, style = MaterialTheme.typography.labelMedium)
     }
-    if (showHint && hintAllowed) {
-        val density = LocalDensity.current.density
-        DisposableEffect(label, anchor, density, colors) {
-            val keyboard = KeyboardFocusManager.getCurrentKeyboardFocusManager()
-            val owner = keyboard.focusedWindow
-            val coordinates = anchor?.takeIf { it.isAttached }
-            val position = coordinates?.positionOnScreen()
-            if (owner == null || coordinates == null || position == null || !position.isSpecified) {
-                return@DisposableEffect onDispose {}
-            }
-
-            // An opaque nonfocusable Swing tooltip also paints above the native Vulkan canvas.
-            val tooltip = JWindow(owner).apply {
-                focusableWindowState = false
-                isAutoRequestFocus = false
-                contentPane.add(JToolTip().apply {
-                    tipText = label
-                    foreground = Color(colors.onSurface.toArgb())
-                    this.background = Color(colors.surfaceVariant.toArgb())
-                    border = BorderFactory.createCompoundBorder(
-                        BorderFactory.createLineBorder(Color(colors.outlineVariant.toArgb())),
-                        BorderFactory.createEmptyBorder(4, 7, 4, 7),
-                    )
-                })
-                pack()
-                val display = owner.graphicsConfiguration
-                val bounds = display.bounds
-                val insets = Toolkit.getDefaultToolkit().getScreenInsets(display)
-                val left = (position.x / density).roundToInt()
-                val top = (position.y / density).roundToInt()
-                val below = top + (coordinates.size.height / density).roundToInt() + 5
-                val rightEdge = (bounds.x + bounds.width - insets.right - width).coerceAtLeast(bounds.x + insets.left)
-                setLocation(
-                    left.coerceIn(bounds.x + insets.left, rightEdge),
-                    if (below + height <= bounds.y + bounds.height - insets.bottom) below else top - height - 5,
-                )
-                isVisible = true
-            }
-            onDispose { tooltip.dispose() }
-        }
-    }
+    if (showHint && hintAllowed) NativeHoverTooltip(label, anchor)
 }
 
+@Composable
+internal fun NativeHoverTooltip(label: String, anchor: LayoutCoordinates?) {
+    val colors = MaterialTheme.colorScheme
+    val density = LocalDensity.current.density
+    DisposableEffect(label, anchor, density, colors) {
+        val keyboard = KeyboardFocusManager.getCurrentKeyboardFocusManager()
+        val owner = keyboard.focusedWindow
+        val coordinates = anchor?.takeIf { it.isAttached }
+        val position = coordinates?.positionOnScreen()
+        if (owner == null || coordinates == null || position == null || !position.isSpecified) {
+            return@DisposableEffect onDispose {}
+        }
+
+        // An opaque nonfocusable Swing tooltip also paints above the native Vulkan canvas.
+        val tooltip = JWindow(owner).apply {
+            focusableWindowState = false
+            isAutoRequestFocus = false
+            contentPane.add(JToolTip().apply {
+                tipText = label
+                foreground = Color(colors.onSurface.toArgb())
+                this.background = Color(colors.surfaceVariant.toArgb())
+                border = BorderFactory.createCompoundBorder(
+                    BorderFactory.createLineBorder(Color(colors.outlineVariant.toArgb())),
+                    BorderFactory.createEmptyBorder(4, 7, 4, 7),
+                )
+            })
+            pack()
+            val display = owner.graphicsConfiguration
+            val bounds = display.bounds
+            val insets = Toolkit.getDefaultToolkit().getScreenInsets(display)
+            val left = (position.x / density).roundToInt()
+            val top = (position.y / density).roundToInt()
+            val below = top + (coordinates.size.height / density).roundToInt() + 5
+            val rightEdge = (bounds.x + bounds.width - insets.right - width).coerceAtLeast(bounds.x + insets.left)
+            setLocation(
+                left.coerceIn(bounds.x + insets.left, rightEdge),
+                if (below + height <= bounds.y + bounds.height - insets.bottom) below else top - height - 5,
+            )
+            isVisible = true
+        }
+        onDispose { tooltip.dispose() }
+    }
+}
 
 @Composable
 internal fun EditorGlyph(icon: EditorIcon, tint: ComposeColor, modifier: Modifier, filled: Boolean = false) {

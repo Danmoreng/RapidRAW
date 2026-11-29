@@ -52,13 +52,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.PlainTooltip
 import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Tab
-import androidx.compose.material3.TooltipAnchorPosition
-import androidx.compose.material3.TooltipBox
-import androidx.compose.material3.TooltipDefaults
-import androidx.compose.material3.rememberTooltipState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -104,8 +99,10 @@ import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -223,7 +220,7 @@ internal fun EditorScreen(
                             if (state.canStep(direction)) state.step(direction)
                         }
                         !state.libraryVisible && state.cullPhotos == null && !state.cropping &&
-                            state.session != null && rating >= 0 -> state.rate(rating)
+                            state.session != null && rating >= 0 -> state.rate(rating, workspace.layout.advanceAfterRating)
                         else -> return@onPreviewKeyEvent false
                     }
                     true
@@ -697,7 +694,7 @@ private fun PreviewContextMenu(state: EditorState, viewport: NativeViewport, sho
 }
 
 @Composable
-private fun FilmstripRating(state: EditorState, photo: Photo) {
+private fun FilmstripRating(state: EditorState, photo: Photo, advanceAfterRating: Boolean) {
     Row(
         horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -708,7 +705,7 @@ private fun FilmstripRating(state: EditorState, photo: Photo) {
                 EditorIconButton(
                     EditorIcon.Star,
                     if (rating == number) "Clear rating" else if (number == 1) "Rate 1 star" else "Rate $number stars",
-                    { state.rate(if (rating == number) 0 else number) },
+                    { state.rate(if (rating == number) 0 else number, advanceAfterRating) },
                     enabled = state.session != null && !state.cropping,
                     selected = number <= rating,
                 )
@@ -1121,8 +1118,10 @@ private fun AdjustmentPanel(
                                 else "${item.label} adjustments"
                         },
                     ) {
-                        Text(if (busy) "${item.label}…" else item.label, Modifier.padding(vertical = 8.dp),
-                            style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                        FullLabelTooltip(if (busy) "Detail · BM3D noise reduction is running" else item.label) {
+                            Text(if (busy) "${item.label}…" else item.label, Modifier.padding(vertical = 8.dp),
+                                style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                        }
                     }
                 }
             }
@@ -1498,13 +1497,20 @@ internal fun EditorDropdownItem(
 
 @Composable
 internal fun FullLabelTooltip(label: String, content: @Composable () -> Unit) {
-    TooltipBox(
-        positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
-        tooltip = { PlainTooltip { Text(label) } },
-        state = rememberTooltipState(),
-        focusable = false,
-        content = content,
-    )
+    val interactions = remember { MutableInteractionSource() }
+    val hovered by interactions.collectIsHoveredAsState()
+    var anchor by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    var show by remember { mutableStateOf(false) }
+    val allowed = hovered && LocalWindowInfo.current.isWindowFocused
+    LaunchedEffect(allowed, label) {
+        show = false
+        if (allowed) {
+            delay(450)
+            show = true
+        }
+    }
+    Box(Modifier.hoverable(interactions).onGloballyPositioned { anchor = it }) { content() }
+    if (show && allowed) NativeHoverTooltip(label, anchor)
 }
 
 @Composable
@@ -1516,12 +1522,14 @@ private fun FilmstripDock(state: EditorState, workspace: WorkspaceUi, viewport: 
             height, minHeight..maxHeight) { newHeight ->
             workspace.update { copy(filmstripHeight = newHeight.value) }
         }
-        if (DockPanel.Filmstrip !in workspace.layout.hiddenDocks) Filmstrip(state, viewport, height, workspace.layout.showFilmstripNames)
+        if (DockPanel.Filmstrip !in workspace.layout.hiddenDocks) Filmstrip(state, viewport, height, workspace.layout.showFilmstripNames, workspace.layout.advanceAfterRating)
     }
 }
 
 @Composable
-private fun Filmstrip(state: EditorState, viewport: Container, height: Dp, showNames: Boolean) {
+private fun Filmstrip(
+    state: EditorState, viewport: Container, height: Dp, showNames: Boolean, advanceAfterRating: Boolean,
+) {
     val stripState = rememberLazyListState()
     val selection = state.selected?.let { "${state.selectedIndex}:${it.id}" }
     var revealedSelection by rememberSaveable { mutableStateOf<String?>(null) }
@@ -1599,7 +1607,7 @@ private fun Filmstrip(state: EditorState, viewport: Container, height: Dp, showN
         }
         Row(Modifier.fillMaxWidth().height(28.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            state.selected?.let { FilmstripRating(state, it) }
+            state.selected?.let { FilmstripRating(state, it, advanceAfterRating) }
             FilmstripFilters(state, viewport)
             Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
                 Box(Modifier.fillMaxWidth().height(scrollbar.thickness).clip(scrollbar.shape).background(colors.background))

@@ -65,6 +65,7 @@ internal data class WorkspaceLayout(
     val soloAdjustmentGroups: Boolean = false,
     val showEditedBadges: Boolean = true,
     val showFilmstripNames: Boolean = false,
+    val advanceAfterRating: Boolean = false,
 ) {
     fun withSource(path: Path): WorkspaceLayout {
         val source = path.toAbsolutePath().normalize()
@@ -136,6 +137,7 @@ internal data class WorkspaceLayout(
                 soloAdjustmentGroups = values.getProperty("soloAdjustmentGroups") == "true",
                 showEditedBadges = values.getProperty("showEditedBadges")?.toBooleanStrictOrNull() ?: defaults.showEditedBadges,
                 showFilmstripNames = values.getProperty("showFilmstripNames") == "true",
+                advanceAfterRating = values.getProperty("advanceAfterRating") == "true",
             )
         }
     }
@@ -174,6 +176,7 @@ internal data class WorkspaceLayout(
             setProperty("soloAdjustmentGroups", soloAdjustmentGroups.toString())
             setProperty("showEditedBadges", showEditedBadges.toString())
             setProperty("showFilmstripNames", showFilmstripNames.toString())
+            setProperty("advanceAfterRating", advanceAfterRating.toString())
         }
         writeProperties(destination, values, "RapidRAW Compose workspace")
     }

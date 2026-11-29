@@ -313,7 +313,7 @@ private fun openEditor(initialFolder: Path?, layout: WorkspaceLayout, pattern: B
         (state.photoFullscreen || state.canShowPhotoFullscreen) }, toggleFullscreen)
     EditorShortcuts.Rating.forEachIndexed { rating, shortcut ->
         bind(shortcut, matchingPhotos) {
-            if (!state.libraryVisible && state.session != null) state.rate(rating)
+            if (!state.libraryVisible && state.session != null) state.rate(rating, workspace.layout.advanceAfterRating)
             else state.ratePhotos(state.shortcutPhotos().map(Photo::id), rating)
         }
     }
@@ -2336,9 +2336,12 @@ internal class EditorState(
         ) updateFilteredPhotos()
     }
 
-    fun rate(stars: Int) {
-        session?.let { it.replace(it.current.copy(rating = stars)) }
+    fun rate(stars: Int, advance: Boolean = false) {
+        val active = session ?: return
+        val before = selected?.id
+        active.replace(active.current.copy(rating = stars))
         if (minimumRating > 0) updateFilteredPhotos()
+        if (advance && stars > 0 && selected?.id == before && canStep(1)) step(1)
     }
 
     fun ratePhotos(paths: List<PhotoId>, stars: Int) = updatePhotoMetadata(paths) { it.copy(rating = stars) }

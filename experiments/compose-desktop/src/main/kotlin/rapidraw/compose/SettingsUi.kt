@@ -70,11 +70,13 @@ internal fun SettingsScreen(
                         selected = workspace.layout.soloAdjustmentGroups)
                 }
                 Island(Modifier.fillMaxWidth()) {
-                    PanelTitle("Thumbnails")
+                    PanelTitle("Filmstrip and thumbnails")
                     CompactCheckOption("Show edited badges", workspace.layout.showEditedBadges,
                         { value -> workspace.update { copy(showEditedBadges = value) } })
                     CompactCheckOption("Always show filenames in the filmstrip", workspace.layout.showFilmstripNames,
                         { value -> workspace.update { copy(showFilmstripNames = value) } })
+                    CompactCheckOption("Advance after rating in the editor", workspace.layout.advanceAfterRating,
+                        { value -> workspace.update { copy(advanceAfterRating = value) } })
                 }
             } else if (page == SettingsPage.CatalogueData) {
                 CatalogueDataSettings(state, chooseCatalogueDirectory, relinkCatalog, backupCatalog, restoreCatalog)

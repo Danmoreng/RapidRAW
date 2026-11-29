@@ -99,14 +99,24 @@ internal fun PhotoGrid(
                     .background(colors.background).padding(7.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Action("Open folder…", chooseFolder, enabled = !state.catalogImporting)
-                    Action("Catalogue", { state.showCatalog(!state.catalogExpanded) }, selected = state.catalogExpanded)
+                LibraryPagePicker(workspace)
+                if (workspace.layout.libraryPage == LibraryPage.Info) {
+                    val targets = when {
+                        contentSearch -> listOfNotNull(state.semantic.selected)
+                        catalogueScope != null -> catalogue.selection
+                        else -> state.markedPhotos.ifEmpty { listOfNotNull(state.selected) }
+                    }
+                    PhotoInfoPanel(state, targets, viewport, Modifier.fillMaxWidth().weight(1f))
+                } else {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Action("Open folder…", chooseFolder, enabled = !state.catalogImporting)
+                        Action("Catalogue", { state.showCatalog(!state.catalogExpanded) }, selected = state.catalogExpanded)
+                    }
+                    CatalogueSources(state, viewport)
+                    FolderSources(workspace, state.folder.takeIf { catalogueScope == null },
+                        { state.openFolder(it) }, Modifier.fillMaxWidth().weight(1f))
                 }
-                CatalogueSources(state, viewport)
-                FolderSources(workspace, state.folder.takeIf { catalogueScope == null },
-                    { state.openFolder(it) }, Modifier.fillMaxWidth().weight(1f))
             }
             Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,

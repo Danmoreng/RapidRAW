@@ -507,6 +507,14 @@ private fun LibraryPanel(
     showSettings: () -> Unit,
 ) {
     Island(modifier, padding = 7.dp, spacing = 4.dp) {
+        if (!state.pattern) {
+            LibraryPagePicker(workspace)
+            if (workspace.layout.libraryPage == LibraryPage.Info) {
+                PhotoInfoPanel(state, state.markedPhotos.ifEmpty { listOfNotNull(state.selected) }, photoViewport,
+                    Modifier.fillMaxWidth().weight(1f))
+                return@Island
+            }
+        }
         Action("Open folder…", chooseFolder)
         if (!state.pattern) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -1100,24 +1108,6 @@ private fun AdjustmentPanel(
                         Detail(if (state.camera) "Camera JPEG reference" else "Select a photo to adjust the preview.")
                     }
 
-                    val photo = state.selected
-                    if (photo != null && page == AdjustmentPage.Light) {
-                        ToolPanel(ToolSection.File, workspace) {
-                            FileDetail("Format", photo.format.label)
-                            if (DockPanel.Filmstrip in workspace.layout.hiddenDocks) {
-                                FilmstripRating(state, photo)
-                            } else {
-                                val rating = state.ratingOf(photo)
-                                FileDetail("Rating", if (rating == 0) "Unrated" else "$rating / 5")
-                            }
-                            state.previewLabel?.let { Detail(it) }
-                            state.pixels?.let { FileDetail("Source size", "${it.sourceWidth} × ${it.sourceHeight}") }
-                            state.metadataOf(photo)?.let { capture ->
-                                if (capture.settings.isNotEmpty()) Detail(capture.settings)
-                                capture.captured?.let { FileDetail("Captured", it.toString().replace('T', ' ')) }
-                            }
-                        }
-                    }
                 }
             }
             VerticalScrollbar(
@@ -1580,14 +1570,6 @@ internal fun EditorDropdownItem(
                 Text("✓", color = colors.primary, style = MaterialTheme.typography.labelMedium)
             }
         }
-    }
-}
-
-@Composable
-private fun FileDetail(label: String, value: String) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Box(Modifier.weight(1f)) { Detail(label) }
-        Text(value, color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.bodySmall)
     }
 }
 

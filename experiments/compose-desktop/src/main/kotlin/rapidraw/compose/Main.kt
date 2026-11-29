@@ -1099,7 +1099,8 @@ internal class EditorState(
                     active.replace(apply(active.current))
                     if (cullPhotos == null && path == selected?.id) session = active
                 }
-                if (cullPhotos == null && (flagFilter != FlagFilter.All || colorFilter != null || photoSearch.isNotBlank())) {
+                if (cullPhotos == null && (minimumRating > 0 || flagFilter != FlagFilter.All ||
+                        colorFilter != null || photoSearch.isNotBlank())) {
                     updateFilteredPhotos()
                 }
                 notice = if (unreadable > 0) "Could not read edits for $unreadable photos." else null
@@ -2073,6 +2074,8 @@ internal class EditorState(
         session?.let { it.replace(it.current.copy(rating = stars)) }
         if (minimumRating > 0) updateFilteredPhotos()
     }
+
+    fun ratePhotos(paths: List<PhotoId>, stars: Int) = updatePhotoMetadata(paths) { it.copy(rating = stars) }
 
     fun mark(photo: Photo) {
         val path = photo.id

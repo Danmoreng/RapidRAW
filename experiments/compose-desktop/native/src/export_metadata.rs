@@ -1,4 +1,4 @@
-use std::ffi::{c_char, c_int};
+use std::ffi::{CString, c_char, c_int};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::ptr;
@@ -72,6 +72,47 @@ fn read_cr3_metadata(path: &Path) -> Option<RawMetadata> {
     }))
     .ok()
     .flatten()
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn raw_photo_details_json(path: *const c_char) -> *mut c_char {
+    ffi_result(ptr::null_mut(), || {
+        let path = Path::new(unsafe { ffi_string(path)? });
+        let source = RawSource::new(path)?;
+        let decoder = rawler::get_decoder(&source)?;
+        let params = Default::default();
+        let raw = decoder.raw_metadata(&source, &params)?;
+        let embedded_xmp = decoder.xpacket(&source, &params).ok().flatten()
+            .filter(|packet| packet.len() <= 2 * 1024 * 1024)
+            .and_then(|packet| String::from_utf8(packet).ok());
+        let coordinate = |values: Option<[Rational; 3]>, direction: Option<&str>, positive, negative, max| {
+            let values = values?;
+            let sign = match direction?.trim() {
+                direction if direction.eq_ignore_ascii_case(positive) => 1.0,
+                direction if direction.eq_ignore_ascii_case(negative) => -1.0,
+                _ => return None,
+            };
+            if values.iter().any(|value| value.d == 0) {
+                return None;
+            }
+            let [degrees, minutes, seconds] = values.map(|value| f64::from(value.n) / f64::from(value.d));
+            let position = degrees + minutes / 60.0 + seconds / 3600.0;
+            (position <= max && minutes < 60.0 && seconds < 60.0).then_some(sign * position)
+        };
+        let coordinates = raw.exif.gps.as_ref().and_then(|gps| Some([
+            coordinate(gps.gps_latitude, gps.gps_latitude_ref.as_deref(), "N", "S", 90.0)?,
+            coordinate(gps.gps_longitude, gps.gps_longitude_ref.as_deref(), "E", "W", 180.0)?,
+        ]));
+        let data = serde_json::json!({"exif": raw.exif, "coordinates": coordinates, "xmp": embedded_xmp});
+        Ok(CString::new(serde_json::to_vec(&data)?)?.into_raw())
+    })
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn raw_photo_details_free(value: *mut c_char) {
+    if !value.is_null() {
+        drop(unsafe { CString::from_raw(value) });
+    }
 }
 
 fn capture_time(path: &Path) -> Option<String> {

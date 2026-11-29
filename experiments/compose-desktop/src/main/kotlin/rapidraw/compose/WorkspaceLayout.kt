@@ -14,8 +14,7 @@ internal enum class ToolSection(val label: String, val page: AdjustmentPage) {
     Mixer("Color mixer", AdjustmentPage.Color), Grading("Color grading", AdjustmentPage.Color),
     Lut("LUT", AdjustmentPage.Color), Lens("Lens correction", AdjustmentPage.Optics),
     Bm3d("BM3D noise reduction", AdjustmentPage.Detail),
-    ChromaticAberration("Chromatic aberration", AdjustmentPage.Optics), Defringe("Defringe", AdjustmentPage.Optics),
-    File("File", AdjustmentPage.Light);
+    ChromaticAberration("Chromatic aberration", AdjustmentPage.Optics), Defringe("Defringe", AdjustmentPage.Optics);
 
     companion object {
         val defaults = setOf(Basic)
@@ -29,6 +28,8 @@ internal enum class AdjustmentPage(val label: String) {
 internal enum class DockPanel(val label: String) {
     Library("library"), Adjustments("adjustments"), Filmstrip("filmstrip"),
 }
+
+internal enum class LibraryPage(val label: String) { Sources("Sources"), Info("Info") }
 
 internal enum class GalleryThumbnailSize(val label: String, val width: Int, val height: Int) {
     Small("Small thumbnails", 120, 93),
@@ -52,6 +53,7 @@ internal data class WorkspaceLayout(
     val folder: Path? = null,
     val photo: String? = null,
     val sources: List<Path> = emptyList(),
+    val libraryPage: LibraryPage = LibraryPage.Sources,
     val photoTable: Boolean = false,
     val galleryThumbnailSize: GalleryThumbnailSize = GalleryThumbnailSize.Medium,
     val adjustmentPage: AdjustmentPage = AdjustmentPage.Light,
@@ -97,6 +99,8 @@ internal data class WorkspaceLayout(
                 folder = folder,
                 photo = values.getProperty("photo"),
                 sources = sources,
+                libraryPage = LibraryPage.entries.find { it.name == values.getProperty("libraryPage") }
+                    ?: defaults.libraryPage,
                 photoTable = values.getProperty("photoTable") == "true",
                 galleryThumbnailSize = GalleryThumbnailSize.entries.find { it.name == values.getProperty("galleryThumbnailSize") }
                     ?: defaults.galleryThumbnailSize,
@@ -124,6 +128,7 @@ internal data class WorkspaceLayout(
             photo?.let { setProperty("photo", it) }
             setProperty("sourceCount", sources.size.toString())
             for ((index, source) in sources.withIndex()) setProperty("source.$index", source.toString())
+            setProperty("libraryPage", libraryPage.name)
             setProperty("photoTable", photoTable.toString())
             setProperty("galleryThumbnailSize", galleryThumbnailSize.name)
             setProperty("adjustmentPage", adjustmentPage.name)

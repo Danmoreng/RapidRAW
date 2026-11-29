@@ -48,13 +48,18 @@ internal class Bm3dRequest {
 
 internal class DenoisedPreview(private val frame: Pointer, val cpuFallback: Boolean) {
     private val refs = AtomicInteger(1)
+    val bytes = nativeImages.bm3d_frame_bytes(frame)
 
-    fun <T : Any> withFrame(use: (Pointer) -> T): T? {
+    fun retain(): Boolean {
         while (true) {
             val current = refs.get()
-            if (current == 0) return null
-            if (refs.compareAndSet(current, current + 1)) break
+            if (current == 0) return false
+            if (refs.compareAndSet(current, current + 1)) return true
         }
+    }
+
+    fun <T : Any> withFrame(use: (Pointer) -> T): T? {
+        if (!retain()) return null
         try {
             return use(frame)
         } finally {

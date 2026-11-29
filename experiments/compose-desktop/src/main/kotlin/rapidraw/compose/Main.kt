@@ -333,6 +333,7 @@ internal class EditorState(
         private set
     private val automaticMasks = AutomaticMasks(processing)
     private val raw = RawRequest()
+    private val previewFrames = PreviewFrameCache()
     private val catalog = Catalog()
     val semantic = SemanticBrowser(SemanticSearch(catalog, processing), io)
     val catalogue = CatalogueBrowser(catalog, io)
@@ -347,9 +348,11 @@ internal class EditorState(
     private var previewJob: Job? = null
     private var cameraJob: Job? = null
     private val bm3dWorker = Dispatchers.IO.limitedParallelism(1)
-    private data class Bm3dWork(val request: Bm3dRequest, val previous: Bm3dSettings)
+    private data class Bm3dWork(val request: Bm3dRequest, val key: Bm3dCacheKey, val previous: Bm3dSettings)
+    private data class Bm3dResult(val image: DenoisedPreview, val fromDisk: Boolean)
     private var bm3dWork by mutableStateOf<Bm3dWork?>(null)
-    private var bm3dCache: Pair<Bm3dSettings, DenoisedPreview>? = null
+    private var shownBm3d: Pair<Bm3dCacheKey, DenoisedPreview>? = null
+    private var previewStamp: ImageSourceStamp? = null
     private var skippedBm3d: Bm3dSettings? = null
     var bm3dProgress by mutableFloatStateOf(0f)
         private set
@@ -432,7 +435,7 @@ internal class EditorState(
     private var cullFromCatalogue = false
     var focusedCull by mutableIntStateOf(0)
         private set
-    private data class LoadedPhoto(val image: PreviewImage, val warning: String? = null)
+    private data class LoadedPhoto(val image: PreviewImage, val stamp: ImageSourceStamp, val warning: String? = null)
     private var cullLoads by mutableStateOf<Map<Path, Result<LoadedPhoto>>>(emptyMap())
     val canCullSelection: Boolean get() = !catalogImporting && !changingCopies && marked.size in 2..maxComparisonPhotos &&
         markedPhotos.all { it.editable }
@@ -621,8 +624,8 @@ internal class EditorState(
         bm3dWork?.request?.cancel()
         bm3dWork = null
         bm3dTimer.stop()
-        bm3dCache?.second?.release()
-        bm3dCache = null
+        shownBm3d?.second?.release()
+        shownBm3d = null
         skippedBm3d = null
         return generation
     }
@@ -630,6 +633,7 @@ internal class EditorState(
     private fun clearImage() {
         val previous = pixels
         pixels = null
+        previewStamp = null
         cameraPixels = null
         comparison = Comparison.Off
         splitPosition = 0.5f
@@ -979,7 +983,9 @@ internal class EditorState(
                 savingProcessingMode = false
                 result.onSuccess {
                     processing.mode = mode
+                    skippedBm3d = null
                     semantic.processingChanged()
+                    refreshViewport()
                 }.onFailure { notice = it.message ?: "Could not save the processing preference." }
             }
         }
@@ -1196,6 +1202,7 @@ internal class EditorState(
             select(index)
             if (developed != null) {
                 pixels = developed
+                previewStamp = loaded.stamp
                 session = existingSession
                 message = loaded.warning
             }
@@ -1286,14 +1293,20 @@ internal class EditorState(
         }
     }
 
-    private suspend fun loadPhotoPreview(photo: Photo, generation: Long): LoadedPhoto {
-        if (photo.format != PhotoFormat.Raw) return LoadedPhoto(loadPreview(photo.path))
+    private suspend fun loadPhotoPreview(photo: Photo, generation: Long, cacheRaw: Boolean = false): LoadedPhoto {
+        if (photo.format != PhotoFormat.Raw) {
+            val stamp = ImageSourceStamp.read(photo.path)
+            return LoadedPhoto(loadPreview(photo.path), stamp)
+        }
         return try {
-            LoadedPhoto(raw.load(photo.path, generation))
+            val stamp = ImageSourceStamp.read(photo.path)
+            val image = if (cacheRaw) previewFrames.develop(stamp, raw, generation) else raw.load(stamp, generation)
+            LoadedPhoto(image, stamp)
         } catch (failure: Exception) {
             currentCoroutineContext().ensureActive()
             val jpeg = photo.raster ?: throw failure
-            LoadedPhoto(loadPreview(jpeg).copy(mode = 4), "RAW development failed. Showing the JPEG companion.")
+            val stamp = ImageSourceStamp.read(jpeg)
+            LoadedPhoto(loadPreview(jpeg).copy(mode = 4), stamp, "RAW development failed. Showing the JPEG companion.")
         }
     }
 
@@ -1306,31 +1319,47 @@ internal class EditorState(
             return
         }
         session = sessions[photo.id]
-        val readRecipe = session == null
+        val existingRecipe = session?.current
+        val mode = processing.mode
         previewJob = io.launch {
-            val recipe = if (readRecipe) runCatching { loadPhotoRecipe(photo.id) } else null
+            val recipe = if (existingRecipe == null) runCatching { loadPhotoRecipe(photo.id) } else null
             var developed: PreviewImage? = null
+            var restoredBm3d: DenoisedPreview? = null
             try {
                 ensureActive()
                 if (photo.catalogVersion != null) {
                     if (recipe == null) checkNotNull(catalog.load(photo.id)) { "The catalogue location changed." }
                     else checkNotNull(recipe.getOrThrow().version) { "The catalogue location changed." }
                 }
-                val loaded = loadPhotoPreview(photo, generation)
+                val loaded = loadPhotoPreview(photo, generation, cacheRaw = true)
                 developed = loaded.image
+                ensureActive()
+                val settings = (existingRecipe ?: recipe?.getOrNull()?.recipe)?.edit?.bm3d
+                val key = settings?.takeIf { it.enabled && loaded.image.supportsHealing() }
+                    ?.let { Bm3dCacheKey(loaded.stamp, it, mode) }
+                val cachedBm3d = key?.takeIf { previewFrames.bm3d(it) == null }?.let(previewFrames::readBm3d)
+                restoredBm3d = cachedBm3d
+                check(PreviewFrameCache.stillCurrent(loaded.stamp)) { "The image source changed while loading." }
                 ensureActive()
                 EventQueue.invokeLater {
                     if (closed || generation != imageGeneration) {
                         loaded.image.dispose()
+                        cachedBm3d?.release()
                         return@invokeLater
                     }
                     session = sessionFor(photo.id, recipe?.getOrNull() ?: SavedRecipe(Recipe(), false))
                     if (recipe?.isFailure == true) notice = recipe.exceptionOrNull()?.message
                     pixels = loaded.image
+                    previewStamp = loaded.stamp
+                    if (cachedBm3d != null) {
+                        previewFrames.rememberBm3d(key, cachedBm3d, persist = false)
+                        cachedBm3d.release()
+                    }
                     message = loaded.warning
                     refreshViewport()
                 }
                 developed = null
+                restoredBm3d = null
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
@@ -1339,6 +1368,7 @@ internal class EditorState(
                 }
             } finally {
                 developed?.dispose()
+                restoredBm3d?.release()
             }
         }
     }
@@ -1353,12 +1383,39 @@ internal class EditorState(
 
     fun finishEdit() = session?.finish() ?: Unit
 
-    private fun activeBm3d(): DenoisedPreview? = bm3dCache?.takeIf { it.first == edit.bm3d }?.second
+    private fun bm3dKey(settings: Bm3dSettings) = previewStamp?.takeIf { settings.enabled }
+        ?.let { Bm3dCacheKey(it, settings, processing.mode) }
+
+    private fun cachedBm3d(key: Bm3dCacheKey): DenoisedPreview? =
+        shownBm3d?.takeIf { it.first == key }?.second ?: previewFrames.bm3d(key)
+
+    private fun activeBm3d(): DenoisedPreview? = bm3dKey(edit.bm3d)?.let(::cachedBm3d)
+
+    private fun showBm3d(key: Bm3dCacheKey, image: DenoisedPreview) {
+        if (shownBm3d?.second === image || !image.retain()) return
+        shownBm3d?.second?.release()
+        shownBm3d = key to image
+    }
+
+    private fun displayedBm3d(): DenoisedPreview? {
+        val key = bm3dKey(edit.bm3d) ?: return null
+        val cached = cachedBm3d(key)
+        if (cached != null) {
+            if (shownBm3d?.second !== cached && System.getenv("RAPIDRAW_COMPOSE_TRACE") != null) {
+                System.err.println("BM3D ${key.settings.strength}% preview cache selected")
+            }
+            showBm3d(key, cached)
+            return cached
+        }
+        // Keep displaying the last filtered version of this source while an uncached version is prepared.
+        return shownBm3d?.takeIf { it.first.source == key.source }?.second
+    }
 
     fun applyBm3d(settings: Bm3dSettings) {
         if (!canUseBm3d || bm3dRunning || !settings.enabled) return
+        val key = bm3dKey(settings) ?: return
         skippedBm3d = null
-        if (bm3dCache?.first == settings) {
+        if (cachedBm3d(key) != null) {
             session?.let { it.replace(it.current.copy(edit = it.current.edit.copy(bm3d = settings))) }
             refreshViewport()
         } else {
@@ -1381,11 +1438,10 @@ internal class EditorState(
     }
 
     private fun startBm3d(settings: Bm3dSettings, record: Boolean) {
-        val photo = selected ?: return
+        val key = bm3dKey(settings) ?: return
         val active = session ?: return
-        val work = Bm3dWork(Bm3dRequest(), active.current.edit.bm3d)
+        val work = Bm3dWork(Bm3dRequest(), key, active.current.edit.bm3d)
         val generation = imageGeneration
-        val mode = processing.mode
         bm3dWork = work
         bm3dProgress = 0f
         bm3dCancelling = false
@@ -1393,23 +1449,30 @@ internal class EditorState(
         notice = null
         bm3dTimer.start()
         io.launch(bm3dWorker) {
-            val result = runCatching { work.request.compute(photo.path, settings, viewport.textureLimit, mode) }
+            val result = runCatching {
+                val saved = previewFrames.readBm3d(key)
+                val image = saved ?: work.request.compute(key.source.source, settings, viewport.textureLimit, key.mode)
+                if (!PreviewFrameCache.stillCurrent(key.source)) {
+                    image.release()
+                    error("The image source changed while denoising.")
+                }
+                Bm3dResult(image, fromDisk = saved != null)
+            }
             EventQueue.invokeLater {
+                val output = result.getOrNull()
                 if (closed || bm3dWork !== work || generation != imageGeneration) {
-                    result.getOrNull()?.release()
+                    output?.image?.release()
                     return@invokeLater
                 }
                 bm3dWork = null
                 bm3dTimer.stop()
                 bm3dCancelling = false
-                val stillCurrent = session === active && active.current.edit.bm3d == work.previous
-                val image = result.getOrNull()
-                if (stillCurrent && !work.request.cancelled && image != null) {
-                    bm3dCache?.second?.release()
-                    bm3dCache = settings to image
+                val stillCurrent = session === active && active.current.edit.bm3d == work.previous && key == bm3dKey(settings)
+                if (stillCurrent && !work.request.cancelled && output != null) {
+                    previewFrames.rememberBm3d(key, output.image, persist = !output.fromDisk)
+                    showBm3d(key, output.image)
                     if (record) active.replace(active.current.copy(edit = active.current.edit.copy(bm3d = settings)))
                 } else {
-                    image?.release()
                     if (stillCurrent) {
                         if (!record || settings == work.previous) skippedBm3d = settings
                         result.exceptionOrNull()?.takeUnless { work.request.cancelled }?.let {
@@ -1417,6 +1480,7 @@ internal class EditorState(
                         }
                     }
                 }
+                output?.image?.release()
                 refreshViewport()
             }
         }
@@ -1427,8 +1491,8 @@ internal class EditorState(
         if (skippedBm3d != settings) skippedBm3d = null
         val pending = bm3dWork
         if (pending != null) {
-            if (pending.previous != settings && !pending.request.cancelled) cancelBm3d()
-        } else if (settings.enabled && canUseBm3d && bm3dCache?.first != settings && skippedBm3d != settings) {
+            if ((pending.previous != settings || pending.key.mode != processing.mode) && !pending.request.cancelled) cancelBm3d()
+        } else if (settings.enabled && canUseBm3d && activeBm3d() == null && skippedBm3d != settings) {
             startBm3d(settings, record = false)
         }
     }
@@ -2621,7 +2685,7 @@ internal class EditorState(
 
     fun refreshViewport() {
         syncBm3d()
-        val denoised = activeBm3d()
+        val denoised = displayedBm3d()
         if (photoFullscreen) {
             viewport.update(ViewportState(
                 image = pixels, denoised = denoised, photo = selected?.id, edit = edit, pattern = pattern,
@@ -2685,6 +2749,7 @@ internal class EditorState(
         io.cancel()
         thread(name = "close-automatic-masks", isDaemon = true) { automaticMasks.close() }
         editedThumbnails.close()
+        previewFrames.close()
         releaseCullImages()
         pixels?.dispose()
         pixels = null

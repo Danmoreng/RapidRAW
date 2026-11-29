@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
@@ -21,6 +22,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.awt.Container
@@ -49,14 +53,24 @@ internal fun LocalMasksPanel(state: EditorState, viewport: Container) {
                     MaskKind.Radial -> "Radial"
                     else -> kind.label.replace(" range", "", ignoreCase = true)
                 }
+                val icon = when (kind) {
+                    MaskKind.Subject -> EditorIcon.MaskSubject
+                    MaskKind.Foreground -> EditorIcon.MaskForeground
+                    MaskKind.Brush -> EditorIcon.MaskBrush
+                    MaskKind.Linear -> EditorIcon.MaskLinear
+                    MaskKind.Radial -> EditorIcon.MaskRadial
+                    MaskKind.Color -> EditorIcon.Pipette
+                    MaskKind.Luminance -> EditorIcon.MaskLevels
+                }
                 val available = !kind.automatic || automaticReady
                 val item: @Composable () -> Unit = {
-                    Action("+ $label", { state.startMask(kind) }, enabled = canAdd && available,
-                        selected = index == null && tool == kind, description = "New ${kind.label.lowercase(Locale.ROOT)}")
+                    EditorIconButton(icon, "New ${kind.label.lowercase(Locale.ROOT)}", { state.startMask(kind) },
+                        enabled = canAdd && available, selected = index == null && tool == kind, value = label, iconSize = 14.dp)
                 }
                 if (available) item() else FullLabelTooltip("Install automatic mask models in Settings.", item)
             }
-            if (group == "Ranges") Action("+ Whole image", state::addWholeImageMask, enabled = canAdd)
+            if (group == "Ranges") EditorIconButton(EditorIcon.MaskWhole, "New whole-image mask",
+                state::addWholeImageMask, enabled = canAdd, value = "Whole image", iconSize = 14.dp)
         }
         if (group == "AI" && !automaticReady) Action("Model settings…", state::showMaskModelSettings)
     }
@@ -108,9 +122,6 @@ internal fun LocalMasksPanel(state: EditorState, viewport: Container) {
                     else -> "Redraw"
                 }, { state.startMask(kind, index) }, enabled = !kind.automatic || state.maskModels != null && state.maskRuntimeReady)
             }
-            Action("Overlay", state::toggleMaskOverlay, selected = state.showMaskOverlay)
-            Action("Enabled", { state.updateMask { it.copy(enabled = !it.enabled) } }, selected = mask.enabled)
-            Action("Invert", { state.updateMask { it.copy(inverted = !it.inverted) } }, selected = mask.inverted)
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             for (operation in MaskCombine.entries) {
@@ -173,6 +184,10 @@ private fun MaskListRow(state: EditorState, viewport: Container, id: Int, layer:
         Text(layer.label, Modifier.weight(1f).clickable { state.selectMask(id) }.padding(5.dp),
             maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall,
             color = if (layer.enabled) colors.onSurface else colors.onSurfaceVariant)
+        CompactCheckMark(layer.enabled, Modifier
+            .toggleable(layer.enabled, role = Role.Checkbox, onValueChange = { checked ->
+                state.updateMask(index = id) { it.copy(enabled = checked) }
+            }).semantics { contentDescription = "Enable ${layer.label}" })
         EditorIconButton(EditorIcon.Eye, "Overlay for ${layer.label}", {
             if (selected) state.toggleMaskOverlay() else state.selectMask(id)
         }, selected = selected && state.showMaskOverlay)
@@ -181,9 +196,6 @@ private fun MaskListRow(state: EditorState, viewport: Container, id: Int, layer:
             EditorDropdown(menu, { menu = false }, viewport, Modifier.widthIn(min = 165.dp)) {
                 fun apply(action: () -> Unit) { menu = false; action() }
                 EditorDropdownItem("Rename…", selected = false) { apply { rename = true } }
-                EditorDropdownItem("Enabled", selected = layer.enabled) {
-                    apply { state.updateMask(index = id) { it.copy(enabled = !it.enabled) } }
-                }
                 EditorDropdownItem("Invert", selected = layer.inverted) {
                     apply { state.updateMask(index = id) { it.copy(inverted = !it.inverted) } }
                 }

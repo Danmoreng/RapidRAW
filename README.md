@@ -1,3 +1,33 @@
+# RapidRAW Compose
+
+RapidRAW Compose is an experimental desktop frontend in this fork. It uses Kotlin/JVM and Compose Desktop and reuses RapidRAW’s Rust/wgpu image pipeline. Development targets Linux x86-64 on X11 and Windows x64. [Linux build instructions](experiments/compose-desktop/README.md#run) · [Windows build instructions](experiments/compose-desktop/README.md#portable-windows-x64-build)
+
+## GUI latency on Linux/X11
+
+Compose responded **1.5–5× faster during slider drags** in this test. A single click on the exposure track took **326 ms in Compose and 68 ms in RapidRAW 1.7.1**. The Compose slider waits for the double-click interval so that a double-click can reset the value. [Compose slider code](experiments/compose-desktop/src/main/kotlin/rapidraw/compose/EditSlider.kt) · [RapidRAW 1.7.1 release](https://github.com/CyberTimon/RapidRAW/releases/tag/v1.7.1)
+
+| Input | Compose median / p95 | RapidRAW 1.7.1 median / p95 |
+| --- | ---: | ---: |
+| Drag exposure to about +1 EV | 14.4 / 37.6 ms | 71.6 / 84.8 ms |
+| Drag contrast to about +40 | 21.9 / 31.9 ms | 69.5 / 93.1 ms |
+| Drag highlights to about +45 | 46.1 / 78.6 ms | 68.7 / 93.6 ms |
+| Single click on the exposure track | 325.7 / 333.7 ms | 67.8 / 96.9 ms |
+| Enter an exposure of +1 EV | 16.3 / 24.8 ms | 105.1 / 167.2 ms |
+| Enter a contrast of +40 | 21.5 / 29.6 ms | 175.5 / 204.4 ms |
+| Enter highlights of +45 | 16.2 / 25.4 ms | 193.9 / 203.6 ms |
+
+Measured on 30 November 2026 using Compose `41f1a494` and the official RapidRAW 1.7.1 AppImage on an NVIDIA GeForce RTX 5080 Laptop GPU, driver `620.73.04`. Both apps opened the same Canon EOS R6 Mark III CR3 at Fit using the Basic tone mapper. Each row uses 20 measured inputs per app after two warmup inputs, alternating between the edited and neutral values. X11 screen samples mark the first visible change after the pointer input or Enter. The fitted photos occupied approximately 569 × 855 pixels in Compose and 441 × 660 in RapidRAW. These timings describe the tested Linux/X11 workflows.
+
+## What this branch changes
+
+- **Desktop rendering.** The Compose interface uses a native Vulkan photo surface on X11 and Win32. During ordinary edits, the viewport sends adjustment values to Rust and keeps the developed photo on the GPU between frames.
+- **Editor layout.** Resizable sidebars and filmstrip, with the histogram above the tools. The Basic tab groups the color and black-and-white treatment, profile, white balance, tone and presence adjustments. Sliders show colored scales and editable numbers. Crop dimensions, preset controls and mask renaming live in the sidebars. Status toasts float over the workspace, and the grid menu includes plain and subdivided thirds, golden ratio lines and golden spirals.
+- **Editing and reopening.** The disk cache reuses recent developed RAW and BM3D results across launches. Undo and Redo can switch between completed BM3D strengths retained in memory. The editor also exposes optional NIND denoising and automatic sky masks.
+- **Local catalogue and search.** Browse folders directly or use a SQLite catalogue with albums, virtual copies and batch metadata editing. Optional EmbeddingGemma 2 search runs locally and supports text queries and similar-photo search. [Model precision measurements](experiments/compose-desktop/EMBEDDING-PRECISION.md)
+- **Canon workflow and output.** EOS R6 Mark III RAW files offer experimental Canon Standard and Neutral approximations and can be compared with matching camera JPEGs. Export includes tagged SDR formats and 16-bit HDR PNG in BT.2100 PQ.
+
+---
+
 <p align="center">
   <img src="https://raw.githubusercontent.com/CyberTimon/RapidRAW/assets/.github/assets/editor.jpg" alt="RapidRAW Editor">
 </p>

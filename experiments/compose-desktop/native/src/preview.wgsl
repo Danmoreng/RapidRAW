@@ -644,21 +644,29 @@ fn golden_spiral_distance(uv: vec2f, extent: vec2f, orientation: u32) -> f32 {
     return 2.0;
 }
 
+fn grid_division_distance(uv: vec2f, extent: vec2f, divisions: f32) -> f32 {
+    let nearest = clamp(floor(uv * divisions + 0.5), vec2f(1.0), vec2f(divisions - 1.0));
+    let distance = abs(uv - nearest / divisions) * extent;
+    return min(distance.x, distance.y);
+}
+
 fn composition_grid(uv: vec2f, extent: vec2f) -> f32 {
     let grid = u32(settings.flags.y);
     if grid >= 4u {
         return grid_stroke(golden_spiral_distance(uv, extent, grid - 4u));
     }
-    var distance: vec2f;
     if grid == 3u {
         let split = 1.0 / GOLDEN_RATIO;
-        distance = min(abs(uv - split), abs(uv - (1.0 - split))) * extent;
-    } else {
-        let divisions = select(3.0, 6.0, grid == 2u);
-        let nearest = clamp(floor(uv * divisions + 0.5), vec2f(1.0), vec2f(divisions - 1.0));
-        distance = abs(uv - nearest / divisions) * extent;
+        let distance = min(abs(uv - split), abs(uv - (1.0 - split))) * extent;
+        return grid_stroke(min(distance.x, distance.y));
     }
-    return grid_stroke(min(distance.x, distance.y));
+    let thirds = grid_stroke(grid_division_distance(uv, extent, 3.0));
+    if grid == 2u {
+        let distance = grid_division_distance(uv, extent, 9.0);
+        let subdivisions = 0.4 * (1.0 - smoothstep(0.1, 1.0, distance));
+        return max(thirds, subdivisions);
+    }
+    return thirds;
 }
 
 fn crop_overlay(uv: vec2f, extent: vec2f, input: vec3f) -> vec3f {

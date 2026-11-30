@@ -103,7 +103,9 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.selected
@@ -277,6 +279,7 @@ internal fun EditorScreen(
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             val culling = state.cullPhotos
+            val cullHasSidebar = workspace.layout.libraryPage == LibraryPage.Export || photoContext.sidebarRequest != null
             val area = Modifier.weight(1f).fillMaxWidth()
             val showSettings = { state.showSettings(true) }
             if (state.photoFullscreen) {
@@ -284,14 +287,13 @@ internal fun EditorScreen(
             } else if (state.settingsVisible) {
                 SettingsScreen(state, workspace, viewport.component, viewport.adapterName, area.padding(6.dp), chooseModel, chooseCatalogueDirectory,
                     relinkCatalog, backupCatalog, restoreCatalog) { state.showSettings(false) }
-                state.notice?.let { Box(Modifier.padding(horizontal = 6.dp)) { Detail(it) } }
             } else if (culling != null) {
                 BoxWithConstraints(area) {
                     val limit = galleryLibraryWidthLimit(maxWidth)
                     val width = (workspace.layout.libraryWidth?.dp ?: defaultLibraryWidth(maxWidth))
                         .coerceIn(minimumLibraryWidth, limit)
                     Row(Modifier.fillMaxSize()) {
-                        if (workspace.layout.libraryPage == LibraryPage.Export || photoContext.sidebarRequest != null) {
+                        if (cullHasSidebar) {
                             LibrarySidebar(state, workspace, exportUi, viewport.component,
                                 Modifier.width(width).fillMaxHeight(), { culling }, chooseExportDestination) {}
                             DockHandle(DockPanel.Library, workspace, Modifier.width(dockHandleSize).fillMaxHeight(),
@@ -299,10 +301,7 @@ internal fun EditorScreen(
                                 workspace.update { copy(libraryWidth = changed.value) }
                             }
                         }
-                        Column(Modifier.weight(1f).fillMaxHeight().padding(6.dp)) {
-                            CullPanel(state, viewport, culling, Modifier.weight(1f).fillMaxWidth(), showExport)
-                            state.notice?.let { Detail(it) }
-                        }
+                        CullPanel(state, viewport, culling, Modifier.weight(1f).fillMaxHeight().padding(6.dp), showExport)
                     }
                 }
             } else if (state.libraryVisible) {
@@ -319,6 +318,7 @@ internal fun EditorScreen(
                 }
             }
         }
+        if (!state.photoFullscreen) StatusToast(state, viewport.component)
         PhotoContextConfirmation(state, photoContext)
     }
 }
@@ -422,7 +422,6 @@ private fun EditorPanels(
                         exportUi.open()
                     }, toggleFullscreen)
                     if (state.folderPhotoCount > 0) FilmstripDock(state, workspace, viewport.component, maxFilmstripHeight)
-                    state.notice?.let { Detail(it) }
                 }
             }
             val adjustmentLimit = (availablePanelsWidth - libraryWidth).coerceAtLeast(minimumAdjustmentWidth)
@@ -554,6 +553,38 @@ internal fun LibrarySidebar(
             LibraryPage.Info -> PhotoInfoPanel(state, workspace, infoPhotos(), viewport, Modifier.fillMaxWidth().weight(1f))
             LibraryPage.Export -> ExportPanel(state, exportUi, viewport, Modifier.fillMaxWidth().weight(1f), chooseExportDestination)
         }
+    }
+}
+
+@Composable
+private fun StatusToast(state: EditorState, photoViewport: Container) {
+    val text = state.notice ?: return
+    val margin = with(LocalDensity.current) { 10.dp.roundToPx() }
+    val position = remember(margin) {
+        object : PopupPositionProvider {
+            override fun calculatePosition(
+                anchorBounds: IntRect, windowSize: IntSize, layoutDirection: LayoutDirection, popupContentSize: IntSize,
+            ): IntOffset = IntOffset(margin.coerceAtMost((windowSize.width - popupContentSize.width).coerceAtLeast(0)),
+                (windowSize.height - popupContentSize.height - margin).coerceAtLeast(0))
+        }
+    }
+    val content: @Composable () -> Unit = {
+        val colors = MaterialTheme.colorScheme
+        val shape = if (Platform.isWindows()) RectangleShape else RoundedCornerShape(6.dp)
+        Row(Modifier.width(264.dp).height(54.dp).clip(shape).background(colors.surfaceVariant)
+            .border(1.dp, colors.outline, shape).padding(start = 10.dp, end = 5.dp, top = 4.dp, bottom = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+            val scroll = key(text) { rememberScrollState() }
+            Text(text, Modifier.weight(1f).verticalScroll(scroll).semantics { liveRegion = LiveRegionMode.Polite },
+                color = colors.onSurface, style = MaterialTheme.typography.bodySmall)
+            EditorIconButton(EditorIcon.Cancel, "Dismiss status message", state::dismissNotice, iconSize = 14.dp)
+        }
+    }
+    if (Platform.isWindows()) {
+        WindowsEditorPopup(photoViewport, position, state::dismissNotice, focusable = false, content = content)
+    } else {
+        Popup(popupPositionProvider = position, properties = PopupProperties(focusable = false,
+            dismissOnBackPress = false, dismissOnClickOutside = false), content = content)
     }
 }
 
@@ -1004,8 +1035,14 @@ private fun AdjustmentTools(state: EditorState, session: EditSession, workspace:
             EditorIconButton(EditorIcon.Undo, "Undo (Ctrl+Z)", state::undo, enabled = session.canUndo)
             EditorIconButton(EditorIcon.Redo, "Redo (Ctrl+Y)", state::redo, enabled = session.canRedo)
             EditHistory(state, session, viewport)
+            ResetEditsButton(state)
         }
     }
+}
+
+@Composable
+private fun ResetEditsButton(state: EditorState) {
+    EditorIconButton(EditorIcon.Reset, "Reset edits", state::reset, enabled = state.canResetEdits)
 }
 
 @Composable
@@ -1108,7 +1145,9 @@ private fun AdjustmentPanel(
                 }
             }
         } else {
-            state.session?.let { AdjustmentTools(state, it, workspace, viewport.component) }
+            val session = state.session
+            if (session != null) AdjustmentTools(state, session, workspace, viewport.component)
+            else if (state.pattern) ResetEditsButton(state)
         }
         if (presetsOpen) PanelTitle("Presets")
 
@@ -1393,7 +1432,7 @@ internal fun EditorDropdown(
         LaunchedEffect(Unit) { requester.requestFocus() }
     }
     if (Platform.isWindows()) {
-        WindowsDropdownPopup(photoViewport, position, dismiss, menu)
+        WindowsEditorPopup(photoViewport, position, dismiss, content = menu)
     } else {
         Popup(
             popupPositionProvider = position,

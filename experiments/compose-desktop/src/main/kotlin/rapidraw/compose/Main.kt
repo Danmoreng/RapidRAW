@@ -751,6 +751,8 @@ internal class EditorState(
     val canCopyEdits: Boolean get() = session != null && canAdjust && !cropping
     val canChangePhotoEdits: Boolean get() = !catalogImporting && !applyingEdits && !changingCopies &&
         !cropping && cullPhotos == null
+    val canResetEdits: Boolean get() = canAdjust && canChangePhotoEdits && !healingBrush && presetPreview == null &&
+        (session?.current?.let { it != it.withoutAdjustments() } ?: (pattern && patternExposure != 0f))
     val canApplyEdits: Boolean get() = canChangePhotoEdits && (selected != null || marked.isNotEmpty())
     fun canModifyPhotos(photos: List<Photo>) = canChangePhotoEdits && photos.isNotEmpty() && photos.all(Photo::editable)
 
@@ -1573,6 +1575,10 @@ internal class EditorState(
 
     fun showNotice(text: String) {
         notice = text
+    }
+
+    fun dismissNotice() {
+        notice = null
     }
 
     fun revealInFileManager(path: Path) {
@@ -2401,14 +2407,13 @@ internal class EditorState(
     }
 
     fun reset() {
-        if (cropping) return
+        if (!canResetEdits) return
         cancelBm3d()
         cancelHealingAnalysis()
         stopMasks()
         if (comparison == Comparison.Before) comparison = Comparison.Off
         if (pattern) patternExposure = 0f
-        session?.let { it.replace(it.current.copy(edit = Edit(rawProfile = edit.rawProfile), healing = HealingRecipe.Empty,
-            masks = emptyList()), "Reset adjustments") }
+        session?.let { it.replace(it.current.withoutAdjustments(), "Reset adjustments") }
         refreshViewport()
     }
 

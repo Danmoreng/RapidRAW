@@ -86,7 +86,7 @@ internal data class PhotoScope(
 internal enum class CompositionGrid(val label: String, private val code: Int) {
     None("No grid", 0),
     Thirds("3 × 3", 1),
-    Fine("6 × 6", 2),
+    SubdividedThirds("3 × 3 with subdivisions", 2),
     GoldenRatio("Golden ratio", 3),
     SpiralBottomRight("Golden spiral · lower right", 4),
     SpiralBottomLeft("Golden spiral · lower left", 5),

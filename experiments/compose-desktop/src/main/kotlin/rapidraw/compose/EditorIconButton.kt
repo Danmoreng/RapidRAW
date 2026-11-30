@@ -81,6 +81,7 @@ internal enum class EditorIcon(outline: String) {
     Undo("M9 5 L4 10 L9 15 M4 10 H15 A5 5 0 0 1 15 20 H11"),
     Redo("M15 5 L20 10 L15 15 M20 10 H9 A5 5 0 0 0 9 20 H13"),
     History("M3 4 V9 H8 M3 9 A9 9 0 1 1 4 17 M12 7 V12 L15 14"),
+    Reset("M20 11 A8 8 0 1 0 18 17 M20 5 V11 H14 M9 12 H15"),
     Fullscreen("M4 9 V4 H9 M15 4 H20 V9 M20 15 V20 H15 M9 20 H4 V15"),
     Star("M12 3 L14.8 8.7 L21 9.6 L16.5 14 L17.6 20.2 L12 17.3 L6.4 20.2 L7.5 14 L3 9.6 L9.2 8.7 Z"),
     Pick("M5 21 V4 C10 0 14 8 20 4 V14 C14 18 10 10 5 14"),

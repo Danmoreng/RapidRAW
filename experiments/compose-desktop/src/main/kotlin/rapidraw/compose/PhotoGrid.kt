@@ -172,7 +172,6 @@ internal fun PhotoGrid(
                     context.dismiss()
                     exportUi.open()
                 }
-                state.notice?.let { Detail(it) }
             }
         }
     }

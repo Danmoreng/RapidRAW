@@ -260,7 +260,10 @@ internal data class Recipe(
     val organization: PhotoOrganization = PhotoOrganization(),
     val healing: HealingRecipe = HealingRecipe.Empty,
     val masks: List<LocalMask> = emptyList(),
-)
+) {
+    fun withoutAdjustments(): Recipe = copy(edit = Edit(rawProfile = edit.rawProfile),
+        healing = HealingRecipe.Empty, masks = emptyList())
+}
 
 @JvmInline
 internal value class HealingRecipe(val json: String) {

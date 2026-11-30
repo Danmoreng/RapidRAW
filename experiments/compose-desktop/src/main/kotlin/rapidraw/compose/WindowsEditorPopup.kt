@@ -39,10 +39,11 @@ import javax.swing.SwingUtilities
 import kotlin.math.roundToInt
 
 @Composable
-internal fun WindowsDropdownPopup(
+internal fun WindowsEditorPopup(
     photoViewport: Container,
     position: PopupPositionProvider,
     onDismiss: () -> Unit,
+    focusable: Boolean = true,
     content: @Composable () -> Unit,
 ) {
     var anchor by remember { mutableStateOf<IntRect?>(null) }
@@ -58,9 +59,9 @@ internal fun WindowsDropdownPopup(
 
     val bounds = anchor ?: return
     val origin = canvasOrigin ?: return
-    val owner = remember(photoViewport) {
-        KeyboardFocusManager.getCurrentKeyboardFocusManager().focusedWindow
-            ?: SwingUtilities.getWindowAncestor(photoViewport)
+    val owner = remember(photoViewport, focusable) {
+        val main = SwingUtilities.getWindowAncestor(photoViewport)
+        if (focusable) KeyboardFocusManager.getCurrentKeyboardFocusManager().focusedWindow ?: main else main
     } ?: return
     val colors = MaterialTheme.colorScheme
     val typography = MaterialTheme.typography
@@ -70,12 +71,14 @@ internal fun WindowsDropdownPopup(
     val containerSize = LocalWindowInfo.current.containerSize
     val dismiss by rememberUpdatedState(onDismiss)
     val menu by rememberUpdatedState(content)
-    val window = remember(owner, colors, typography, shapes, direction) {
+    val window = remember(owner, colors, typography, shapes, direction, focusable) {
         // An opaque owned window stays above the native Vulkan canvas and receives normal Windows mouse input.
         JDialog(owner).apply {
             isUndecorated = true
             isResizable = false
             type = Window.Type.POPUP
+            focusableWindowState = focusable
+            isAutoRequestFocus = focusable
             contentPane = ComposePanel().apply {
                 background = Color(colors.surfaceVariant.toArgb())
                 setContent {
@@ -86,15 +89,28 @@ internal fun WindowsDropdownPopup(
             }
         }
     }
+    val place by rememberUpdatedState {
+        val size = IntSize((window.width * scale).roundToInt(), (window.height * scale).roundToInt())
+        val host = photoViewport.parent?.takeIf { !focusable && it.isShowing }
+        val hostOrigin = host?.locationOnScreen?.let { IntOffset((it.x * scale).roundToInt(), (it.y * scale).roundToInt()) }
+        val hostSize = host?.let { IntSize((it.width * scale).roundToInt(), (it.height * scale).roundToInt()) }
+        val location = (hostOrigin ?: origin) + position.calculatePosition(bounds, hostSize ?: containerSize, direction, size)
+        window.setLocation((location.x / scale).roundToInt(), (location.y / scale).roundToInt())
+        if (!window.isVisible) window.isVisible = true
+    }
     DisposableEffect(window) {
         val focus = object : WindowAdapter() {
             override fun windowLostFocus(event: WindowEvent) = dismiss()
         }
         val ownerGeometry = object : ComponentAdapter() {
-            override fun componentMoved(event: ComponentEvent) = dismiss()
-            override fun componentResized(event: ComponentEvent) = dismiss()
+            override fun componentMoved(event: ComponentEvent) = update()
+            override fun componentResized(event: ComponentEvent) = update()
+
+            private fun update() {
+                if (focusable) dismiss() else if (owner.isShowing) place()
+            }
         }
-        window.addWindowFocusListener(focus)
+        if (focusable) window.addWindowFocusListener(focus)
         owner.addComponentListener(ownerGeometry)
         window.pack()
         onDispose {
@@ -103,10 +119,5 @@ internal fun WindowsDropdownPopup(
             window.dispose()
         }
     }
-    SideEffect {
-        val size = IntSize((window.width * scale).roundToInt(), (window.height * scale).roundToInt())
-        val location = origin + position.calculatePosition(bounds, containerSize, direction, size)
-        window.setLocation((location.x / scale).roundToInt(), (location.y / scale).roundToInt())
-        if (!window.isVisible) window.isVisible = true
-    }
+    SideEffect { place() }
 }

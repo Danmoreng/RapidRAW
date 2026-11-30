@@ -95,7 +95,6 @@ internal fun BasicAdjustments(state: EditorState, photoViewport: Container, deve
             }
         }
     }
-    Action("Reset edits", state::reset, enabled = !state.cropping && edit != Edit(rawProfile = edit.rawProfile))
 }
 
 @Composable

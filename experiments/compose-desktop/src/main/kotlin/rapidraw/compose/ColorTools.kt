@@ -35,9 +35,10 @@ import kotlin.math.roundToInt
 
 @Composable
 internal fun ColorTools(state: EditorState, workspace: WorkspaceUi, photoViewport: Container) {
-    ToolPanel(ToolSection.Monochrome, workspace, state) { MonochromePanel(state, photoViewport) }
+    val monochrome = state.edit.monochrome.enabled
+    if (monochrome) ToolPanel(ToolSection.Monochrome, workspace, state) { MonochromePanel(state, photoViewport) }
     ToolPanel(ToolSection.Curves, workspace, state) { CurvePanel(state, workspace) }
-    if (state.edit.monochrome.enabled) {
+    if (monochrome) {
         ToolPanel(ToolSection.Mixer, workspace, state, "Black & white mixer") { MonochromeMixer(state, workspace, photoViewport) }
         ToolPanel(ToolSection.Grading, workspace, state, "Toning") { MonochromeToningPanel(state, photoViewport) }
     } else {

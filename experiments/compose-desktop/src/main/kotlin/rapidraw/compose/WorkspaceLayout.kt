@@ -9,20 +9,16 @@ import java.nio.file.Path
 import java.util.Properties
 
 internal enum class ToolSection(val label: String, val page: AdjustmentPage) {
-    Masks("Local masks", AdjustmentPage.Masks), Basic("Basic", AdjustmentPage.Light),
-    Monochrome("Black & white", AdjustmentPage.Color), Curves("Curves", AdjustmentPage.Color),
+    Masks("Local masks", AdjustmentPage.Masks),
+    Monochrome("Film & filter", AdjustmentPage.Color), Curves("Curves", AdjustmentPage.Color),
     Mixer("Color mixer", AdjustmentPage.Color), Grading("Color grading", AdjustmentPage.Color),
     Lut("LUT", AdjustmentPage.Color), Lens("Lens correction", AdjustmentPage.Optics),
     Bm3d("Model denoising", AdjustmentPage.Detail),
-    ChromaticAberration("Chromatic aberration", AdjustmentPage.Optics), Defringe("Defringe", AdjustmentPage.Optics);
-
-    companion object {
-        val defaults = setOf(Basic)
-    }
+    ChromaticAberration("Chromatic aberration", AdjustmentPage.Optics), Defringe("Defringe", AdjustmentPage.Optics),
 }
 
 internal enum class AdjustmentPage(val label: String) {
-    Light("Light"), Color("Color"), Detail("Detail"), Optics("Optics"), Masks("Masks"),
+    Basic("Basic"), Color("Color tools"), Detail("Detail"), Optics("Optics"), Masks("Masks"),
 }
 
 internal enum class DockPanel(val label: String) {
@@ -44,7 +40,7 @@ internal data class WorkspaceLayout(
     val adjustmentWidth: Float? = null,
     val filmstripHeight: Float = 87f,
     val hiddenDocks: Set<DockPanel> = emptySet(),
-    val expanded: Set<ToolSection> = ToolSection.defaults,
+    val expanded: Set<ToolSection> = emptySet(),
     val curveChannel: CurveChannel = CurveChannel.Master,
     val mixerColor: MixerColor = MixerColor.Red,
     val windowWidth: Int = 1360,
@@ -61,7 +57,7 @@ internal data class WorkspaceLayout(
     val libraryPage: LibraryPage = LibraryPage.Sources,
     val photoTable: Boolean = false,
     val galleryThumbnailSize: GalleryThumbnailSize = GalleryThumbnailSize.Medium,
-    val adjustmentPage: AdjustmentPage = AdjustmentPage.Light,
+    val adjustmentPage: AdjustmentPage = AdjustmentPage.Basic,
     val soloAdjustmentGroups: Boolean = false,
     val showEditedBadges: Boolean = true,
     val showFilmstripNames: Boolean = false,

@@ -71,6 +71,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import java.util.Locale
+import kotlin.math.ceil
+import kotlin.math.floor
 import kotlinx.coroutines.delay
 
 internal val LocalSliderValueFocus = compositionLocalOf<MutableState<FocusRequester?>?> { null }
@@ -97,8 +99,14 @@ internal enum class SliderFormat(decimals: Int, signed: Boolean = false, private
 
 internal object SliderPalette {
     val tone = listOf(Color(0xFF333333), Color(0xFF909090), Color(0xFFE7E7E7))
+    val contrast = tone.asReversed()
     val temperature = listOf(Color(0xFF457FC7), Color(0xFF909090), Color(0xFFE59A43))
     val tint = listOf(Color(0xFF54A46B), Color(0xFF909090), Color(0xFFC574BB))
+    val colorIntensity = listOf(
+        Color(0xFF666666), Color(0xFF747474), Color(0xFF818181), Color(0xFF888888), Color(0xFF909090),
+        Color(0xFF8A9695), Color(0xFF78AFA3), Color(0xFF79BA76), Color(0xFFD0B34F), Color(0xFFE17653),
+        Color(0xFFCD4BA2), Color(0xFF6E63DE),
+    )
     val hue = (0..6).map { Color.hsv((it % 6) * 60f, 0.66f, 0.82f) }
 
     fun hueShift(center: Float): List<Color> =
@@ -112,6 +120,13 @@ private val thumbWidth = 8.dp
 
 private data class SliderTap(val position: Offset, val time: Long, val timeout: Long, val value: Float)
 
+@Composable
+internal fun SignedSlider(
+    label: String, value: Float, onFinish: () -> Unit, palette: List<Color> = emptyList(), onChange: (Float) -> Unit,
+) {
+    EditSlider(label, value, -100f..100f, SliderFormat.Signed, onFinish, palette = palette, onChanged = onChange)
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun EditSlider(
@@ -122,6 +137,15 @@ internal fun EditSlider(
     val colors = MaterialTheme.colorScheme
     val focus = remember { FocusRequester() }
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val span = range.endInclusive - range.start
+    val tickInterval = when (format) {
+        SliderFormat.Exposure -> 1f
+        SliderFormat.Angle -> 5f
+        SliderFormat.Hue -> 30f
+        else -> if (span <= 10f) 1f else 10f
+    }
+    val firstTick = ceil(range.start / tickInterval).toInt()
+    val lastTick = floor(range.endInclusive / tickInterval).toInt()
     val gradient = remember(palette, rtl) {
         if (palette.isEmpty()) null else Brush.horizontalGradient(if (rtl) palette.asReversed() else palette)
     }
@@ -207,18 +231,28 @@ internal fun EditSlider(
                         .background(colors.primary).border(1.dp, colors.surface, RoundedCornerShape(3.dp)))
                 },
                 track = { state ->
-                    Canvas(Modifier.fillMaxWidth().height(4.dp)) {
+                    Canvas(Modifier.fillMaxWidth().height(13.dp)) {
                         val left = Offset(0f, center.y)
                         val right = Offset(size.width, center.y)
+                        val trackWidth = 3.dp.toPx()
                         if (gradient != null) {
-                            drawLine(gradient, left, right, size.height, StrokeCap.Round)
+                            drawLine(gradient, left, right, trackWidth, StrokeCap.Round)
                         } else {
-                            val zero = ((0f - range.start) / (range.endInclusive - range.start)).coerceIn(0f, 1f)
+                            val zero = (-range.start / span).coerceIn(0f, 1f)
                             val origin = if (rtl) 1f - zero else zero
                             val fraction = if (rtl) 1f - state.coercedValueAsFraction else state.coercedValueAsFraction
-                            drawLine(colors.outline, left, right, size.height, StrokeCap.Round)
+                            drawLine(colors.outline, left, right, trackWidth, StrokeCap.Round)
                             drawLine(colors.primary, Offset(size.width * origin, center.y),
-                                Offset(size.width * fraction, center.y), size.height, StrokeCap.Round)
+                                Offset(size.width * fraction, center.y), trackWidth, StrokeCap.Round)
+                        }
+                        for (tick in firstTick..lastTick) {
+                            val fraction = (tick * tickInterval - range.start) / span
+                            if (fraction <= 0f || fraction >= 1f) continue
+                            val x = size.width * if (rtl) 1f - fraction else fraction
+                            val centerTick = tick == 0
+                            drawLine(colors.onSurfaceVariant.copy(alpha = if (centerTick) 0.85f else 0.5f),
+                                Offset(x, if (centerTick) 0f else 1.5.dp.toPx()),
+                                Offset(x, center.y - 2.5.dp.toPx()), strokeWidth = 1.dp.toPx())
                         }
                     }
                 },

@@ -124,9 +124,8 @@ internal data class Edit(
         copy(mixer = mixer.mapIndexed { index, before -> if (index == color.ordinal) value else before })
 
     fun resetSection(section: ToolSection): Edit = when (section) {
-        ToolSection.Basic -> copy(exposure = 0f, brightness = 0f, contrast = 0f,
-            highlights = 0f, shadows = 0f, whites = 0f, blacks = 0f)
-        ToolSection.Monochrome -> copy(monochrome = Monochrome(mix = monochrome.mix, toning = monochrome.toning))
+        ToolSection.Monochrome -> copy(monochrome = Monochrome(enabled = monochrome.enabled,
+            mix = monochrome.mix, toning = monochrome.toning))
         ToolSection.Curves -> copy(curves = List(CurveChannel.entries.size) { emptyList() })
         ToolSection.Mixer -> if (monochrome.enabled) {
             copy(monochrome = monochrome.copy(mix = Monochrome().mix))
@@ -373,7 +372,7 @@ private fun describeChange(before: Recipe, after: Recipe): String {
     number("Saturation", a.saturation, b.saturation)
     number("Vibrance", a.vibrance, b.vibrance)
     number("Clarity", a.clarity, b.clarity)
-    number("Structure", a.structure, b.structure)
+    number("Texture", a.structure, b.structure)
     number("Dehaze", a.dehaze, b.dehaze)
     number("Sharpening", a.sharpening, b.sharpening)
     number("Sharpening threshold", a.sharpeningThreshold, b.sharpeningThreshold)

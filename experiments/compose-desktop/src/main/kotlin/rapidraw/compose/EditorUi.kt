@@ -118,6 +118,7 @@ import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
@@ -1085,13 +1086,15 @@ private fun AdjustmentPanel(
         val presetsOpen = !activeTool && workspace.browsePresets
         DisposableEffect(workspace) { onDispose(workspace::closePresets) }
         LaunchedEffect(activeTool) { if (activeTool) workspace.closePresets() }
-        PanelTitle(when {
-            state.drawingPerspective -> "Guided perspective"
-            crop != null -> "Crop"
-            state.healingBrush -> "Healing brush"
-            presetsOpen -> "Presets"
-            else -> "Adjustments"
-        })
+        if (activeTool) {
+            PanelTitle(when {
+                state.drawingPerspective -> "Guided perspective"
+                crop != null -> "Crop"
+                else -> "Healing brush"
+            })
+        } else if (state.folder != null || state.pattern) {
+            AdjustmentHistogram(state, viewport.histogram)
+        }
         if (crop != null) {
             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1107,49 +1110,46 @@ private fun AdjustmentPanel(
         } else {
             state.session?.let { AdjustmentTools(state, it, workspace, viewport.component) }
         }
-        if (!activeTool && (state.folder != null || state.pattern)) {
-            val histogram = viewport.histogram
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                CompactCheckOption("Clipping overlay", state.clipping, { state.toggleClipping() },
-                    enabled = state.pixels != null, modifier = Modifier.weight(1f))
-                if (histogram != null) {
-                    val shadows = String.format(Locale.ROOT, "%.0f%%", histogram.clippedShadows)
-                    val highlights = String.format(Locale.ROOT, "%.0f%%", histogram.clippedHighlights)
-                    Box(Modifier.semantics { contentDescription = "Shadows clipped $shadows, highlights clipped $highlights" }) {
-                        Detail("$shadows / $highlights", numeric = true)
-                    }
-                }
-            }
-            HistogramPlot(histogram)
-        }
+        if (presetsOpen) PanelTitle("Presets")
 
         val requestedPage = workspace.layout.adjustmentPage
         val page = if (state.pattern || !state.canAdjust || requestedPage == AdjustmentPage.Masks && !state.canMask) {
-            AdjustmentPage.Light
+            AdjustmentPage.Basic
         } else requestedPage
         if (!activeTool && !presetsOpen && !state.pattern && state.canAdjust) {
             val pages = AdjustmentPage.entries.takeWhile { it != AdjustmentPage.Masks }
-            SidebarTabs(pages.indexOf(page)) {
-                for (item in pages) {
-                    val busy = item == AdjustmentPage.Detail && state.bm3dRunning
-                    Tab(
-                        selected = page == item, onClick = {
-                            workspace.update {
-                                val groups = if (!busy) expanded else {
-                                    (if (soloAdjustmentGroups) expanded.filterNot { it.page == AdjustmentPage.Detail }.toSet()
-                                    else expanded) + ToolSection.Bm3d
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val compact = maxWidth < 236.dp
+                val tabStyle = MaterialTheme.typography.labelSmall.let {
+                    if (maxWidth < 155.dp) it.copy(fontSize = 10.sp, letterSpacing = 0.sp) else it
+                }
+                SidebarTabs(pages.indexOf(page)) {
+                    for (item in pages) {
+                        val busy = item == AdjustmentPage.Detail && state.bm3dRunning
+                        val label = when {
+                            busy -> "${item.label}…"
+                            compact && item == AdjustmentPage.Color -> "Color"
+                            else -> item.label
+                        }
+                        Tab(
+                            selected = page == item, onClick = {
+                                workspace.update {
+                                    val groups = if (!busy) expanded else {
+                                        (if (soloAdjustmentGroups) expanded.filterNot { it.page == AdjustmentPage.Detail }.toSet()
+                                        else expanded) + ToolSection.Bm3d
+                                    }
+                                    copy(adjustmentPage = item, expanded = groups)
                                 }
-                                copy(adjustmentPage = item, expanded = groups)
+                            },
+                            modifier = Modifier.semantics {
+                                contentDescription = if (busy) "Detail adjustments, noise reduction is running"
+                                    else item.label
+                            },
+                        ) {
+                            FullLabelTooltip(if (busy) "Detail · noise reduction is running" else item.label) {
+                                Text(label, Modifier.padding(vertical = 8.dp),
+                                    style = tabStyle, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
-                        },
-                        modifier = Modifier.semantics {
-                            contentDescription = if (busy) "Detail adjustments, noise reduction is running"
-                                else "${item.label} adjustments"
-                        },
-                    ) {
-                        FullLabelTooltip(if (busy) "Detail · noise reduction is running" else item.label) {
-                            Text(if (busy) "${item.label}…" else item.label, Modifier.padding(vertical = 8.dp),
-                                style = MaterialTheme.typography.labelSmall, maxLines = 1)
                         }
                     }
                 }
@@ -1182,24 +1182,14 @@ private fun AdjustmentPanel(
                     val developed = state.pixels as? DevelopedRaw
                     if (state.canAdjust) {
                         when (page) {
-                            AdjustmentPage.Light ->
-                                ToolPanel(ToolSection.Basic, workspace, state) { BasicAdjustments(state, viewport.component, developed) }
+                            AdjustmentPage.Basic ->
+                                BasicAdjustments(state, viewport.component, developed)
                             AdjustmentPage.Color -> {
-                                ColorAdjustments(state, canPickOnRaw = developed != null)
                                 ColorTools(state, workspace, viewport.component)
                                 ToolPanel(ToolSection.Lut, workspace, state) { LutPanel(state, viewport.component, chooseLut) }
                             }
                             AdjustmentPage.Detail -> {
                                 ToolPanel(ToolSection.Bm3d, workspace, state) { Bm3dPanel(state) }
-                                SignedSlider("Clarity", edit.clarity, state::finishEdit) {
-                                    state.changeEdit(state.edit.copy(clarity = it))
-                                }
-                                SignedSlider("Structure", edit.structure, state::finishEdit) {
-                                    state.changeEdit(state.edit.copy(structure = it))
-                                }
-                                SignedSlider("Dehaze", edit.dehaze, state::finishEdit) {
-                                    state.changeEdit(state.edit.copy(dehaze = it))
-                                }
                                 EditSlider("Sharpening", edit.sharpening, 0f..100f, SliderFormat.Number,
                                     state::finishEdit) { state.changeEdit(state.edit.copy(sharpening = it)) }
                                 EditSlider("Sharpening threshold", edit.sharpeningThreshold, 0f..80f,
@@ -1256,60 +1246,22 @@ private fun AdjustmentPanel(
 }
 
 @Composable
-private fun SignedSlider(
-    label: String, value: Float, onFinish: () -> Unit, palette: List<Color> = emptyList(), onChange: (Float) -> Unit,
-) {
-    EditSlider(label, value, -100f..100f, SliderFormat.Signed, onFinish, palette = palette, onChanged = onChange)
-}
-
-@Composable
-private fun BasicAdjustments(state: EditorState, photoViewport: Container, developed: DevelopedRaw?) {
-    val edit = state.edit
-    if (developed != null) RawProfileMenu(state, developed.hasCanonProfiles, photoViewport)
-    EditSlider("Exposure", edit.exposure, -5f..5f, SliderFormat.Exposure,
-        state::finishEdit, palette = SliderPalette.tone) { state.changeEdit(state.edit.copy(exposure = it)) }
-    if (!state.pattern) {
-        SignedSlider("Brightness", edit.brightness, state::finishEdit, palette = SliderPalette.tone) {
-            state.changeEdit(state.edit.copy(brightness = it))
+private fun AdjustmentHistogram(state: EditorState, histogram: PhotoHistogram?) {
+    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically) {
+            Text("Histogram", color = MaterialTheme.colorScheme.onSurface,
+                style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+            if (histogram != null) {
+                val shadows = String.format(Locale.ROOT, "%.0f%%", histogram.clippedShadows)
+                val highlights = String.format(Locale.ROOT, "%.0f%%", histogram.clippedHighlights)
+                Box(Modifier.semantics { contentDescription = "Shadows clipped $shadows, highlights clipped $highlights" }) {
+                    Detail("$shadows / $highlights", numeric = true)
+                }
+            }
         }
-        EditSlider("Contrast", edit.contrast, -100f..100f, SliderFormat.Signed, state::finishEdit) {
-            state.changeEdit(state.edit.copy(contrast = it))
-        }
-        EditSlider("Highlights", edit.highlights, -100f..100f, SliderFormat.Signed, state::finishEdit, palette = SliderPalette.tone) {
-            state.changeEdit(state.edit.copy(highlights = it))
-        }
-        EditSlider("Shadows", edit.shadows, -100f..100f, SliderFormat.Signed, state::finishEdit, palette = SliderPalette.tone) {
-            state.changeEdit(state.edit.copy(shadows = it))
-        }
-        SignedSlider("Whites", edit.whites, state::finishEdit, palette = SliderPalette.tone) {
-            state.changeEdit(state.edit.copy(whites = it))
-        }
-        EditSlider("Blacks", edit.blacks, -100f..100f, SliderFormat.Signed, state::finishEdit, palette = SliderPalette.tone) {
-            state.changeEdit(state.edit.copy(blacks = it))
-        }
-    }
-    Action("Reset edits", state::reset, enabled = !state.cropping && edit != Edit(rawProfile = edit.rawProfile))
-}
-
-@Composable
-private fun ColorAdjustments(state: EditorState, canPickOnRaw: Boolean) {
-    val edit = state.edit
-    if (canPickOnRaw) {
-        EditorIconButton(EditorIcon.Pipette, "White balance picker", state::toggleWhiteBalancePicker,
-            enabled = state.canPickWhiteBalance, selected = state.pickingWhiteBalance, value = "White balance")
-        if (state.pickingWhiteBalance) Detail("Click a neutral area in the photo.")
-    }
-    EditSlider("Temperature", edit.temperature, -100f..100f, SliderFormat.Signed, state::finishEdit, palette = SliderPalette.temperature) {
-        state.changeEdit(state.edit.copy(temperature = it))
-    }
-    EditSlider("Tint", edit.tint, -100f..100f, SliderFormat.Signed, state::finishEdit, palette = SliderPalette.tint) {
-        state.changeEdit(state.edit.copy(tint = it))
-    }
-    SignedSlider("Vibrance", edit.vibrance, state::finishEdit) {
-        state.changeEdit(state.edit.copy(vibrance = it))
-    }
-    EditSlider("Saturation", edit.saturation, -100f..100f, SliderFormat.Signed, state::finishEdit) {
-        state.changeEdit(state.edit.copy(saturation = it))
+        HistogramPlot(histogram)
+        CompactCheckOption("Clipping overlay", state.clipping, { state.toggleClipping() }, enabled = state.pixels != null)
     }
 }
 
@@ -1346,27 +1298,6 @@ private fun LensPanel(state: EditorState, lens: LensInfo) {
 }
 
 private fun millimeters(value: Float): String = String.format(Locale.ROOT, "%.1f", value).removeSuffix(".0")
-
-@Composable
-private fun RawProfileMenu(state: EditorState, hasCanonProfiles: Boolean, photoViewport: Container) {
-    val stored = state.edit.rawProfile
-    val current = if (stored.canon && !hasCanonProfiles) RawProfile.Basic else stored
-    var expanded by remember(state.selected?.id) { mutableStateOf(false) }
-    Detail("RAW profile")
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        Action("${current.label} ▾", { expanded = true }, description = "RAW profile, ${current.label}")
-        EditorDropdown(expanded, { expanded = false }, photoViewport, Modifier.width(maxWidth)) {
-            for (option in RawProfile.entries) {
-                if (option.canon && !hasCanonProfiles) continue
-                EditorDropdownItem(option.label, selected = option == current) {
-                    state.setRawProfile(option)
-                    expanded = false
-                }
-            }
-        }
-    }
-    if (current != stored) Detail("Saved profile requires EOS R6 Mark III")
-}
 
 @Composable
 internal fun EditorDropdown(

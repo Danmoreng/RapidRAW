@@ -38,12 +38,6 @@ private fun EditorState.changeMonochrome(transform: (Monochrome) -> Monochrome) 
 @Composable
 internal fun MonochromePanel(state: EditorState, photoViewport: Container) {
     val mono = state.edit.monochrome
-    fun setEnabled(enabled: Boolean) {
-        state.changeMonochrome { it.copy(enabled = enabled) }
-        state.finishEdit()
-    }
-    CompactCheckOption("Black & white", mono.enabled, ::setEnabled)
-    if (!mono.enabled) return
     MonochromeChoice("Film", FilmResponse.entries, mono.film, FilmResponse::label, photoViewport) { film ->
         state.changeMonochrome { it.copy(film = film) }
         state.finishEdit()

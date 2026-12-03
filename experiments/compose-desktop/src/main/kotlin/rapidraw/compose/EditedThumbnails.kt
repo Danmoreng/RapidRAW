@@ -68,6 +68,7 @@ internal class EditedThumbnails {
         digest.update(recipe.array())
         if (edits.healing != HealingRecipe.Empty) digest.update(edits.healing.json.toByteArray(Charsets.UTF_8))
         if (edits.masks.isNotEmpty()) digest.update(edits.masks.wireMasks().toString().toByteArray(Charsets.UTF_8))
+        if (edits.edit.usesLensCa) digest.update(LENSFUN_RAW_CACHE_SUFFIX.toByteArray(Charsets.UTF_8))
         val key = HexFormat.of().formatHex(digest.digest())
 
         memory[key]?.let { return it }
@@ -85,7 +86,8 @@ internal class EditedThumbnails {
             context, id.source.toString(), sourceKey, frame, values, values.size.toLong(),
             localWork(edits.healing, edits.masks), bytes, bytes.size.toLong(), size,
         )
-        val status = activeRaw?.takeIf { it.sourceStamp == stamp }?.withFrame(::render) ?: render(null)
+        val status = activeRaw?.takeIf { it.sourceStamp == stamp && it.lensCaRequested == edits.edit.usesLensCa }
+            ?.withFrame(::render) ?: render(null)
         checkNative(status, "Could not render the edited thumbnail.")
         check(ImageSourceStamp.read(id.source) == stamp) { "The thumbnail source changed during rendering." }
         val (width, height) = size

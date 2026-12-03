@@ -140,6 +140,10 @@ pub(crate) struct Edit {
     pub defringe_green: f32,
     #[serde(skip_serializing_if = "Bm3dSettings::is_off")]
     pub bm3d: Bm3dSettings,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub lens_distortion_adjustment: f32,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub lens_vignetting_adjustment: f32,
 }
 
 fn is_zero(value: &f32) -> bool {
@@ -193,11 +197,20 @@ impl Default for Edit {
             defringe_purple: 0.0,
             defringe_green: 0.0,
             bm3d: Bm3dSettings::default(),
+            lens_distortion_adjustment: 0.0,
+            lens_vignetting_adjustment: 0.0,
         }
     }
 }
 
 impl Edit {
+    // Older local recipes can carry the retired fourth lens flag.
+    pub(crate) const LEGACY_LENS_FLAGS: u8 = lens::ALL | 0x08;
+
+    pub(crate) fn uses_lens_ca(self) -> bool {
+        self.lens_corrections & lens::CHROMATIC_ABERRATION != 0
+    }
+
     const BASE_LENGTH: usize = 18;
     const CURVE_LENGTH: usize = 1 + 2 * CURVE_POINTS;
     const MIXER_OFFSET: usize = Self::BASE_LENGTH + 4 * Self::CURVE_LENGTH;
@@ -211,7 +224,8 @@ impl Edit {
     pub const CHROMATIC_ABERRATION_OFFSET: usize = Self::LUT_OFFSET + ColorLut::WORDS;
     pub const DEFRINGE_OFFSET: usize = Self::CHROMATIC_ABERRATION_OFFSET + 2;
     pub const BM3D_OFFSET: usize = Self::DEFRINGE_OFFSET + 2;
-    pub const LENGTH: usize = Self::BM3D_OFFSET + 2;
+    pub const LENS_ADJUSTMENT_OFFSET: usize = Self::BM3D_OFFSET + 2;
+    pub const LENGTH: usize = Self::LENS_ADJUSTMENT_OFFSET + 2;
     const DEFAULT_SHARPENING_THRESHOLD: f32 = 15.0;
 
     pub fn accepts_length(length: usize) -> bool {
@@ -225,6 +239,7 @@ impl Edit {
                 | Self::CHROMATIC_ABERRATION_OFFSET
                 | Self::DEFRINGE_OFFSET
                 | Self::BM3D_OFFSET
+                | Self::LENS_ADJUSTMENT_OFFSET
                 | Self::LENGTH
         )
     }
@@ -259,6 +274,10 @@ impl Edit {
 
     pub fn has_defringe(self) -> bool {
         self.defringe_purple != 0.0 || self.defringe_green != 0.0
+    }
+
+    pub fn has_lens_adjustments(self) -> bool {
+        self.lens_distortion_adjustment != 0.0 || self.lens_vignetting_adjustment != 0.0
     }
 
     pub fn output_size(self, source_width: u32, source_height: u32) -> (u32, u32) {
@@ -327,7 +346,10 @@ impl Edit {
             self.chromatic_aberration_blue_yellow,
         ]);
         values[Self::DEFRINGE_OFFSET..Self::BM3D_OFFSET].copy_from_slice(&[self.defringe_purple, self.defringe_green]);
-        values[Self::BM3D_OFFSET..].copy_from_slice(&[self.bm3d.method.code(), self.bm3d.strength]);
+        values[Self::BM3D_OFFSET..Self::LENS_ADJUSTMENT_OFFSET]
+            .copy_from_slice(&[self.bm3d.method.code(), self.bm3d.strength]);
+        values[Self::LENS_ADJUSTMENT_OFFSET..]
+            .copy_from_slice(&[self.lens_distortion_adjustment, self.lens_vignetting_adjustment]);
         values
     }
 
@@ -367,7 +389,7 @@ impl Edit {
             "Invalid orientation."
         );
         ensure!(
-            (0.0..=f32::from(lens::ALL)).contains(&lens_corrections)
+            (0.0..=f32::from(Self::LEGACY_LENS_FLAGS)).contains(&lens_corrections)
                 && lens_corrections.fract() == 0.0,
             "Invalid lens correction selection."
         );
@@ -434,7 +456,7 @@ impl Edit {
             color_noise_reduction: values[Self::DETAIL_OFFSET].clamp(0.0, 100.0),
             sharpening_threshold: values[Self::DETAIL_OFFSET + 1].clamp(0.0, 80.0),
             quarter_turns: quarter_turns as u8,
-            lens_corrections: lens_corrections as u8,
+            lens_corrections: lens_corrections as u8 & lens::ALL,
             curves,
             color_mixer,
             color_grading: ColorGrading::from_wire(&values[Self::GRADING_OFFSET..Self::MONOCHROME_OFFSET]),
@@ -447,6 +469,8 @@ impl Edit {
             bm3d: Bm3dSettings::from_values(
                 values[Self::BM3D_OFFSET], values[Self::BM3D_OFFSET + 1],
             )?,
+            lens_distortion_adjustment: values[Self::LENS_ADJUSTMENT_OFFSET].clamp(-100.0, 100.0),
+            lens_vignetting_adjustment: values[Self::LENS_ADJUSTMENT_OFFSET + 1].clamp(-100.0, 100.0),
         })
     }
 }

@@ -32,15 +32,15 @@ internal class Bm3dRequest {
         nativeImages.bm3d_request_progress(it) / 1000f to cpuFallback
     } ?: (0f to false)
 
-    fun compute(path: Path, settings: Bm3dSettings, previewLimit: Int, mode: ProcessingMode): DenoisedPreview {
+    fun compute(path: Path, settings: Bm3dSettings, previewLimit: Int, mode: ProcessingMode, lensCa: Boolean): DenoisedPreview {
         val request = synchronized(this) {
             check(!cancelled) { "BM3D cancelled." }
             nativeImages.bm3d_request_create().also { handle = it }
         }
         try {
             val preferGpu = if (mode == ProcessingMode.PreferGpu) 1 else 0
-            val frame = nativeImages.denoise_preview_v2(path.toString(), settings.method.wireCode, settings.strength,
-                previewLimit, preferGpu, request)
+            val frame = nativeImages.denoise_preview_v3(path.toString(), settings.method.wireCode, settings.strength,
+                previewLimit, preferGpu, request, if (lensCa) 1 else 0)
                 ?: error(nativeImages.image_error()?.takeIf { it.isNotBlank() } ?: "Could not denoise the photo.")
             return DenoisedPreview(frame, nativeImages.bm3d_request_cpu_fallback(request) != 0)
         } finally {

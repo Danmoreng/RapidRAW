@@ -21,6 +21,7 @@ const DEFRINGE_VERSION: u32 = 8;
 const BM3D_VERSION: u32 = 9;
 const TOOL_VERSION: u32 = 10;
 const NIND_VERSION: u32 = 11;
+const LENS_ADJUSTMENT_VERSION: u32 = 12;
 const GROUPS: u8 = 0b1_1111;
 // Stable groups of AdjustmentTool bits from EditTransfer.kt.
 const TOOLS_BY_GROUP: [u32; 5] = [0x3, 0x1fc, 0x1e00, 0x6000, 0x38000];
@@ -48,7 +49,9 @@ fn save(path: &Path, edit: Edit, groups: u8, tools: Option<u32>) -> Result<()> {
     let result = write_json(
         path,
         &Preset {
-            version: if edit.bm3d.method == crate::denoise::DenoiseMethod::Nind {
+            version: if edit.has_lens_adjustments() {
+                LENS_ADJUSTMENT_VERSION
+            } else if edit.bm3d.method == crate::denoise::DenoiseMethod::Nind {
                 NIND_VERSION
             } else if tools.is_some() {
                 TOOL_VERSION
@@ -122,13 +125,20 @@ unsafe fn read_preset(
         let bytes =
             fs::read(Path::new(unsafe { ffi_string(path)? })).context("Could not read preset.")?;
         let preset: Preset = serde_json::from_slice(&bytes).context("Preset is damaged.")?;
-        let newest = if supports_tools { NIND_VERSION } else { BM3D_VERSION };
+        let newest = if supports_tools {
+            LENS_ADJUSTMENT_VERSION
+        } else if edit_length == Edit::LENGTH && preset.version == LENS_ADJUSTMENT_VERSION && preset.tools.is_none() {
+            LENS_ADJUSTMENT_VERSION
+        } else {
+            BM3D_VERSION
+        };
         let scope_valid = match preset.tools {
             Some(tools) => preset.version >= TOOL_VERSION && valid_tools(preset.groups, tools),
             None => preset.version != TOOL_VERSION,
         };
         ensure!(
             (VERSION..=newest).contains(&preset.version)
+                && (preset.version >= LENS_ADJUSTMENT_VERSION || !preset.edit.has_lens_adjustments())
                 && (preset.version >= NIND_VERSION || preset.edit.bm3d.method != crate::denoise::DenoiseMethod::Nind)
                 && (preset.version >= BM3D_VERSION || preset.edit.bm3d.is_off())
                 && (preset.version >= DEFRINGE_VERSION || !preset.edit.has_defringe())

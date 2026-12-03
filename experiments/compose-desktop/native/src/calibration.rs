@@ -10,11 +10,80 @@ use serde_json::{Value, json};
 use crate::denoise::DenoiseMethod;
 use crate::export::{FileFormat, Options, export};
 use crate::export_metadata::{ExportMetadata, is_cr3};
+use crate::lens::{ALL, CHROMATIC_ABERRATION, DISTORTION};
 use crate::lut::LutStore;
 use crate::masks::{LocalWork, parse_work};
+use crate::raw::develop_file;
 use crate::recipe::{CanonProfile, Edit};
 use crate::render::color_space::OutputColorSpace;
 use crate::scope_capture::{Request, capture_path};
+
+/// Capture the complete oriented RAW field at one of the optics measurement stages.
+pub fn optics(source: &Path, output: &Path, stage: &str, corrections: &str) -> Result<Value> {
+    ensure!(is_cr3(source), "Optics calibration expects a CR3 sensor source.");
+    let lens_corrections = match corrections {
+        "off" => 0,
+        "ca" => CHROMATIC_ABERRATION,
+        "distortion" => DISTORTION,
+        "ca-distortion" => CHROMATIC_ABERRATION | DISTORTION,
+        "all" => ALL,
+        _ => bail!("Unknown lens correction selection: {corrections}"),
+    };
+    if stage == "developed" {
+        ensure!(matches!(corrections, "off" | "ca"), "Only early Lensfun CA is available during development.");
+        ensure!(!output.exists(), "The output file already exists.");
+        let parent = output.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        let mut file = tempfile::NamedTempFile::new_in(parent)?;
+        let (image, color, lens) = develop_file(source, None, corrections == "ca")?;
+        let (width, height) = image.dimensions();
+        tiff::encoder::TiffEncoder::new(file.as_file_mut())?
+            .write_image::<tiff::encoder::colortype::RGB32Float>(width, height, image.as_raw())?;
+        file.persist_noclobber(output)?;
+        return Ok(json!({
+            "source_kind": "decoded_raw",
+            "stage": stage,
+            "dimensions": [width, height],
+            "lens": lens.name.to_string_lossy(),
+            "focal_mm": lens.focal,
+            "lens_tca_applied_during_development": color.lens_tca_applied,
+            "color_space": "linear Rec.2020",
+        }));
+    }
+
+    let format = match stage {
+        "geometry" => FileFormat::GeometryTiff,
+        "export" => FileFormat::Tiff,
+        _ => bail!("Unknown optics capture stage: {stage}"),
+    };
+    let report = export(
+        source,
+        output,
+        Edit { lens_corrections, ..Edit::default() },
+        Options {
+            format,
+            color_space: OutputColorSpace::Srgb,
+            longest_edge: 0,
+            jpeg_quality: 94,
+            metadata: ExportMetadata::None,
+            denoise: DenoiseMethod::Off,
+            prefer_gpu: None,
+            entry_point: "export_main",
+        },
+        LocalWork::default(),
+        None,
+        None,
+    )?;
+    Ok(json!({
+        "source_kind": "decoded_raw",
+        "stage": stage,
+        "corrections": corrections,
+        "dimensions": report.dimensions,
+        "lens_tca_applied_during_development": report.source_color.is_some_and(|c| c.lens_tca_applied),
+        "color_space": if stage == "geometry" { "linear Rec.2020" } else { "sRGB" },
+        "adapter": report.adapter.name,
+        "driver": report.adapter.driver_info,
+    }))
+}
 
 /// Develop a CR3 through the same TIFF exporter as the editor.
 pub fn render(

@@ -23,8 +23,9 @@ use rayon::prelude::*;
 
 use crate::decode::as_shot_metadata::AsShot;
 use crate::decode::baseline_exposure::BaselineOptions;
+use crate::decode::demosaic::LensTca;
 use crate::decode::orientation::apply_orientation;
-use crate::decode::raw_processing::{develop_raw_image, extract_embedded_preview, read_as_shot};
+use crate::decode::raw_processing::{develop_raw_image_with_lens_tca, extract_embedded_preview, read_as_shot};
 use crate::lens::{LensInspection, canon_level_focal};
 use crate::renderer::SourceColor;
 
@@ -206,9 +207,17 @@ pub(crate) fn read_lens_metadata(source: &RawSource) -> rawler::Result<(bool, Le
 pub(crate) fn develop_file(
     path: &Path,
     cancel: Option<(DecodeRequest, usize)>,
+    lens_ca: bool,
 ) -> Result<(image::Rgb32FImage, SourceColor, LensInspection)> {
     let bytes = fs::read(path).context("Could not read RAW source.")?;
-    let (image, _) = develop_raw_image(&bytes, false, 2.5, "auto".into(), 0.5, true, cancel)
+    let (canon_r6m3, lens) = catch_unwind(AssertUnwindSafe(|| {
+        let source = RawSource::new_from_slice(&bytes);
+        read_lens_metadata(&source)
+    })).ok().and_then(Result::ok).unwrap_or_default();
+    let early_tca = lens.profile.filter(|_| lens_ca).and_then(|profile| {
+        Some(LensTca::new(profile.tca?, profile.distortion_scale))
+    });
+    let (image, capture) = develop_raw_image_with_lens_tca(&bytes, false, "auto".into(), 0.5, true, cancel, early_tca)
         .context("RapidRAW could not develop the RAW sensor data.")?;
     let as_shot = catch_unwind(AssertUnwindSafe(|| read_as_shot(&bytes)))
         .ok()
@@ -218,20 +227,22 @@ pub(crate) fn develop_file(
         baseline_exposure: Some(0.7),
         compensate_highlight_preservation: true,
     });
-    let (canon_r6m3, lens) = catch_unwind(AssertUnwindSafe(|| {
-        let source = RawSource::new_from_slice(&bytes);
-        read_lens_metadata(&source)
-    })).ok().and_then(Result::ok).unwrap_or_default();
     Ok((
         image.into_rgb32f(),
-        SourceColor { white_balance: as_shot.white_balance, baseline, canon_r6m3, lens: lens.profile },
+        SourceColor {
+            white_balance: as_shot.white_balance,
+            baseline,
+            canon_r6m3,
+            lens: lens.profile,
+            lens_tca_applied: capture.lens_tca_applied,
+        },
         lens,
     ))
 }
 
-pub(crate) fn read_sensor(path: &Path, cancel: Option<(DecodeRequest, usize)>) -> Result<RawFrame> {
+pub(crate) fn read_sensor(path: &Path, cancel: Option<(DecodeRequest, usize)>, lens_ca: bool) -> Result<RawFrame> {
     let start = Instant::now();
-    let (buffer, color, lens) = develop_file(path, cancel.clone())?;
+    let (buffer, color, lens) = develop_file(path, cancel.clone(), lens_ca)?;
     let cancelled = || {
         cancel
             .as_ref()
@@ -258,8 +269,9 @@ pub(crate) fn read_sensor(path: &Path, cancel: Option<(DecodeRequest, usize)>) -
     }
     if std::env::var_os("RAPIDRAW_COMPOSE_TRACE").is_some() {
         eprintln!(
-            "decoded_raw: RapidRAW/Rawler development and RGBA packing {width}x{height}, {:.0} ms",
-            start.elapsed().as_secs_f64() * 1000.0
+            "decoded_raw: RapidRAW/Rawler development and RGBA packing {width}x{height}, {:.0} ms, Lensfun CA before color: {}",
+            start.elapsed().as_secs_f64() * 1000.0,
+            color.lens_tca_applied,
         );
     }
     Ok(RawFrame {
@@ -292,12 +304,27 @@ unsafe extern "C" fn raw_load(
     request: *const DecodeRequest,
     generation: usize,
 ) -> *mut RawFrame {
+    unsafe { raw_load_v2(path, request, generation, 0) }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn raw_load_v2(
+    path: *const c_char,
+    request: *const DecodeRequest,
+    generation: usize,
+    lens_ca: c_int,
+) -> *mut RawFrame {
     ffi_result(ptr::null_mut(), || {
         let path = Path::new(unsafe { ffi_string(path)? });
         let cancel = (!request.is_null()).then(|| (unsafe { Arc::clone(&*request) }, generation));
-        let image = read_sensor(path, cancel)?;
+        let image = read_sensor(path, cancel, lens_ca != 0)?;
         Ok(Box::into_raw(Box::new(image)))
     })
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn raw_lens_tca_applied(frame: &RawFrame) -> c_int {
+    i32::from(frame.color.lens_tca_applied)
 }
 
 #[unsafe(no_mangle)]
@@ -322,7 +349,8 @@ unsafe extern "C" fn raw_lens_name(frame: *const RawFrame) -> *const c_char {
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn raw_lens_info(frame: *const RawFrame, values: *mut [f32; 3]) -> c_int {
-    let lens = &unsafe { &*frame }.lens;
+    let frame = unsafe { &*frame };
+    let lens = &frame.lens;
     let (lo, hi) = lens.range.unwrap_or_default();
     unsafe { *values = [lens.focal.unwrap_or_default(), lo, hi] };
     i32::from(lens.available())

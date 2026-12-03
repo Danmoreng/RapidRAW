@@ -20,6 +20,10 @@ required-features = ["calibration"]
 name = "calibration-scopes"
 required-features = ["calibration"]
 
+[[example]]
+name = "calibration-optics"
+required-features = ["calibration"]
+
 [dependencies]
 anyhow = "=1.0.104"
 base64 = "=0.13.1"

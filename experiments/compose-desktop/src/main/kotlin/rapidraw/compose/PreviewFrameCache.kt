@@ -12,12 +12,14 @@ import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 
-internal data class Bm3dCacheKey(val source: ImageSourceStamp, val settings: Bm3dSettings, val mode: ProcessingMode)
+internal data class Bm3dCacheKey(val source: ImageSourceStamp, val settings: Bm3dSettings, val mode: ProcessingMode, val lensCa: Boolean)
+
+private data class RawCacheKey(val stamp: ImageSourceStamp, val lensCa: Boolean)
 
 internal class PreviewFrameCache : AutoCloseable {
     private val directory = composeCacheDirectory.resolve("preview-frames-v1")
     private val trace = System.getenv("RAPIDRAW_COMPOSE_TRACE") != null
-    private val rawMemory = FrameMemory<ImageSourceStamp, DevelopedRaw>(
+    private val rawMemory = FrameMemory<RawCacheKey, DevelopedRaw>(
         512 * mib, DevelopedRaw::bytes, DevelopedRaw::retain, DevelopedRaw::dispose,
     )
     private val bm3dMemory = FrameMemory<Bm3dCacheKey, DenoisedPreview>(
@@ -31,23 +33,24 @@ internal class PreviewFrameCache : AutoCloseable {
         }
     }
 
-    fun develop(stamp: ImageSourceStamp, request: RawRequest, generation: Long): DevelopedRaw {
-        rawMemory.acquire(stamp)?.let {
+    fun develop(stamp: ImageSourceStamp, request: RawRequest, generation: Long, lensCa: Boolean): DevelopedRaw {
+        val key = RawCacheKey(stamp, lensCa)
+        rawMemory.acquire(key)?.let {
             if (trace) System.err.println("RAW preview memory cache hit")
             return it
         }
-        val file = cachePath("raw", stamp.toString())
+        val file = rawPath(stamp, lensCa)
         val cached = read(file) { path ->
-            nativeImages.raw_read_cached(path, stamp.source.toString())?.let { frame -> DevelopedRaw(frame, stamp) }
+            nativeImages.raw_read_cached(path, stamp.source.toString())?.let { frame -> DevelopedRaw(frame, stamp, lensCa) }
         }
         if (cached != null) {
-            rawMemory.remember(stamp, cached)
+            rawMemory.remember(key, cached)
             if (trace) System.err.println("RAW preview disk cache hit")
             return cached
         }
-        val decoded = request.load(stamp, generation)
+        val decoded = request.load(stamp, generation, lensCa)
         if (stillCurrent(stamp)) {
-            rawMemory.remember(stamp, decoded)
+            rawMemory.remember(key, decoded)
             if (decoded.retain()) write("raw", stamp, decoded::dispose) {
                 decoded.withFrame { frame -> nativeImages.raw_write_cached(file.toString(), frame) } == 0
             }
@@ -56,8 +59,8 @@ internal class PreviewFrameCache : AutoCloseable {
     }
 
     fun rawDimensions(stamp: ImageSourceStamp): PixelSize? {
-        val file = cachePath("raw", stamp.toString())
-        if (!Files.isRegularFile(file)) return null
+        val file = sequenceOf(rawPath(stamp, false), rawPath(stamp, true))
+            .firstOrNull { Files.isRegularFile(it) } ?: return null
         val size = IntArray(2)
         return if (nativeImages.raw_cached_dimensions(file.toString(), size) == 0) PixelSize(size[0], size[1]) else null
     }
@@ -83,9 +86,14 @@ internal class PreviewFrameCache : AutoCloseable {
         }
     }
 
-    private fun bm3dPath(key: Bm3dCacheKey): Path =
-        cachePath("bm3d", "${key.source}\n${key.settings.strength.toRawBits()}\n${key.mode.name}" +
-            if (key.settings.method == DenoiseMethod.Nind) "\nNIND-v7" else "")
+    private fun rawPath(stamp: ImageSourceStamp, lensCa: Boolean): Path =
+        cachePath("raw", stamp.toString() + if (lensCa) LENSFUN_RAW_CACHE_SUFFIX else "")
+
+    private fun bm3dPath(key: Bm3dCacheKey): Path {
+        val method = if (key.settings.method == DenoiseMethod.Nind) "\nNIND-v7" else ""
+        val lensCa = if (key.lensCa) LENSFUN_RAW_CACHE_SUFFIX else ""
+        return cachePath("bm3d", "${key.source}\n${key.settings.strength.toRawBits()}\n${key.mode.name}$method$lensCa")
+    }
 
     private fun cachePath(kind: String, identity: String): Path {
         val hash = MessageDigest.getInstance("SHA-256").digest(identity.toByteArray(Charsets.UTF_8))

@@ -38,9 +38,9 @@ pub(crate) struct ExportSource {
     pub raw: Option<SourceColor>,
 }
 
-pub(crate) fn load_source(path: &Path, cancel: Option<(DecodeRequest, usize)>) -> Result<ExportSource> {
+pub(crate) fn load_source(path: &Path, cancel: Option<(DecodeRequest, usize)>, lens_ca: bool) -> Result<ExportSource> {
     if is_cr3(path) {
-        let (decoded, color, _) = develop_file(path, cancel)?;
+        let (decoded, color, _) = develop_file(path, cancel, lens_ca)?;
         let (width, height) = decoded.dimensions();
         let rgba = decoded
             .as_raw()
@@ -124,6 +124,8 @@ pub(crate) enum FileFormat {
     Tiff,
     Png,
     HdrPng,
+    #[cfg(feature = "calibration")]
+    GeometryTiff,
 }
 
 impl FileFormat {
@@ -143,6 +145,8 @@ impl FileFormat {
             Self::Tiff => "TIFF RGB16",
             Self::Png => "PNG RGB16",
             Self::HdrPng => "PNG RGB16 PQ",
+            #[cfg(feature = "calibration")]
+            Self::GeometryTiff => "TIFF RGB32F linear Rec.2020",
         }
     }
 }
@@ -249,7 +253,7 @@ pub(crate) fn export(
     let _ready_lut = edit.lut.prepare(luts.as_ref())?;
     let source_path = source;
     let mut source =
-        load_source(source_path, cancel.clone()).context("Could not load the export source.")?;
+        load_source(source_path, cancel.clone(), edit.uses_lens_ca()).context("Could not load the export source.")?;
     let (width, height) = edit.output_size(source.width, source.height);
     let denoise = if edit.bm3d.is_off() {
         Bm3dSettings { method: options.denoise, strength: DEFAULT_BM3D_STRENGTH }
@@ -273,6 +277,12 @@ pub(crate) fn export(
         "The adapter cannot filter full-precision export images."
     );
     let source_mode = if source.raw.is_some() { 3 } else { 2 };
+    #[cfg(feature = "calibration")]
+    let source_mode = if matches!(options.format, FileFormat::GeometryTiff) {
+        5 // Read the geometry sample before development controls and output conversion.
+    } else {
+        source_mode
+    };
     let padded = (width * 16).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
     let byte_len = u64::from(padded) * u64::from(height);
     let limits = adapter.limits();
@@ -411,6 +421,20 @@ pub(crate) fn export(
         .unwrap_or(Path::new("."));
     let mut file = tempfile::NamedTempFile::new_in(parent)?;
     match options.format {
+        #[cfg(feature = "calibration")]
+        FileFormat::GeometryTiff => {
+            ensure!(!hdr && resized.is_none(), "Geometry diagnostics require full-size SDR geometry.");
+            let pixels = mapped
+                .par_chunks_exact(padded as usize)
+                .flat_map_iter(|row| {
+                    bytemuck::cast_slice::<u8, [f32; 4]>(&row[..width as usize * 16])
+                        .iter()
+                        .flat_map(|pixel| pixel[..3].iter().copied())
+                })
+                .collect::<Vec<_>>();
+            let mut encoder = TiffEncoder::new(file.as_file_mut())?;
+            encoder.write_image::<tiff::encoder::colortype::RGB32Float>(width, height, &pixels)?;
+        }
         FileFormat::Tiff => {
             let pixels = encode_output(resized.as_ref(), &mapped, padded, width, transform.as_deref(), encode_16)?;
             let mut encoder = TiffEncoder::new(file.as_file_mut())?;

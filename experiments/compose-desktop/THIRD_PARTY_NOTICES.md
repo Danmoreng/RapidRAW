@@ -1,5 +1,11 @@
 # Third-party notices
 
+## Lensfun database
+
+RapidRAW Compose uses the Lensfun Project contributors' [lens database](https://github.com/lensfun/lensfun/tree/master/data) as bundled with RapidRAW in [`src-tauri/lensfun_db`](../../src-tauri/lensfun_db). The database is licensed under [Creative Commons Attribution-ShareAlike 3.0 Unported](https://creativecommons.org/licenses/by-sa/3.0/).
+
+## Diffusion Desk
+
 `Islands.kt` adapts dark theme values and typography from `Theme.kt` and the panel layout from `DeskControls.kt` in [DiffusionDesk at cda0ebc](https://github.com/Danmoreng/diffusion-desk/tree/cda0ebcfaf61ca77c48f8aabae84208496524d81).
 
 MIT License

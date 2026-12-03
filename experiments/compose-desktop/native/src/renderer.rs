@@ -6,7 +6,7 @@ use crate::color_edits::{COLOR_RANGES, CURVE_SAMPLES, curves_default, mixer_defa
 use crate::decode::white_balance::{WhiteBalance, adaptation_log_gains, rgb_to_lms};
 use crate::global_adjustments::estimate_airlight;
 use crate::healing::PreparedHealing;
-use crate::lens::LensWarp;
+use crate::lens::{CHROMATIC_ABERRATION, LensWarp};
 use crate::lens_profile::LensProfile;
 use crate::lut::{ColorLut, LutAsset, LutDomain, LutId, SharedLuts};
 use crate::masks::{LocalMask, MAX_MASKS};
@@ -34,6 +34,8 @@ pub(crate) struct SourceColor {
     pub baseline: f32,
     pub canon_r6m3: bool,
     pub lens: Option<LensProfile>,
+    #[serde(default)]
+    pub lens_tca_applied: bool,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -589,6 +591,7 @@ impl Renderer {
             baseline: 0.0,
             canon_r6m3: false,
             lens: None,
+            lens_tca_applied: false,
         });
         let target = source
             .white_balance
@@ -671,8 +674,13 @@ impl Renderer {
         ];
         let mut values = [0.0; PARAMETER_WORDS];
         values[..BASE_WORDS].copy_from_slice(&base);
+        let mut lens_flags = edit.lens_corrections;
+        if source.lens_tca_applied {
+            lens_flags &= !CHROMATIC_ABERRATION;
+        }
         if let Some(lens) = &picture.lens {
-            values[BASE_WORDS..MIXER_START].copy_from_slice(&lens.for_edit(edit.lens_corrections));
+            let parameters = lens.for_edit(lens_flags, edit.lens_distortion_adjustment, edit.lens_vignetting_adjustment);
+            values[BASE_WORDS..MIXER_START].copy_from_slice(&parameters);
         }
         for (output, source) in values[MIXER_START..CURVE_START]
             .chunks_exact_mut(4)

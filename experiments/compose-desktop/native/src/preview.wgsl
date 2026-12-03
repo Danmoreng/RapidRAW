@@ -19,7 +19,7 @@ struct Parameters {
     lens_distortion: vec4f,
     lens_red: vec4f, // red TCA coefficients, automatic border crop
     lens_blue: vec4f,
-    lens_vignette: vec4f,
+    lens_vignette: vec4f, // profile coefficients and correction strength
     mixer: array<vec4f, 8>,
     curve_table: array<vec4f, CURVE_SAMPLES>,
     perspective_inverse: array<vec4f, 3>,
@@ -125,7 +125,13 @@ fn sample_profile_source(uv: vec2f) -> vec4f {
         let r = length(offset) * settings.lens_scales.w;
         let falloff = lens_vignette_falloff(r * r, settings.lens_vignette.xyz);
         if falloff > 1e-6 {
-            pixel = vec4f(pixel.rgb / falloff, pixel.a);
+            let amount = settings.lens_vignette.w;
+            if amount == 1.0 {
+                pixel = vec4f(pixel.rgb / falloff, pixel.a);
+            } else {
+                let gain = max(0.0, 1.0 + (1.0 / falloff - 1.0) * amount);
+                pixel = vec4f(pixel.rgb * gain, pixel.a);
+            }
         }
     }
     return pixel;
@@ -153,14 +159,37 @@ fn sample_source(uv: vec2f) -> vec4f {
     return vec4f(select(rgb, SRGB_TO_WORKING * rgb, raw), pixel.a);
 }
 
-fn fringe_chroma(linear_srgb: vec3f) -> vec2f {
-    let rgb = sqrt(max(linear_srgb, vec3f(0.0)));
+fn fringe_chroma(rgb: vec3f, hue_range: vec2f) -> vec2f {
     let normal = rgb / max(rgb.r + rgb.g + rgb.b, 0.025);
     let imbalance = abs(normal.r - normal.b);
     let opponent = (normal.r + normal.b) * 0.5 - normal.g;
-    // Blue and red alone are outside the purple band. Keep cyan and yellow
-    // outside the green band by also accounting for the red/blue imbalance.
-    return max(vec2f(opponent - 0.54 * imbalance, -opponent - 0.45 * imbalance), vec2f(0.0));
+    // At higher strengths include violet and cooler green fringes. Keep the
+    // original hue limits on the warm side to protect red and yellow details.
+    let cool_range = select(vec2f(0.0), hue_range, normal.b > normal.r);
+    let hue_penalty = mix(vec2f(0.54, 0.45), vec2f(0.22, 0.26), cool_range);
+    return max(vec2f(opponent, -opponent) - hue_penalty * imbalance, vec2f(0.0));
+}
+
+fn edge_fringe_chroma(rgb: vec3f) -> vec2f {
+    let normal = rgb / max(rgb.r + rgb.g + rgb.b, 0.025);
+    let imbalance = abs(normal.r - normal.b);
+    let opponent = (normal.r + normal.b) * 0.5 - normal.g;
+    let penalty = select(vec2f(0.54, 0.45), vec2f(0.06, 0.15), normal.b > normal.r);
+    let purple = smoothstep(0.52, 0.74, normal.r / max(normal.g, 0.001));
+    return max(vec2f(opponent, -opponent) - penalty * imbalance, vec2f(0.0)) * vec2f(purple, 1.0);
+}
+
+fn color_region_support(center: vec3f, neighbor: vec3f) -> f32 {
+    let delta = abs(center - neighbor);
+    let largest_delta = max(delta.r, max(delta.g, delta.b));
+    let peak = max(center.r, max(center.g, center.b));
+    return 1.0 - smoothstep(0.012, 0.055, largest_delta / max(peak, 0.025));
+}
+
+fn root_saturation(rgb: vec3f) -> f32 {
+    let peak = max(rgb.r, max(rgb.g, rgb.b));
+    let floor = min(rgb.r, min(rgb.g, rgb.b));
+    return (peak - floor) / max(peak, 0.025);
 }
 
 fn defringe(source: vec4f, uv: vec2f, raw: bool) -> vec3f {
@@ -170,8 +199,12 @@ fn defringe(source: vec4f, uv: vec2f, raw: bool) -> vec3f {
         return original;
     }
     let rgb = select(source.rgb, WORKING_TO_SRGB * source.rgb, raw);
-    let chroma = fringe_chroma(rgb);
-    if all(strength * chroma <= vec2f(0.0)) {
+    let hue_range = smoothstep(vec2f(0.4), vec2f(1.0), strength);
+    let broad = smoothstep(vec2f(0.55), vec2f(1.0), strength);
+    let root = sqrt(max(rgb, vec3f(0.0)));
+    let chroma = fringe_chroma(root, hue_range);
+    let edge_chroma = edge_fringe_chroma(root);
+    if all(max(strength * chroma, broad * edge_chroma) <= vec2f(0.0)) {
         return original;
     }
     let luma = dot(rgb, SRGB_LUMA_COEFF);
@@ -185,12 +218,18 @@ fn defringe(source: vec4f, uv: vec2f, raw: bool) -> vec3f {
     }
     let texel = 1.0 / vec2f(textureDimensions(photo));
     let radius = max(5.0 / settings.image, texel);
-    let axes = array(vec2f(radius.x, 0.0), vec2f(0.0, radius.y));
-    var best_weight = 0.0;
-    var replacement = rgb;
-    for (var axis = 0u; axis < 2u; axis += 1u) {
+    let wide = max(10.0 / settings.image, texel);
+    let axes = array(vec2f(radius.x, 0.0), vec2f(0.0, radius.y),
+        vec2f(wide.x, 0.0), vec2f(0.0, wide.y), wide * 0.707107, wide * vec2f(0.707107, -0.707107));
+    let axis_count = select(2u, 6u, any(broad * edge_chroma > vec2f(0.0)));
+    // Keep broad-edge support separate. A color that continues in two axes
+    // can be a colored surface, even where a diagonal crosses its corner.
+    var region_support = vec2f(0.0);
+    var narrow = vec4f(rgb, 0.0);
+    var wide_edge = vec4f(rgb, 0.0);
+    for (var axis = 0u; axis < axis_count; axis += 1u) {
         let offset = axes[axis];
-        if any(uv - offset < 0.5 * texel) || any(uv + offset > 1.0 - 0.5 * texel) {
+        if any(uv - abs(offset) < 0.5 * texel) || any(uv + abs(offset) > 1.0 - 0.5 * texel) {
             continue;
         }
         let left = sample_source(uv - offset);
@@ -206,32 +245,45 @@ fn defringe(source: vec4f, uv: vec2f, raw: bool) -> vec3f {
         let b_level = sqrt(max(b_y, 0.0));
         let high = max(level, max(a_level, b_level));
         let low = min(level, min(a_level, b_level));
-        let edge = smoothstep(0.11, 0.38, (high - low) / max(high, 0.025));
-        let excess = chroma - max(fringe_chroma(a), fringe_chroma(b));
-        let isolation = smoothstep(vec2f(0.006), vec2f(0.050), excess);
+        let contrast = (high - low) / max(high, 0.025);
+        let edge = smoothstep(0.11, 0.38, contrast);
+        let a_root = sqrt(max(a, vec3f(0.0)));
+        let b_root = sqrt(max(b, vec3f(0.0)));
+        let excess = chroma - max(fringe_chroma(a_root, hue_range), fringe_chroma(b_root, hue_range));
+        let isolation = smoothstep(mix(vec2f(0.006), vec2f(0.003), hue_range),
+            mix(vec2f(0.050), vec2f(0.028), hue_range), excess);
         let gated = isolation * strength * edge * smoothstep(0.09, 0.22, high * baseline);
-        let weight = max(gated.x, gated.y);
-        if weight > best_weight && a_y + b_y > 0.0001 {
-            let reference = a + b;
-            let rgb_root = sqrt(max(reference, vec3f(0.0)));
-            let peak = max(rgb_root.r, max(rgb_root.g, rgb_root.b));
-            let floor = min(rgb_root.r, min(rgb_root.g, rgb_root.b));
-            // A saturated reference can be a real colored edge, such as a lamp.
-            let confidence = 1.0 - smoothstep(0.47, 0.82, (peak - floor) / max(peak, 0.025));
-            let supported_weight = weight * confidence;
-            if supported_weight <= best_weight {
-                continue;
-            }
-            // Recover local colour at the center pixel's original luminance.
-            // Choose the direction with the clearest local chroma peak.
-            replacement = reference * (luma / (a_y + b_y));
-            best_weight = supported_weight;
+        let edge_excess = edge_chroma - max(edge_fringe_chroma(a_root), edge_fringe_chroma(b_root));
+        let supported = smoothstep(vec2f(0.0015), vec2f(0.014), edge_excess) * broad
+            * smoothstep(0.19, 0.40, contrast) * smoothstep(0.16, 0.35, high * baseline);
+        if axis >= 2u && axis < 4u {
+            region_support[axis - 2u] = max(color_region_support(root, a_root), color_region_support(root, b_root));
+        }
+        if a_y + b_y <= 0.0001 {
+            continue;
+        }
+        let reference = a + b;
+        let reference_root = sqrt(max(reference, vec3f(0.0)));
+        let confidence = 1.0 - smoothstep(0.47, 0.82, root_saturation(reference_root));
+        // Normalize the replacement to the original linear luminance.
+        let local = reference * (luma / (a_y + b_y));
+        let narrow_weight = max(gated.x, gated.y) * confidence;
+        if axis < 2u && narrow_weight > narrow.a {
+            narrow = vec4f(local, narrow_weight);
+        }
+        let warmth = (reference_root.r - reference_root.b) / max(reference_root.r, 0.025);
+        let wide_weight = max(supported.x, supported.y) * confidence * (1.0 - smoothstep(0.08, 0.24, warmth));
+        if wide_weight > wide_edge.a {
+            wide_edge = vec4f(mix(local, vec3f(luma), 0.55), wide_weight);
         }
     }
-    if best_weight == 0.0 {
+    let solid_color = min(region_support.x, region_support.y) * smoothstep(0.18, 0.36, root_saturation(root));
+    let broad_weight = wide_edge.a * (1.0 - solid_color);
+    let result = select(narrow, vec4f(wide_edge.rgb, broad_weight), broad_weight > narrow.a);
+    if result.a == 0.0 {
         return original;
     }
-    return SRGB_TO_WORKING * mix(rgb, replacement, best_weight);
+    return SRGB_TO_WORKING * mix(rgb, result.rgb, result.a);
 }
 
 fn adjust_detail(working: vec3f, uv: vec2f, raw: bool) -> vec3f {

@@ -81,6 +81,7 @@ internal enum class SliderFormat(decimals: Int, signed: Boolean = false, private
     Number(0),
     Signed(0, signed = true),
     Percent(0, unit = "%"),
+    SignedPercent(0, signed = true, unit = "%"),
     FinePercent(1, unit = "%"),
     Exposure(2, signed = true, unit = " EV"),
     Angle(1, signed = true, unit = "°"),

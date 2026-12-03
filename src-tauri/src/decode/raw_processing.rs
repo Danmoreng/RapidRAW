@@ -1,6 +1,6 @@
 use crate::decode::as_shot_metadata::AsShot;
 use crate::decode::capture_metadata::Capture;
-use crate::decode::demosaic::{Mosaic, white_level};
+use crate::decode::demosaic::{LensTca, Mosaic, white_level};
 use crate::decode::develop::{self, Camera, Finish};
 use crate::decode::hot_pixels::repair_hot_pixels;
 use crate::decode::orientation::apply_orientation;
@@ -253,6 +253,20 @@ pub fn develop_raw_image(
     remove_hot_pixels: bool,
     cancel_token: Option<(Arc<AtomicUsize>, usize)>,
 ) -> Result<(DynamicImage, Capture)> {
+    develop_raw_image_with_lens_tca(
+        file_bytes, fast_demosaic, linear_mode, denoise, remove_hot_pixels, cancel_token, None,
+    )
+}
+
+pub(crate) fn develop_raw_image_with_lens_tca(
+    file_bytes: &[u8],
+    fast_demosaic: bool,
+    linear_mode: String,
+    denoise: f32,
+    remove_hot_pixels: bool,
+    cancel_token: Option<(Arc<AtomicUsize>, usize)>,
+    lens_tca: Option<LensTca>,
+) -> Result<(DynamicImage, Capture)> {
     let check_cancel = || -> Result<()> {
         if let Some((tracker, generation)) = &cancel_token
             && tracker.load(Ordering::SeqCst) != *generation
@@ -328,6 +342,7 @@ pub fn develop_raw_image(
                 mosaic.blur_radius()
             },
             camera: Some(camera.matrix),
+            lens_tca_applied: !fast_demosaic && lens_tca.is_some(),
         };
         let finish = finish(Some(camera));
         let crop = |dim| {
@@ -355,7 +370,7 @@ pub fn develop_raw_image(
                 Point::new(domain.p.x + crop.p.x, domain.p.y + crop.p.y),
                 crop.d,
             );
-            mosaic.develop(crop, &finish, check_cancel)?
+            mosaic.develop(crop, &finish, lens_tca, check_cancel)?
         };
         return Ok((DynamicImage::ImageRgb32F(image), capture));
     }
@@ -432,7 +447,12 @@ pub fn develop_raw_image(
             let capture = Capture {
                 radius: None,
                 camera: Some(camera.matrix),
+                lens_tca_applied: !fast_demosaic && lens_tca.is_some(),
             };
+            if let Some(tca) = lens_tca.filter(|_| !fast_demosaic) {
+                data = tca.apply_cpu(&data, crop.d.w as u32, crop.d.h as u32);
+                check_cancel()?;
+            }
             let image = develop::finish_rgb(
                 &data,
                 crop.d.w as u32,

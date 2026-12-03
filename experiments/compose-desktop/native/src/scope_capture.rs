@@ -49,7 +49,7 @@ fn check_generation(generation: Option<&(DecodeRequest, usize)>) -> Result<()> {
 
 pub(crate) fn capture_path(path: &Path, request: Request<'_>) -> Result<ScopeCapture> {
     check_generation(request.generation.as_ref())?;
-    let source = load_source(path, request.generation.clone())?;
+    let source = load_source(path, request.generation.clone(), request.edit.uses_lens_ca())?;
     capture(source, request)
 }
 

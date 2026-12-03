@@ -365,6 +365,8 @@ impl Preview {
             agx: !camera && edit.agx,
             raw_profile: if camera { None } else { edit.raw_profile },
             lens_corrections: if camera { 0 } else { edit.lens_corrections },
+            lens_distortion_adjustment: edit.lens_distortion_adjustment,
+            lens_vignetting_adjustment: edit.lens_vignetting_adjustment,
             ..Edit::default()
         }
     }

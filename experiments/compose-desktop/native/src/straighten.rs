@@ -9,6 +9,7 @@ use crate::export::fit_longest_edge;
 use crate::lens::{DISTORTION, LensWarp};
 use crate::perspective::PerspectiveGuides;
 use crate::raw::{RawFrame, ffi_result};
+use crate::recipe::Edit;
 use crate::render::color_space::{srgb_encode, working_luma};
 use crate::straighten_detection::{ANALYSIS_MAX_DIM, detect_rotation};
 
@@ -39,7 +40,7 @@ fn luma_proxy(width: u32, height: u32, luma: impl Fn(usize) -> f32 + Sync) -> Gr
     GrayImage::from_raw(w, h, pixels).expect("one value per proxy pixel")
 }
 
-fn raw_proxy(raw: &RawFrame, corrections: u8) -> GrayImage {
+fn raw_proxy(raw: &RawFrame, corrections: u8, distortion: f32) -> GrayImage {
     let [lr, lg, lb] = working_luma();
     let proxy = luma_proxy(raw.width, raw.height, |i| {
         let [r, g, b, _] = raw.rgba[i].map(|v| v.to_f32());
@@ -49,17 +50,18 @@ fn raw_proxy(raw: &RawFrame, corrections: u8) -> GrayImage {
         .color
         .lens
         .filter(|profile| profile.distortion.is_some());
-    let Some(profile) = profile.filter(|_| corrections & DISTORTION != 0) else {
+    let Some(warp) = profile.filter(|_| corrections & DISTORTION != 0)
+        .and_then(|profile| LensWarp::new(profile, raw.width, raw.height)
+            .distortion_for_edit(corrections, distortion)) else {
         return proxy;
     };
-    let warp = LensWarp::new(profile, raw.width, raw.height);
     let (w, h) = proxy.dimensions();
     let [width, height] = [raw.width as f32, raw.height as f32];
     let center = [width * 0.5, height * 0.5];
     let (sx, sy) = (width / w as f32, height / h as f32);
     GrayImage::from_fn(w, h, |x, y| {
         let point = [(x as f32 + 0.5) * sx - 0.5, (y as f32 + 0.5) * sy - 0.5];
-        let [u, v] = warp.undistorted_source(point, center);
+        let [u, v] = warp.source_point(point, center);
         let u = ((u + 0.5) / sx - 0.5).clamp(0.0, (w - 1) as f32);
         let v = ((v + 0.5) / sy - 0.5).clamp(0.0, (h - 1) as f32);
         imageops::interpolate_bilinear(&proxy, u, v).unwrap_or(Luma([0]))
@@ -129,15 +131,28 @@ unsafe extern "C" fn raw_straighten_angle_v2(
     guides: *const [f32; PerspectiveGuides::WORDS],
     angle: *mut f32,
 ) -> c_int {
+    unsafe { raw_straighten_angle_v3(raw, turns, lens_flags, 0.0, guides, angle) }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn raw_straighten_angle_v3(
+    raw: *const RawFrame,
+    turns: c_int,
+    lens_flags: c_int,
+    distortion: f32,
+    guides: *const [f32; PerspectiveGuides::WORDS],
+    angle: *mut f32,
+) -> c_int {
     ffi_result(1, || {
         ensure!(
             !raw.is_null()
                 && !angle.is_null()
                 && (0..=3).contains(&turns)
-                && (0..=7).contains(&lens_flags),
+                && (0..=c_int::from(Edit::LEGACY_LENS_FLAGS)).contains(&lens_flags)
+                && (-100.0..=100.0).contains(&distortion),
             "Invalid RAW straightening input."
         );
-        let proxy = raw_proxy(unsafe { &*raw }, lens_flags as u8);
+        let proxy = raw_proxy(unsafe { &*raw }, lens_flags as u8, distortion);
         unsafe { *angle = analyze(proxy, turns, guides.as_ref())? };
         Ok(0)
     })

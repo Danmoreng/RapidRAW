@@ -91,6 +91,20 @@ Export uses the photo's applied BM3D strength on the full-resolution source befo
 
 For diagnostics, `gradle run --args=--test-pattern` opens the synthetic GPU target. Set `RAPIDRAW_COMPOSE_TRACE=1` to log texture uploads and presented frames. Set `RAPIDRAW_VULKAN_DIAGNOSTICS=1` to trace the start and completion of GPU uploads, surface acquisition, draw submission, presentation, and histogram calls. The last started operation can help locate a stalled call.
 
+### Lensfun profile corrections
+
+For supported sensor RAWs, **Optics → Lens correction → Chromatic aberration** uses the bundled Lensfun data on linear camera RGB immediately after demosaicing. The shared renderer skips that correction once the source has been corrected. The preview develops the selected variant in the background when the switch changes and caches both versions separately. Export uses the same development path.
+
+Enable **Distortion** or **Vignetting** to fine-tune its Lensfun correction. The amount slider is relative to the profile. **0%** uses the full profile, **−50%** uses half, **−100%** disables its effect, and **+100%** doubles it. Distortion also updates the automatic crop. Each checkbox retains its adjustment when switched off and back on.
+
+The headless optics tool captures each stage at full resolution. Run it from the Compose directory with a distinct output path for each capture.
+
+```sh
+cargo run --locked --manifest-path native/Cargo.toml --features calibration --example calibration-optics -- INPUT.CR3 OUTPUT.tiff geometry ca
+```
+
+Use `developed off` for the oriented RAW developer output, `geometry off` for its unwarped GPU sample and `geometry ca` for the profile-only GPU sample. These captures are linear Rec.2020 float TIFFs for measurement. `export ca` produces the standard tagged sRGB RGB16 TIFF.
+
 ## Surface and lifecycle
 
 The JVM owns the top-level window and places the native AWT viewport above a continuously painted Compose matte. A native panel clips a screen-sized Canvas to the current viewport rectangle, keeping the Vulkan surface stable as the panel or window changes size. JNA supplies the X11 window ID or the Win32 HWND to Rust. A dedicated render thread owns the wgpu surface, device, queue and presentation. Normal window close drops the Rust surface before AWT disposes of the canvas. A stalled driver call triggers a viewport message. Closing after such a stall uses a bounded wait before exiting the application.

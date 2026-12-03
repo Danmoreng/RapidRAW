@@ -117,8 +117,11 @@ const CHROMATIC_ABERRATION_VERSION: u32 = 18;
 const DEFRINGE_VERSION: u32 = 19;
 const BM3D_VERSION: u32 = 20;
 const PHOTO_AI_VERSION: u32 = 21;
+const LENS_ADJUSTMENT_VERSION: u32 = 23;
 pub(crate) fn catalogue_recipe_version(edit: Edit, masks: &[LocalMask]) -> u32 {
-    if edit.bm3d.method == crate::denoise::DenoiseMethod::Nind || masks.iter().any(LocalMask::uses_sky_mask) {
+    if edit.has_lens_adjustments() {
+        LENS_ADJUSTMENT_VERSION
+    } else if edit.bm3d.method == crate::denoise::DenoiseMethod::Nind || masks.iter().any(LocalMask::uses_sky_mask) {
         PHOTO_AI_VERSION
     } else if !edit.bm3d.is_off() {
         BM3D_VERSION
@@ -169,7 +172,8 @@ pub(crate) fn from_compose(bytes: &[u8]) -> Result<Sidecar> {
     let mut sidecar: Sidecar =
         serde_json::from_slice(bytes).context("Compose sidecar is damaged.")?;
     ensure!(
-        (BASE_VERSION..=PHOTO_AI_VERSION).contains(&sidecar.version)
+        (BASE_VERSION..=LENS_ADJUSTMENT_VERSION).contains(&sidecar.version)
+            && (sidecar.version >= LENS_ADJUSTMENT_VERSION || !sidecar.edit.has_lens_adjustments())
             && (sidecar.version >= PHOTO_AI_VERSION || (sidecar.edit.bm3d.method != crate::denoise::DenoiseMethod::Nind
                 && !sidecar.masks.iter().any(LocalMask::uses_sky_mask)))
             && (sidecar.version >= BM3D_VERSION || sidecar.edit.bm3d.is_off())
@@ -203,6 +207,31 @@ pub(crate) fn from_compose(bytes: &[u8]) -> Result<Sidecar> {
     masks::validate(&sidecar.masks)?;
     sidecar.organization.tags = clean_tags(sidecar.organization.tags.iter().map(String::as_str));
     Ok(sidecar)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn older_lens_flags_keep_lensfun_and_other_edits() -> Result<()> {
+        let mut recipe = Sidecar::default();
+        recipe.version = 22;
+        recipe.edit.lens_corrections = Edit::LEGACY_LENS_FLAGS;
+        recipe.edit.exposure = 0.5;
+        recipe.rating = 3;
+        let loaded = from_compose(&serde_json::to_vec(&recipe)?)?;
+        assert_eq!(loaded.edit.lens_corrections, crate::lens::ALL);
+        assert_eq!(loaded.edit.exposure, 0.5);
+        assert_eq!(loaded.rating, 3);
+
+        recipe.version = LENS_ADJUSTMENT_VERSION;
+        recipe.edit.lens_vignetting_adjustment = -40.0;
+        let loaded = from_compose(&serde_json::to_vec(&recipe)?)?;
+        assert_eq!(loaded.edit.lens_corrections, crate::lens::ALL);
+        assert_eq!(loaded.edit.lens_vignetting_adjustment, -40.0);
+        Ok(())
+    }
 }
 
 fn legacy(path: &Path) -> Result<Option<Sidecar>> {
@@ -314,8 +343,12 @@ fn save(
             edit.defringe_purple = sidecar.edit.defringe_purple;
             edit.defringe_green = sidecar.edit.defringe_green;
         }
-        if edit_length < Edit::LENGTH {
+        if edit_length < Edit::LENS_ADJUSTMENT_OFFSET {
             edit.bm3d = sidecar.edit.bm3d;
+        }
+        if edit_length < Edit::LENGTH {
+            edit.lens_distortion_adjustment = sidecar.edit.lens_distortion_adjustment;
+            edit.lens_vignetting_adjustment = sidecar.edit.lens_vignetting_adjustment;
         }
     }
     let (base_organization, base_work) = existing
@@ -328,7 +361,8 @@ fn save(
         None => base_work,
     };
     let sidecar = Sidecar {
-        version: if !edit.bm3d.is_off() || edit.has_defringe() || edit.has_manual_ca() || !masks.is_empty() {
+        version: if edit.has_lens_adjustments() || !edit.bm3d.is_off()
+            || edit.has_defringe() || edit.has_manual_ca() || !masks.is_empty() {
             catalogue_recipe_version(edit, &masks)
         } else if !edit.lut.is_default() {
             LUT_VERSION

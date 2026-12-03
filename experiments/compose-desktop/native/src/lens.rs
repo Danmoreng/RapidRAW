@@ -81,7 +81,10 @@ impl LensInspection {
             .then_some(measured_max)
     }
 
-    pub(crate) fn from_metadata(metadata: &RawMetadata, measured_focal: Option<f32>) -> Self {
+    pub(crate) fn from_metadata(
+        metadata: &RawMetadata,
+        measured_focal: Option<f32>,
+    ) -> Self {
         let exif = &metadata.exif;
         let positive = |value: f32| (value.is_finite() && value > 0.0).then_some(value);
         let reported_lens = exif
@@ -217,6 +220,24 @@ fn available(profile: LensProfile) -> u8 {
 pub(crate) struct LensWarp {
     available: u8,
     parameters: [f32; Self::LENGTH],
+    half_size: [f64; 2],
+    distortion: ([f64; 4], f64),
+}
+
+pub(crate) struct DistortionWarp {
+    terms: [f32; 4],
+    scale: f32,
+    crop: f32,
+}
+
+impl DistortionWarp {
+    pub(crate) fn source_point(&self, point: [f32; 2], center: [f32; 2]) -> [f32; 2] {
+        let x = (point[0] - center[0]) / self.crop;
+        let y = (point[1] - center[1]) / self.crop;
+        let radius = x.hypot(y) * self.scale;
+        let factor = radial_polynomial(f64::from(radius), self.terms.map(f64::from)) as f32;
+        [center[0] + x * factor, center[1] + y * factor]
+    }
 }
 
 impl LensWarp {
@@ -237,6 +258,8 @@ impl LensWarp {
         let [k1, k2, k3, k4] = distortion;
         Self {
             available: available(profile),
+            half_size: [cx, cy],
+            distortion: (distortion, lens_scale),
             parameters: [
                 0.0,
                 lens_scale as f32,
@@ -257,34 +280,76 @@ impl LensWarp {
                 v1 as f32,
                 v2 as f32,
                 v3 as f32,
-                0.0,
+                1.0,
             ],
         }
     }
 
-    pub(crate) fn for_edit(&self, selected: u8) -> [f32; Self::LENGTH] {
+    pub(crate) fn for_edit(&self, selected: u8, distortion: f32, vignetting: f32) -> [f32; Self::LENGTH] {
         let mut parameters = self.parameters;
-        parameters[0] = f32::from(selected & self.available);
+        let mut flags = selected & self.available;
+        if let Some(warp) = self.distortion_for_edit(flags, distortion) {
+            parameters[1] = warp.scale;
+            parameters[4..8].copy_from_slice(&warp.terms);
+            parameters[11] = warp.crop;
+        } else {
+            flags &= !DISTORTION;
+        }
+        let vignette_strength = 1.0 + vignetting / 100.0;
+        if vignette_strength == 0.0 {
+            flags &= !VIGNETTING;
+        }
+        parameters[0] = f32::from(flags);
+        parameters[19] = vignette_strength;
         parameters
     }
 
-    pub(crate) fn undistorted_source(&self, point: [f32; 2], center: [f32; 2]) -> [f32; 2] {
-        let crop = self.parameters[11];
-        let x = (point[0] - center[0]) / crop;
-        let y = (point[1] - center[1]) / crop;
-        let radius = x.hypot(y) * self.parameters[1];
-        let terms = self.parameters[4..8]
-            .first_chunk::<4>()
-            .unwrap()
-            .map(f64::from);
-        let factor = radial_polynomial(f64::from(radius), terms) as f32;
-        [center[0] + x * factor, center[1] + y * factor]
+    pub(crate) fn distortion_for_edit(&self, selected: u8, adjustment: f32) -> Option<DistortionWarp> {
+        if selected & self.available & DISTORTION == 0 || adjustment <= -100.0 {
+            return None;
+        }
+        let (terms, scale) = self.distortion;
+        let [cx, cy] = self.half_size;
+        let amount = 1.0 + f64::from(adjustment) / 100.0;
+        let terms = terms.map(|term| term * amount);
+        let crop = if adjustment == 0.0 {
+            self.parameters[11]
+        } else {
+            auto_crop_scale(cx, cy, |radius| radial_polynomial(radius * scale, terms))
+        };
+        Some(DistortionWarp { terms: terms.map(|term| term as f32), scale: scale as f32, crop })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn strength_adjustments_keep_distortion_crop_and_source_coordinates_in_sync() {
+        let profile = LensProfile {
+            distortion: Some([1.0, 0.0, 0.10, 0.0, 0.0]),
+            tca: Some([1.001, 0.999, 0.0, 0.0, 0.0, 0.0]),
+            vignetting: Some([-0.25, 0.0, 0.0]),
+            distortion_scale: 1.0,
+            vignetting_scale: 1.0,
+        };
+        let lens = LensWarp::new(profile, 6000, 4000);
+        let center = [3000.0, 2000.0];
+        let corner = [5999.0, 3999.0];
+        let mut previous_crop = 1.0;
+        for offset in [-50.0, 0.0, 100.0] {
+            let parameters = lens.for_edit(ALL, offset, -50.0);
+            let cpu = lens.distortion_for_edit(ALL, offset).unwrap();
+            assert_eq!(parameters[11], cpu.crop);
+            assert!(cpu.crop > previous_crop);
+            previous_crop = cpu.crop;
+            let [x, y] = cpu.source_point(corner, center);
+            assert!(x < 6000.0 && y < 4000.0);
+        }
+        assert!(lens.distortion_for_edit(ALL, -100.0).is_none());
+        assert_eq!(lens.for_edit(ALL, -100.0, -100.0)[0], f32::from(CHROMATIC_ABERRATION));
+    }
 
     #[test]
     fn canon_ef_24_70_macro_uses_the_matched_70_mm_profile() {

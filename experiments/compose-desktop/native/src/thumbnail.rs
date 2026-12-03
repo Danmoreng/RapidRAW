@@ -21,6 +21,7 @@ const TARGET_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 
 struct ThumbnailSource {
     key: String,
+    lens_ca: bool,
     original_size: [u32; 2],
     picture: Picture,
     pixels: Vec<[f16; 4]>,
@@ -67,19 +68,23 @@ impl ThumbnailRenderer {
         })
     }
 
-    fn load(&mut self, path: &Path, key: &str, frame: Option<&RawFrame>) -> Result<()> {
-        if self.source.as_ref().is_some_and(|source| source.key == key) {
+    fn load(&mut self, path: &Path, key: &str, frame: Option<&RawFrame>, lens_ca: bool) -> Result<()> {
+        if self.source.as_ref().is_some_and(|source| source.key == key && source.lens_ca == lens_ca) {
             return Ok(());
         }
-        if let Some(raw) = frame {
-            return self.prepare_source(key, raw.width, raw.height, Some(raw.color), |index| {
+        if let Some(raw) = frame.filter(|raw| {
+            let early = lens_ca && raw.color.lens.is_some_and(|lens| lens.tca.is_some());
+            raw.color.lens_tca_applied == early
+        }) {
+            return self.prepare_source(key, lens_ca, raw.width, raw.height, Some(raw.color), |index| {
                 raw.rgba[index].map(f16::to_f32)
             });
         }
         if is_cr3(path) {
-            let (decoded, color, _) = self.decoding.install(|| develop_file(path, None))?;
+            let (decoded, color, _) = self.decoding.install(|| develop_file(path, None, lens_ca))?;
             return self.prepare_source(
                 key,
+                lens_ca,
                 decoded.width(),
                 decoded.height(),
                 Some(color),
@@ -91,7 +96,7 @@ impl ThumbnailRenderer {
             );
         }
         let raster = self.decoding.install(|| load_raster_source(path))?;
-        self.prepare_source(key, raster.width, raster.height, None, |index| {
+        self.prepare_source(key, lens_ca, raster.width, raster.height, None, |index| {
             raster.rgba[index]
         })
     }
@@ -99,6 +104,7 @@ impl ThumbnailRenderer {
     fn prepare_source(
         &mut self,
         key: &str,
+        lens_ca: bool,
         width: u32,
         height: u32,
         color: Option<SourceColor>,
@@ -152,6 +158,7 @@ impl ThumbnailRenderer {
         picture.upload(&self.queue, bytemuck::cast_slice(&rgba));
         self.source = Some(ThumbnailSource {
             key: key.to_owned(),
+            lens_ca,
             original_size: [width, height],
             picture,
             pixels: rgba,
@@ -201,7 +208,7 @@ impl ThumbnailRenderer {
     pub(crate) fn inference_base(&mut self, path: &Path, frame: Option<&RawFrame>) -> Result<image::RgbImage> {
         self.source = None;
         let result = (|| {
-            self.load(path, "", frame)?;
+            self.load(path, "", frame, false)?;
             let mut rgba = vec![0; (SOURCE_EDGE * SOURCE_EDGE * 4) as usize];
             let [width, height] = self.render_at_size(Edit::default(), SOURCE_EDGE, &mut rgba)?;
             let pixels = rgba[..(width * height * 4) as usize]
@@ -379,7 +386,7 @@ unsafe extern "C" fn thumbnail_renderer_render_v2(
         let key = unsafe { ffi_string(source_key)? };
         let edit = unsafe { Edit::read_wire(edit, edit_len)? };
         let _ready_lut = edit.lut.prepare(renderer.luts.as_ref())?;
-        renderer.load(path, key, unsafe { frame.as_ref() })?;
+        renderer.load(path, key, unsafe { frame.as_ref() }, edit.uses_lens_ca())?;
         let work = if healing.is_null() {
             crate::masks::LocalWork::default()
         } else {

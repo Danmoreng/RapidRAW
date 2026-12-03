@@ -1,4 +1,4 @@
-use crate::lens::{DISTORTION, LensWarp};
+use crate::lens::{DISTORTION, DistortionWarp, LensWarp};
 use crate::lens_profile::LensProfile;
 use crate::recipe::Edit;
 
@@ -7,7 +7,7 @@ pub(crate) struct SourceCoordinates {
     edit: Edit,
     size: [f32; 2],
     perspective: Option<glam::DMat3>,
-    lens: Option<LensWarp>,
+    lens: Option<DistortionWarp>,
 }
 
 impl SourceCoordinates {
@@ -17,7 +17,8 @@ impl SourceCoordinates {
             .filter(|profile| {
                 edit.lens_corrections & DISTORTION != 0 && profile.distortion.is_some()
             })
-            .map(|profile| LensWarp::new(profile, width, height));
+            .and_then(|profile| LensWarp::new(profile, width, height)
+                .distortion_for_edit(edit.lens_corrections, edit.lens_distortion_adjustment));
         Self {
             edit,
             size: [width as f32, height as f32],
@@ -57,7 +58,7 @@ impl SourceCoordinates {
         }
         let mut point = [center[0] + offset[0] - 0.5, center[1] + offset[1] - 0.5];
         if let Some(lens) = &self.lens {
-            point = lens.undistorted_source(point, center);
+            point = lens.source_point(point, center);
         }
         ((-0.5..width - 0.5).contains(&point[0]) && (-0.5..height - 0.5).contains(&point[1]))
             .then_some(point)

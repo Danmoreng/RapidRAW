@@ -1312,9 +1312,10 @@ private fun LensPanel(state: EditorState, lens: LensInfo) {
     if (focal != null) Detail("${millimeters(focal)} mm")
     if (range != null) Detail("Measured ${millimeters(range.start)}–${millimeters(range.endInclusive)} mm")
     val mask = state.edit.lensCorrections
-    val active = mask and lens.available
-    if (lens.available != 0) lens.calibrationFocal?.let { Detail("Approximation using ${millimeters(it)} mm calibration") }
-    if (lens.available == 0) {
+    val available = lens.available
+    val active = mask and available
+    if (available != 0) lens.calibrationFocal?.let { Detail("Approximation using ${millimeters(it)} mm calibration") }
+    if (available == 0) {
         Detail(when {
             range == null -> "No calibrated profile"
             focal == null -> "Focal length unavailable"
@@ -1325,13 +1326,28 @@ private fun LensPanel(state: EditorState, lens: LensInfo) {
     } else {
         Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
             Action("Off", { state.setLensCorrections(0) }, enabled = active != 0)
-            Action("Auto", { state.setLensCorrections(lens.available) }, enabled = active != lens.available)
+            Action("Auto", { state.setLensCorrections(available) }, enabled = active != available)
         }
         for (correction in LensCorrection.entries) {
-            if ((lens.available and correction.bit) == 0) continue
-            CompactCheckOption(correction.label, (active and correction.bit) != 0, { checked ->
-                state.setLensCorrections(if (checked) active or correction.bit else active and correction.bit.inv())
+            if ((available and correction.bit) == 0) continue
+            val enabled = active and correction.bit != 0
+            CompactCheckOption(correction.label, enabled, { checked ->
+                val selected = if (checked) active or correction.bit else active and correction.bit.inv()
+                state.setLensCorrections(selected)
             })
+            if (enabled) {
+                when (correction) {
+                    LensCorrection.Distortion -> EditSlider("Distortion amount", state.edit.lensDistortionAdjustment,
+                        -100f..100f, SliderFormat.SignedPercent, onFinished = state::finishEdit) {
+                        state.changeEdit(state.edit.copy(lensDistortionAdjustment = it))
+                    }
+                    LensCorrection.Vignetting -> EditSlider("Vignetting amount", state.edit.lensVignettingAdjustment,
+                        -100f..100f, SliderFormat.SignedPercent, onFinished = state::finishEdit) {
+                        state.changeEdit(state.edit.copy(lensVignettingAdjustment = it))
+                    }
+                    LensCorrection.ChromaticAberration -> Unit
+                }
+            }
         }
     }
 }

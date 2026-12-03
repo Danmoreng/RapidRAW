@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::num::NonZeroU64;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
 use anyhow::{Result, anyhow};
@@ -17,6 +17,9 @@ use crate::render::gpu::context::DecodeGpu;
 
 #[path = "demosaic/cpu.rs"]
 mod cpu;
+#[path = "demosaic/lens_tca.rs"]
+mod lens_tca;
+pub(crate) use lens_tca::LensTca;
 
 const SHADER: &str = include_str!("../shaders/demosaic.wgsl");
 const WORKGROUP: u32 = 8;
@@ -184,6 +187,7 @@ fn markesteijn_hexagons(colors: &[[u8; 6]; 6]) -> Option<(Hexagons, [usize; 2])>
 struct Kernels {
     bind_layout: wgpu::BindGroupLayout,
     pipelines: HashMap<&'static str, wgpu::ComputePipeline>,
+    lens_tca: OnceLock<wgpu::ComputePipeline>,
 }
 
 type Built = (Arc<wgpu::Device>, Result<Kernels, String>);
@@ -243,6 +247,7 @@ impl Kernels {
         Self {
             bind_layout,
             pipelines,
+            lens_tca: OnceLock::new(),
         }
     }
 }
@@ -450,10 +455,11 @@ impl<'a> Mosaic<'a> {
         (out, Dim2::new(width, height))
     }
 
-    pub fn develop(
+    pub(crate) fn develop(
         &self,
         crop: Rect,
         finish: &Finish,
+        lens_tca: Option<LensTca>,
         check_cancel: impl Fn() -> Result<()>,
     ) -> Result<Rgb32FImage> {
         let started = Instant::now();
@@ -463,7 +469,7 @@ impl<'a> Mosaic<'a> {
         };
         let gpu = on_gpu(load, |context| {
             with_kernels(&context.device, |kernels| {
-                self.run(kernels, context, crop, finish)
+                self.run(kernels, context, crop, finish, lens_tca)
             })
         });
         let (processor, image) = match gpu {
@@ -472,6 +478,13 @@ impl<'a> Mosaic<'a> {
                 let demosaiced = self.demosaic(crop);
                 check_cancel()?;
                 let (width, height) = (crop.d.w as u32, crop.d.h as u32);
+                let demosaiced = if let Some(tca) = lens_tca {
+                    let corrected = tca.apply_cpu(&demosaiced, width, height);
+                    check_cancel()?;
+                    corrected
+                } else {
+                    demosaiced
+                };
                 ("CPU", finish_rgb(&demosaiced, width, height, finish))
             }
         };
@@ -530,6 +543,7 @@ impl<'a> Mosaic<'a> {
         context: &DecodeGpu,
         crop: Rect,
         finish: &Finish,
+        lens_tca: Option<LensTca>,
     ) -> Result<Rgb32FImage> {
         let device = &*context.device;
         let queue = &*context.queue;
@@ -673,12 +687,17 @@ impl<'a> Mosaic<'a> {
             queue.submit(Some(encoder.finish()));
         }
         drop(scratch);
-        let encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("Develop Encoder"),
         });
-        let developed =
-            crate::decode::develop::finish(context, encoder, &cam, crop_w, crop_h, finish);
-        release((cam, raw));
+        let corrected = lens_tca.map(|tca| {
+            tca.encode(device, &mut encoder, kernels.lens_tca.get_or_init(|| LensTca::pipeline(device)),
+                &cam, crop_w, crop_h)
+        });
+        let developed = crate::decode::develop::finish(
+            context, encoder, corrected.as_ref().unwrap_or(&cam), crop_w, crop_h, finish,
+        );
+        release((cam, corrected, raw));
         developed
     }
 }

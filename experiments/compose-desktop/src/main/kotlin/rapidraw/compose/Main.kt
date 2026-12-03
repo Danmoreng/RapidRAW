@@ -501,6 +501,7 @@ internal class EditorState(
     private val automaticMasks = AutomaticMasks(processing)
     private val photoModelAssets = PhotoModel.entries.associateWith(::PhotoModelAssets)
     private val raw = RawRequest()
+    private val lensCaRequest = RawRequest()
     private val previewFrames = PreviewFrameCache()
     private val catalog = Catalog()
     val semantic = SemanticBrowser(SemanticSearch(catalog, processing), io)
@@ -514,6 +515,11 @@ internal class EditorState(
     private var folderJob: Job? = null
     private var revealedPhoto: PhotoId? = null
     private var previewJob: Job? = null
+    private var lensCaJob: Job? = null
+    private var lensCaSequence = 0L
+    private var pendingLensCa: Boolean? = null
+    private var failedLensCa: Boolean? = null
+    private val lensCaProgress = "Developing lens correction…"
     private var cameraJob: Job? = null
     private val bm3dWorker = Dispatchers.IO.limitedParallelism(1)
     private data class Bm3dWork(val request: Bm3dRequest, val key: Bm3dCacheKey, val previous: Bm3dSettings)
@@ -610,7 +616,9 @@ internal class EditorState(
     var focusedCull by mutableIntStateOf(0)
         private set
     private data class LoadedPhoto(val image: PreviewImage, val stamp: ImageSourceStamp, val warning: String? = null)
-    private var cullLoads by mutableStateOf<Map<Path, Result<LoadedPhoto>>>(emptyMap())
+    private var cullLoads by mutableStateOf<Map<Pair<Path, Boolean>, Result<LoadedPhoto>>>(emptyMap())
+    private fun cullKey(photo: Photo): Pair<Path, Boolean> =
+        photo.path to (photo.format == PhotoFormat.Raw && sessions[photo.id]?.current?.edit?.usesLensCa == true)
     val canCullSelection: Boolean get() = !catalogImporting && !changingCopies && marked.size in 2..maxComparisonPhotos &&
         markedPhotos.all { it.editable }
     val canZoomCull: Boolean get() = cullLoads.values.any { it.isSuccess } && gpuError == null
@@ -820,7 +828,7 @@ internal class EditorState(
     }
 
     fun exportDimensions(photo: Photo, edge: Int, cached: PixelSize?): PixelSize? {
-        val source = if (cullPhotos != null) cullLoads[photo.path]?.getOrNull()?.image
+        val source = if (cullPhotos != null) cullLoads[cullKey(photo)]?.getOrNull()?.image
             else pixels.takeIf { selected?.path == photo.path && !camera }
         val size = source?.let { PixelSize(it.sourceWidth, it.sourceHeight) } ?: cached ?: return null
         val edit = sessions[photo.id]?.current?.edit ?: photo.storedEdit ?: Edit()
@@ -839,6 +847,7 @@ internal class EditorState(
     init {
         io.coroutineContext[Job]?.invokeOnCompletion {
             raw.close()
+            lensCaRequest.close()
             semantic.close()
             catalog.close()
         }
@@ -859,6 +868,8 @@ internal class EditorState(
         stopMasks()
         fullscreenTransform = PreviewTransform()
         raw.update(generation)
+        cancelLensCaDevelopment()
+        failedLensCa = null
         previewJob?.cancel()
         cameraJob?.cancel()
         bm3dWork?.request?.cancel()
@@ -868,6 +879,66 @@ internal class EditorState(
         shownBm3d = null
         skippedBm3d = null
         return generation
+    }
+
+    private fun cancelLensCaDevelopment() {
+        if (pendingLensCa == null) return
+        pendingLensCa = null
+        lensCaRequest.update(++lensCaSequence)
+        lensCaJob?.cancel()
+        if (message == lensCaProgress) message = null
+    }
+
+    private fun syncLensCaDevelopment(requested: Boolean): Boolean {
+        val current = pixels as? DevelopedRaw ?: return true
+        val photo = selected ?: return true
+        if (!current.lens.hasLensfunCa || current.lensCaRequested == requested) {
+            cancelLensCaDevelopment()
+            if (failedLensCa != null) message = null
+            failedLensCa = null
+            return true
+        }
+        if (pendingLensCa == requested || failedLensCa == requested) return false
+
+        cancelLensCaDevelopment()
+        failedLensCa = null
+        pendingLensCa = requested
+        message = lensCaProgress
+        val sequence = ++lensCaSequence
+        val generation = imageGeneration
+        val stamp = current.sourceStamp
+        lensCaRequest.update(sequence)
+        lensCaJob = io.launch {
+            val result = runCatching {
+                val image = previewFrames.develop(stamp, lensCaRequest, sequence, requested)
+                if (!PreviewFrameCache.stillCurrent(stamp)) {
+                    image.dispose()
+                    error("The image source changed while developing the lens correction.")
+                }
+                image
+            }
+            EventQueue.invokeLater {
+                val image = result.getOrNull()
+                if (closed || sequence != lensCaSequence || generation != imageGeneration || photo.id != selected?.id) {
+                    image?.dispose()
+                    return@invokeLater
+                }
+                pendingLensCa = null
+                if (image == null) {
+                    failedLensCa = requested
+                    message = result.exceptionOrNull()?.message ?: "Could not develop the lens correction."
+                    return@invokeLater
+                }
+                val previous = pixels
+                pixels = image
+                message = null
+                cancelBm3d()
+                skippedBm3d = null
+                refreshViewport()
+                previous?.dispose()
+            }
+        }
+        return false
     }
 
     private fun clearImage() {
@@ -1437,23 +1508,32 @@ internal class EditorState(
         updateViewportVisibility()
         refreshViewport()
         focusPhoto()
+        val existing = compare.mapNotNull { photo ->
+            sessions[photo.id]?.current?.let { photo.id to it }
+        }.toMap()
         previewJob = io.launch {
-            // Each source is developed once, even when several virtual copies are compared.
             for ((source, variants) in compare.groupBy { it.path }) {
                 ensureActive()
                 val recipes = variants.associate { it.id to runCatching { loadPhotoRecipe(it.id) } }
-                val loaded = runCatching { loadPhotoPreview(variants.first(), generation) }
-                loaded.exceptionOrNull()?.let { if (it is CancellationException) throw it }
-                EventQueue.invokeLater {
-                    if (closed || generation != imageGeneration) {
-                        loaded.getOrNull()?.image?.dispose()
-                        return@invokeLater
+                val groups = variants.groupBy { photo ->
+                    val edit = (existing[photo.id] ?: recipes[photo.id]?.getOrNull()?.recipe)?.edit
+                    photo.format == PhotoFormat.Raw && edit?.usesLensCa == true
+                }
+                for ((lensCa, photos) in groups) {
+                    ensureActive()
+                    val loaded = runCatching { loadPhotoPreview(photos.first(), generation, lensCa = lensCa) }
+                    loaded.exceptionOrNull()?.let { if (it is CancellationException) throw it }
+                    EventQueue.invokeLater {
+                        if (closed || generation != imageGeneration) {
+                            loaded.getOrNull()?.image?.dispose()
+                            return@invokeLater
+                        }
+                        for (photo in photos) {
+                            recipes.getValue(photo.id).onSuccess { sessionFor(photo.id, it) }.onFailure { notice = it.message }
+                        }
+                        cullLoads = cullLoads + ((source to lensCa) to loaded)
+                        refreshViewport()
                     }
-                    for ((id, recipe) in recipes) {
-                        recipe.onSuccess { sessionFor(id, it) }.onFailure { notice = it.message }
-                    }
-                    cullLoads = cullLoads + (source to loaded)
-                    refreshViewport()
                 }
             }
         }
@@ -1466,12 +1546,12 @@ internal class EditorState(
     }
 
     fun cullNote(photo: Photo): String? {
-        val loaded = cullLoads[photo.path] ?: return "Loading preview…"
+        val loaded = cullLoads[cullKey(photo)] ?: return "Loading preview…"
         return loaded.fold({ it.warning }, { it.message ?: "Could not load this photo." })
     }
 
     fun cullBadge(photo: Photo): String? {
-        val loaded = cullLoads[photo.path] ?: return null
+        val loaded = cullLoads[cullKey(photo)] ?: return null
         return if (loaded.isFailure) "Unavailable" else if (loaded.getOrNull()?.image?.mode == 4) "JPEG" else null
     }
 
@@ -1488,7 +1568,7 @@ internal class EditorState(
         val fromCatalogue = cullFromCatalogue
         cullFromCatalogue = false
         val existingSession = photo?.let { sessions[it.id] }
-        val loaded = photo?.takeIf { !fromCatalogue && existingSession != null }?.let { cullLoads[it.path]?.getOrNull() }
+        val loaded = photo?.takeIf { !fromCatalogue && existingSession != null }?.let { cullLoads[cullKey(it)]?.getOrNull() }
         val developed = loaded?.image
         cullPhotos = null
         invalidateImage()
@@ -1632,14 +1712,20 @@ internal class EditorState(
         }
     }
 
-    private suspend fun loadPhotoPreview(photo: Photo, generation: Long, cacheRaw: Boolean = false): LoadedPhoto {
+    private suspend fun loadPhotoPreview(
+        photo: Photo,
+        generation: Long,
+        cacheRaw: Boolean = false,
+        lensCa: Boolean = false,
+    ): LoadedPhoto {
         if (photo.format != PhotoFormat.Raw) {
             val stamp = ImageSourceStamp.read(photo.path)
             return LoadedPhoto(loadPreview(photo.path), stamp)
         }
         return try {
             val stamp = ImageSourceStamp.read(photo.path)
-            val image = if (cacheRaw) previewFrames.develop(stamp, raw, generation) else raw.load(stamp, generation)
+            val image = if (cacheRaw) previewFrames.develop(stamp, raw, generation, lensCa)
+                else raw.load(stamp, generation, lensCa)
             LoadedPhoto(image, stamp)
         } catch (failure: Exception) {
             currentCoroutineContext().ensureActive()
@@ -1670,12 +1756,13 @@ internal class EditorState(
                     if (recipe == null) checkNotNull(catalog.load(photo.id)) { "The catalogue location changed." }
                     else checkNotNull(recipe.getOrThrow().version) { "The catalogue location changed." }
                 }
-                val loaded = loadPhotoPreview(photo, generation, cacheRaw = true)
+                val savedEdit = (existingRecipe ?: recipe?.getOrNull()?.recipe)?.edit
+                val loaded = loadPhotoPreview(photo, generation, cacheRaw = true, lensCa = savedEdit?.usesLensCa == true)
                 developed = loaded.image
                 ensureActive()
-                val settings = (existingRecipe ?: recipe?.getOrNull()?.recipe)?.edit?.bm3d
+                val settings = savedEdit?.bm3d
                 val key = settings?.takeIf { it.enabled && loaded.image.supportsHealing() }
-                    ?.let { Bm3dCacheKey(loaded.stamp, it, mode) }
+                    ?.let { Bm3dCacheKey(loaded.stamp, it, mode, (loaded.image as? DevelopedRaw)?.lensCaRequested == true) }
                 val cachedBm3d = key?.takeIf { previewFrames.bm3d(it) == null }?.let(previewFrames::readBm3d)
                 restoredBm3d = cachedBm3d
                 check(PreviewFrameCache.stillCurrent(loaded.stamp)) { "The image source changed while loading." }
@@ -1723,7 +1810,7 @@ internal class EditorState(
     fun finishEdit() = session?.finish() ?: Unit
 
     private fun bm3dKey(settings: Bm3dSettings) = previewStamp?.takeIf { settings.enabled }
-        ?.let { Bm3dCacheKey(it, settings, processing.mode) }
+        ?.let { Bm3dCacheKey(it, settings, processing.mode, (pixels as? DevelopedRaw)?.lensCaRequested == true) }
 
     private fun cachedBm3d(key: Bm3dCacheKey): DenoisedPreview? =
         shownBm3d?.takeIf { it.first == key }?.second ?: previewFrames.bm3d(key)
@@ -1747,7 +1834,9 @@ internal class EditorState(
             return cached
         }
         // Keep displaying the last filtered version of this source while an uncached version is prepared.
-        return shownBm3d?.takeIf { it.first.source == key.source && it.first.settings.method == key.settings.method }?.second
+        return shownBm3d?.takeIf {
+            it.first.source == key.source && it.first.settings.method == key.settings.method && it.first.lensCa == key.lensCa
+        }?.second
     }
 
     fun applyBm3d(settings: Bm3dSettings) {
@@ -1794,7 +1883,7 @@ internal class EditorState(
         io.launch(bm3dWorker) {
             val result = runCatching {
                 val saved = previewFrames.readBm3d(key)
-                val image = saved ?: work.request.compute(key.source.source, settings, viewport.textureLimit, key.mode)
+                val image = saved ?: work.request.compute(key.source.source, settings, viewport.textureLimit, key.mode, key.lensCa)
                 if (!PreviewFrameCache.stillCurrent(key.source)) {
                     image.release()
                     error("The image source changed while denoising.")
@@ -2387,7 +2476,8 @@ internal class EditorState(
         val developed = pixels as? DevelopedRaw ?: return
         val active = session ?: return
         if (!canAdjust) return
-        val edit = edit.copy(lensCorrections = selected and developed.lens.available)
+        val available = developed.lens.available
+        val edit = edit.copy(lensCorrections = selected and available)
         if (comparison == Comparison.Before) comparison = Comparison.Off
         active.replace(active.current.copy(edit = edit))
         refreshViewport()
@@ -3124,7 +3214,7 @@ internal class EditorState(
         val draft = cropDraft ?: return
         val image = pixels ?: return
         if (straightening) return
-        val lensFlags = edit.lensCorrections
+        val lensEdit = edit
         drawingHorizon = false
         horizonLine = null
         notice = null
@@ -3132,7 +3222,7 @@ internal class EditorState(
         straightenJob = io.launch {
             val request = coroutineContext[Job]
             val result = runCatching {
-                straightenAngle(image, draft.turns, lensFlags, draft.perspective)?.let { leveledDraft(draft, image, it) }
+                straightenAngle(image, draft.turns, lensEdit, draft.perspective)?.let { leveledDraft(draft, image, it) }
             }
             ensureActive()
             EventQueue.invokeLater {
@@ -3202,6 +3292,10 @@ internal class EditorState(
     }
 
     fun refreshViewport() {
+        val photo = selected
+        val preset = presetPreview?.takeIf { it.first == photo?.id && canPreviewPreset && !photoFullscreen }?.second
+        val recipe = preset?.applyTo(edit, raw = photo?.format == PhotoFormat.Raw) ?: edit
+        if (cullPhotos == null && !syncLensCaDevelopment(recipe.usesLensCa)) return
         syncBm3d()
         val denoised = displayedBm3d()
         if (photoFullscreen) {
@@ -3214,14 +3308,11 @@ internal class EditorState(
         }
         cullPhotos?.let { photos ->
             val previews = photos.map { photo ->
-                CullPreview(photo.id, cullLoads[photo.path]?.getOrNull()?.image, sessions[photo.id]?.current ?: Recipe())
+                CullPreview(photo.id, cullLoads[cullKey(photo)]?.getOrNull()?.image, sessions[photo.id]?.current ?: Recipe())
             }
             viewport.update(ViewportState(transform = viewTransform, cull = CullView(imageGeneration, previews, focusedCull)))
             return
         }
-        val photo = selected
-        val preset = presetPreview?.takeIf { it.first == photo?.id && canPreviewPreset }?.second
-        val recipe = preset?.applyTo(edit, raw = photo?.format == PhotoFormat.Raw) ?: edit
         val draft = cropDraft
         val active = if (draft == null) recipe else draft.applyTo(recipe)
         val shownComparison = comparison.takeUnless { cameraLoading || draft != null || preset != null } ?: Comparison.Off

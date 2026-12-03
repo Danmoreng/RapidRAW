@@ -111,6 +111,8 @@ internal data class Edit(
     val defringePurple: Float = 0f,
     val defringeGreen: Float = 0f,
     val bm3d: Bm3dSettings = Bm3dSettings(),
+    val lensDistortionAdjustment: Float = 0f,
+    val lensVignettingAdjustment: Float = 0f,
 ) {
     val turnsSideways: Boolean get() = quarterTurns % 2 == 1
 
@@ -139,7 +141,7 @@ internal data class Edit(
         }
         ToolSection.Lut -> copy(lut = ColorLut())
         ToolSection.Bm3d -> copy(bm3d = Bm3dSettings())
-        ToolSection.Lens -> copy(lensCorrections = 0)
+        ToolSection.Lens -> copy(lensCorrections = 0, lensDistortionAdjustment = 0f, lensVignettingAdjustment = 0f)
         ToolSection.ChromaticAberration -> copy(chromaticAberrationRedCyan = 0f, chromaticAberrationBlueYellow = 0f)
         ToolSection.Defringe -> copy(defringePurple = 0f, defringeGreen = 0f)
         ToolSection.Masks -> this
@@ -187,6 +189,8 @@ internal data class Edit(
         values[DEFRINGE_OFFSET + 1] = defringeGreen
         values[BM3D_OFFSET] = if (bm3d.enabled) bm3d.method.wireCode.toFloat() else 0f
         values[BM3D_OFFSET + 1] = bm3d.strength
+        values[LENS_ADJUSTMENT_OFFSET] = lensDistortionAdjustment
+        values[LENS_ADJUSTMENT_OFFSET + 1] = lensVignettingAdjustment
         return values
     }
 
@@ -205,7 +209,8 @@ internal data class Edit(
         private const val CHROMATIC_ABERRATION_OFFSET = LUT_OFFSET + lutWords
         private const val DEFRINGE_OFFSET = CHROMATIC_ABERRATION_OFFSET + 2
         private const val BM3D_OFFSET = DEFRINGE_OFFSET + 2
-        const val NATIVE_LENGTH = BM3D_OFFSET + 2
+        private const val LENS_ADJUSTMENT_OFFSET = BM3D_OFFSET + 2
+        const val NATIVE_LENGTH = LENS_ADJUSTMENT_OFFSET + 2
 
         fun fromNative(v: FloatArray): Edit = Edit(
             v[0], v[1], v[2], v[3], v[4], v[5], v[6], Crop(v[7], v[8], v[9], v[10]),
@@ -249,6 +254,8 @@ internal data class Edit(
             bm3d = if (v.getOrElse(BM3D_OFFSET) { 0f } == 0f) Bm3dSettings() else
                 Bm3dSettings(v[BM3D_OFFSET + 1],
                     if (v[BM3D_OFFSET] == DenoiseMethod.Nind.wireCode.toFloat()) DenoiseMethod.Nind else DenoiseMethod.Bm3d),
+            lensDistortionAdjustment = v.getOrElse(LENS_ADJUSTMENT_OFFSET) { 0f },
+            lensVignettingAdjustment = v.getOrElse(LENS_ADJUSTMENT_OFFSET + 1) { 0f },
         )
     }
 }
@@ -386,6 +393,8 @@ private fun describeChange(before: Recipe, after: Recipe): String {
     }
     if (a.rawProfile != b.rawProfile) changes += b.rawProfile.label
     if (a.lensCorrections != b.lensCorrections) changes += "Lens correction"
+    number("Lens distortion amount", a.lensDistortionAdjustment, b.lensDistortionAdjustment)
+    number("Lens vignetting amount", a.lensVignettingAdjustment, b.lensVignettingAdjustment)
     number("Red / Cyan", a.chromaticAberrationRedCyan, b.chromaticAberrationRedCyan)
     number("Blue / Yellow", a.chromaticAberrationBlueYellow, b.chromaticAberrationBlueYellow)
     number("Purple fringing", a.defringePurple, b.defringePurple)

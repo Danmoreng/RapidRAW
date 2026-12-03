@@ -82,7 +82,7 @@ interface PreviewLibrary : Library {
     fun raw_set_gpu_preference(enabled: Int)
     fun raw_request_create(): Pointer
     fun bm3d_request_create(): Pointer
-    fun denoise_preview_v2(path: String, method: Int, strength: Float, previewLimit: Int, preferGpu: Int, request: Pointer): Pointer?
+    fun denoise_preview_v3(path: String, method: Int, strength: Float, previewLimit: Int, preferGpu: Int, request: Pointer, lensCa: Int): Pointer?
     fun bm3d_request_cancel(request: Pointer)
     fun bm3d_request_progress(request: Pointer): Int
     fun bm3d_request_cpu_fallback(request: Pointer): Int
@@ -97,7 +97,7 @@ interface PreviewLibrary : Library {
     fun heal_prepare_bm3d(frame: Pointer, recipe: String): Pointer?
     fun raw_request_update(request: Pointer, generation: Long)
     fun raw_request_destroy(request: Pointer)
-    fun raw_load(path: String, request: Pointer, generation: Long): Pointer?
+    fun raw_load_v2(path: String, request: Pointer, generation: Long, lensCa: Int): Pointer?
     fun raw_read_cached(path: String, source: String): Pointer?
     fun raw_write_cached(path: String, frame: Pointer): Int
     fun raw_width(frame: Pointer): Int
@@ -107,7 +107,7 @@ interface PreviewLibrary : Library {
     fun raw_lens_info(frame: Pointer, values: FloatArray): Int
     fun raw_lens_calibration_focal(frame: Pointer): Float
     fun raw_pick_white_balance(frame: Pointer, u: Float, v: Float, edit: FloatArray, editLength: Long, values: FloatArray): Int
-    fun raw_straighten_angle_v2(frame: Pointer, turns: Int, lensFlags: Int, guides: FloatArray, angle: FloatArray): Int
+    fun raw_straighten_angle_v3(frame: Pointer, turns: Int, lensFlags: Int, distortion: Float, guides: FloatArray, angle: FloatArray): Int
     fun raster_straighten_angle_v2(rgba: ByteArray, length: Long, width: Int, height: Int, turns: Int,
         guides: FloatArray, angle: FloatArray): Int
     fun guided_perspective_crop(guides: FloatArray, width: Int, height: Int, angle: Float, crop: FloatArray): Int
@@ -168,16 +168,20 @@ internal class RawRequest : AutoCloseable {
 
     fun update(generation: Long) = nativeImages.raw_request_update(request, generation)
 
-    fun load(sourceStamp: ImageSourceStamp, generation: Long): DevelopedRaw {
-        val frame = nativeImages.raw_load(sourceStamp.source.toString(), request, generation)
+    fun load(sourceStamp: ImageSourceStamp, generation: Long, lensCa: Boolean): DevelopedRaw {
+        val frame = nativeImages.raw_load_v2(sourceStamp.source.toString(), request, generation, if (lensCa) 1 else 0)
             ?: error(nativeImages.image_error()?.takeIf { it.isNotBlank() } ?: "Could not develop RAW.")
-        return DevelopedRaw(frame, sourceStamp)
+        return DevelopedRaw(frame, sourceStamp, lensCa)
     }
 
     override fun close() = nativeImages.raw_request_destroy(request)
 }
 
-internal class DevelopedRaw(private val frame: Pointer, val sourceStamp: ImageSourceStamp) : PreviewImage {
+internal class DevelopedRaw(
+    private val frame: Pointer,
+    val sourceStamp: ImageSourceStamp,
+    val lensCaRequested: Boolean,
+) : PreviewImage {
     private val refs = AtomicInteger(1)
     override val width: Int = nativeImages.raw_width(frame)
     override val height: Int = nativeImages.raw_height(frame)
@@ -243,7 +247,13 @@ internal data class LensInfo(
     val range: ClosedFloatingPointRange<Float>?,
     val available: Int,
     val calibrationFocal: Float?,
-)
+) {
+    val hasLensfunCa: Boolean
+        get() = (available and LensCorrection.ChromaticAberration.bit) != 0
+}
+
+internal val Edit.usesLensCa: Boolean get() = (lensCorrections and LensCorrection.ChromaticAberration.bit) != 0
+internal const val LENSFUN_RAW_CACHE_SUFFIX = "\nlensfun-source-v2"
 
 internal enum class LensCorrection(val bit: Int, val label: String) {
     Distortion(1, "Distortion"),
@@ -251,11 +261,13 @@ internal enum class LensCorrection(val bit: Int, val label: String) {
     Vignetting(4, "Vignetting"),
 }
 
-internal fun straightenAngle(image: PreviewImage, turns: Int, lensFlags: Int, guides: List<PerspectiveGuide>): Float? {
+internal fun straightenAngle(image: PreviewImage, turns: Int, edit: Edit, guides: List<PerspectiveGuide>): Float? {
     val angle = FloatArray(1)
     val wire = guides.guideWire()
     val status = when (image) {
-        is DevelopedRaw -> image.withFrame { nativeImages.raw_straighten_angle_v2(it, turns, lensFlags, wire, angle) }
+        is DevelopedRaw -> image.withFrame {
+            nativeImages.raw_straighten_angle_v3(it, turns, edit.lensCorrections, edit.lensDistortionAdjustment, wire, angle)
+        }
             ?: return null
         is PreviewPixels -> nativeImages.raster_straighten_angle_v2(image.rgba, image.rgba.size.toLong(),
             image.width, image.height, turns, wire, angle)

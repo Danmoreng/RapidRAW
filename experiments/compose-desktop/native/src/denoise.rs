@@ -321,7 +321,7 @@ unsafe extern "C" fn bm3d_preview(
     preview_limit: u32,
     request: &DenoiseRequest,
 ) -> *mut DenoisedFrame {
-    unsafe { denoise_preview(path, method, strength, preview_limit, method == 2, request) }
+    unsafe { denoise_preview(path, method, strength, preview_limit, method == 2, request, false) }
 }
 
 #[unsafe(no_mangle)]
@@ -329,12 +329,20 @@ unsafe extern "C" fn denoise_preview_v2(
     path: *const c_char, method: c_int, strength: f32, preview_limit: u32,
     prefer_gpu: c_int, request: &DenoiseRequest,
 ) -> *mut DenoisedFrame {
-    unsafe { denoise_preview(path, method, strength, preview_limit, prefer_gpu != 0, request) }
+    unsafe { denoise_preview_v3(path, method, strength, preview_limit, prefer_gpu, request, 0) }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn denoise_preview_v3(
+    path: *const c_char, method: c_int, strength: f32, preview_limit: u32,
+    prefer_gpu: c_int, request: &DenoiseRequest, lens_ca: c_int,
+) -> *mut DenoisedFrame {
+    unsafe { denoise_preview(path, method, strength, preview_limit, prefer_gpu != 0, request, lens_ca != 0) }
 }
 
 unsafe fn denoise_preview(
     path: *const c_char, method: c_int, strength: f32, preview_limit: u32,
-    prefer_gpu: bool, request: &DenoiseRequest,
+    prefer_gpu: bool, request: &DenoiseRequest, lens_ca: bool,
 ) -> *mut DenoisedFrame {
     ffi_result(ptr::null_mut(), || {
         let settings = Bm3dSettings::from_values(method as f32, strength)?;
@@ -343,6 +351,7 @@ unsafe fn denoise_preview(
         let mut source = load_source(
             Path::new(unsafe { ffi_string(path)? }),
             Some((Arc::clone(&request.cancel), 0)),
+            lens_ca,
         )?;
         request.check()?;
         ensure!(

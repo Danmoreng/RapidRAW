@@ -116,7 +116,11 @@ internal data class EditSelection(
                 AdjustmentTool.Crop -> if (full) result.copy(crop = edit.crop, cropAspect = edit.cropAspect,
                     angle = edit.angle, quarterTurns = edit.quarterTurns) else result
                 AdjustmentTool.Perspective -> if (full) result.copy(perspective = edit.perspective) else result
-                AdjustmentTool.LensCorrection -> if (raw && full) result.copy(lensCorrections = edit.lensCorrections) else result
+                AdjustmentTool.LensCorrection -> if (raw && full) result.copy(
+                    lensCorrections = edit.lensCorrections,
+                    lensDistortionAdjustment = edit.lensDistortionAdjustment,
+                    lensVignettingAdjustment = edit.lensVignettingAdjustment,
+                ) else result
                 AdjustmentTool.ChromaticAberration -> result.copy(
                     chromaticAberrationRedCyan = blend(result.chromaticAberrationRedCyan, edit.chromaticAberrationRedCyan),
                     chromaticAberrationBlueYellow = blend(result.chromaticAberrationBlueYellow, edit.chromaticAberrationBlueYellow),

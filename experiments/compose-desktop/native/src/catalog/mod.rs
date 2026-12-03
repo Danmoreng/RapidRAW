@@ -29,7 +29,7 @@ mod semantic_index;
 mod text_search;
 
 const APPLICATION_ID: i64 = 0x5252_4157;
-const SCHEMA_VERSION: i64 = 8;
+const SCHEMA_VERSION: i64 = 9;
 const MINIMUM_WAL_SQLITE: i32 = 3_051_003;
 const PLATFORM: &str = if cfg!(windows) { "windows" } else { "linux" };
 const SCHEMA: &str = include_str!("schema.sql");
@@ -40,6 +40,7 @@ const V5: &str = include_str!("schema_v5.sql");
 const V6: &str = include_str!("schema_v6.sql");
 const V7: &str = include_str!("schema_v7.sql");
 const V8: &str = include_str!("schema_v8.sql");
+const V9: &str = include_str!("schema_v9.sql");
 
 pub(crate) struct Catalog {
     connection: Mutex<Connection>,
@@ -393,6 +394,9 @@ fn prepare_schema(connection: &mut Connection) -> Result<()> {
     }
     if current < 8 {
         transaction.execute_batch(V8)?;
+    }
+    if current < 9 {
+        transaction.execute_batch(V9)?;
     }
     transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     transaction.commit()?;

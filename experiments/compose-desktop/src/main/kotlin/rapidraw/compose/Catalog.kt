@@ -19,6 +19,7 @@ import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.double
 import kotlinx.serialization.json.float
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
@@ -153,9 +154,7 @@ internal class Catalog(private val directory: Path? = null) : AutoCloseable {
             require(source.startsWith(root) && source != root) { "Invalid photo search result path." }
             val format = checkNotNull(photoFormat(source)) { "Unsupported catalogue photo type." }
             val id = PhotoId(source, fields.int("copy"))
-            val capture = fields.getValue("exif").jsonObject.run {
-                CaptureMetadata(optionalText("capture_date"), optionalText("camera"), optionalText("lens"))
-            }
+            val capture = CaptureMetadata.read(fields.getValue("exif").jsonObject)
             val saved = fields["recipe"]?.takeUnless { it == JsonNull }?.jsonObject?.let {
                 SavedRecipe(recipe(it), fields.bool("saved"))
             }
@@ -236,7 +235,9 @@ internal class Catalog(private val directory: Path? = null) : AutoCloseable {
     }.jsonPrimitive.boolean
 
     fun captureChoices(): CaptureChoices = request("exif_choices").jsonObject.run {
-        CaptureChoices(strings("dates").asReversed(), strings("cameras"), strings("lenses"))
+        fun numbers(key: String) = getValue(key).jsonArray.map { it.jsonPrimitive.double }
+        CaptureChoices(strings("dates").asReversed(), strings("cameras"), strings("lenses"),
+            numbers("apertures"), numbers("exposure_times"), numbers("iso_values"), numbers("focal_lengths"))
     }
 
     fun backfillCapture(after: Long): Long? = request("backfill_exif") { put("after", after) }
@@ -263,9 +264,7 @@ internal class Catalog(private val directory: Path? = null) : AutoCloseable {
                 val format = checkNotNull(photoFormat(source)) { "Unsupported catalogue photo type." }
                 val id = PhotoId(source, fields.int("copy"))
                 val recipe = fields["recipe"]?.takeUnless { it == JsonNull }?.jsonObject?.let(::recipe)
-                val capture = fields["exif"]?.jsonObject?.run {
-                    CaptureMetadata(optionalText("capture_date"), optionalText("camera"), optionalText("lens"))
-                } ?: CaptureMetadata()
+                val capture = fields["exif"]?.jsonObject?.let(CaptureMetadata::read) ?: CaptureMetadata()
                 matches += Photo(
                     id, format, if (format == PhotoFormat.Raw) null else source,
                     catalogVersion = fields.version(), available = fields.bool("available"),

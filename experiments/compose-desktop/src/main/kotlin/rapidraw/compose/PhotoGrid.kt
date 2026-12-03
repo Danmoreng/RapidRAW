@@ -229,35 +229,39 @@ private fun GalleryViewMenu(workspace: WorkspaceUi, viewport: Container, allowLi
 }
 
 private fun hasGalleryFilters(state: EditorState): Boolean {
-    val indexed = state.semantic.visible || state.catalogue.scope != null || state.catalogRoot != null
-    val capture = if (indexed) state.captureFilter else CaptureMetadata()
     return state.minimumRating > 0 || state.flagFilter != FlagFilter.All || state.colorFilter != null ||
-        capture != CaptureMetadata()
+        state.captureFilter != CaptureMetadata()
 }
 
 @Composable
 private fun GalleryFilters(state: EditorState, viewport: Container, modifier: Modifier) {
     val search = state.semantic
     val scroll = rememberScrollState()
-    Column(modifier) {
-        Row(Modifier.fillMaxWidth().horizontalScroll(scroll), horizontalArrangement = Arrangement.spacedBy(4.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            RatingFilter(state, viewport)
-            GridFlagFilter(state, viewport)
-            ColorLabelsFilter(state, viewport)
-            val choices = if (state.catalogue.scope != null || search.visible && !search.currentFolderOnly) search.captureChoices
-                else state.folderCaptureChoices
-            CaptureFilters(state, viewport, choices)
-            if (search.visible && state.catalogue.scope == null && state.catalogRoot != null) {
-                CompactCheckOption("Current folder", search.currentFolderOnly, search::limitToFolder, modifier = Modifier)
+    val choices = if (state.catalogue.scope != null || search.visible && !search.currentFolderOnly) search.captureChoices
+        else state.folderCaptureChoices
+    val activeCount = ExposureFilter.entries.count { it.selected(state.captureFilter) != null }
+    LaunchedEffect(activeCount) { scroll.scrollTo(0) }
+    Row(modifier, horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+        AddExposureFilter(state, viewport, choices)
+        Column(Modifier.weight(1f)) {
+            Row(Modifier.fillMaxWidth().horizontalScroll(scroll), horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                ActiveExposureFilters(state, viewport, choices)
+                RatingFilter(state, viewport)
+                GridFlagFilter(state, viewport)
+                ColorLabelsFilter(state, viewport)
+                CaptureFilters(state, viewport, choices)
+                if (search.visible && state.catalogue.scope == null && state.catalogRoot != null) {
+                    CompactCheckOption("Current folder", search.currentFolderOnly, search::limitToFolder, modifier = Modifier)
+                }
             }
-            if (hasGalleryFilters(state)) {
-                EditorIconButton(EditorIcon.Cancel, "Clear gallery filters", state::clearGalleryFilters)
+            if (scroll.maxValue > 0 && scroll.maxValue != Int.MAX_VALUE) {
+                HorizontalScrollbar(rememberScrollbarAdapter(scroll), Modifier.fillMaxWidth(),
+                    style = LocalScrollbarStyle.current.copy(thickness = 5.dp))
             }
         }
-        if (scroll.maxValue > 0 && scroll.maxValue != Int.MAX_VALUE) {
-            HorizontalScrollbar(rememberScrollbarAdapter(scroll), Modifier.fillMaxWidth(),
-                style = LocalScrollbarStyle.current.copy(thickness = 5.dp))
+        if (hasGalleryFilters(state)) {
+            EditorIconButton(EditorIcon.Cancel, "Clear gallery filters", state::clearGalleryFilters)
         }
     }
 }

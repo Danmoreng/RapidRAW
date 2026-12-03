@@ -1018,13 +1018,14 @@ internal class EditorState(
                         }
                     }
                     folderPhotos = entries
-                    folderCaptureChoices = CaptureChoices.from(entries)
+                    folderCaptureChoices = CaptureChoices.from(entries.map(Photo::capture))
                     if (warning != null) notice = warning
                     if (entries.isEmpty()) message = "No CR3, JPEG or PNG files in this folder."
                     else updateFilteredPhotos(preferredPhoto)
                 }.onFailure { message = it.message ?: "Could not read the selected folder." }
             }
-            result.getOrNull()?.first.orEmpty().filter { it.available }.distinctBy { it.path }.chunked(12).forEach { photos ->
+            val batches = result.getOrNull()?.first.orEmpty().filter { it.available }.distinctBy { it.path }.chunked(12)
+            batches.forEachIndexed { index, photos ->
                 val metadata = photos.mapNotNull { photo ->
                     ensureActive()
                     runCatching { readPhotoMetadata(photo) }.getOrNull()?.let { photo.path to it }
@@ -1032,7 +1033,12 @@ internal class EditorState(
                 EventQueue.invokeLater {
                     if (closed || generation != folderGeneration) return@invokeLater
                     photoMetadata = photoMetadata + metadata
-                    if (photoSort.column != PhotoColumn.Name) updateFilteredPhotos()
+                    if (catalogRoot == null && (index == 0 || index == batches.lastIndex)) {
+                        folderCaptureChoices = CaptureChoices.from(folderPhotos.map(::captureFor))
+                    }
+                    if (photoSort.column != PhotoColumn.Name || catalogRoot == null && captureFilter != CaptureMetadata()) {
+                        updateFilteredPhotos()
+                    }
                 }
                 yield()
             }
@@ -1040,6 +1046,13 @@ internal class EditorState(
     }
 
     fun metadataOf(photo: Photo): PhotoMetadata? = photoMetadata[photo.path]
+
+    private fun captureFor(photo: Photo): CaptureMetadata {
+        if (photo.catalogVersion != null) return photo.capture
+        val metadata = metadataOf(photo) ?: return photo.capture
+        return photo.capture.copy(date = metadata.captured?.toLocalDate()?.toString(), camera = metadata.camera,
+            aperture = metadata.aperture, exposureTime = metadata.seconds, iso = metadata.iso, focalLength = metadata.focalLength)
+    }
 
     fun openCataloguePhoto(photo: Photo) {
         if (catalogImporting || !libraryVisible || !photo.available) return
@@ -1342,7 +1355,7 @@ internal class EditorState(
     fun filterByCapture(filter: CaptureMetadata) {
         if (captureFilter == filter) return
         captureFilter = filter
-        if (catalogRoot != null && folderPhotos.isNotEmpty()) updateFilteredPhotos()
+        if (folderPhotos.isNotEmpty()) updateFilteredPhotos()
     }
 
     fun showLibrary(show: Boolean) {
@@ -1598,7 +1611,7 @@ internal class EditorState(
             if (ratingOf(photo) < minimumRating) minimumRating = 0
             if (!flagFilter.accepts(flagOf(photo))) flagFilter = FlagFilter.All
             if (colorFilter?.let { it != organizationOf(photo).color } == true) colorFilter = null
-            if (!captureFilter.accepts(photo.capture)) captureFilter = CaptureMetadata()
+            if (!captureFilter.accepts(captureFor(photo))) captureFilter = CaptureMetadata()
             if (!matchesSearch(photo, photoSearch.trim())) photoSearch = ""
         }
         updateFilteredPhotos()
@@ -1647,7 +1660,7 @@ internal class EditorState(
         val matches = folderPhotos.filter {
             it.id == revealedPhoto || (ratingOf(it) >= minimumRating && flagFilter.accepts(flagOf(it)) &&
                 (colorFilter == null || colorFilter == organizationOf(it).color) &&
-                (catalogRoot == null || captureFilter.accepts(it.capture)) && matchesSearch(it, query))
+                captureFilter.accepts(captureFor(it)) && matchesSearch(it, query))
         }
         photos = photoSort.order(matches, photoMetadata)
         selectedIndex = photos.indexOfFirst { it.id == selectedId }

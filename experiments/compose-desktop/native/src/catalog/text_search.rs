@@ -90,6 +90,7 @@ impl Catalog {
         let mut statement = conn.prepare(
             "SELECT v.id, v.copy_number, b.path, a.relative_path,
                     COALESCE(o.available, a.available), e.capture_date, e.camera, e.lens,
+                    e.aperture, e.exposure_time, e.iso, e.focal_length,
                     v.revision, v.saved_recipe, v.recipe_json, v.render_error
              FROM variant v JOIN asset a ON a.id = v.asset_id
              JOIN library_root r ON r.id = a.root_id AND r.phase = 'ready'
@@ -104,6 +105,8 @@ impl Catalog {
                AND (?7 IS NULL OR v.color_label = ?7)
                AND (?8 IS NULL OR e.capture_date = ?8)
                AND (?9 IS NULL OR e.camera = ?9) AND (?10 IS NULL OR e.lens = ?10)
+               AND (?17 IS NULL OR e.aperture = ?17) AND (?18 IS NULL OR e.exposure_time = ?18)
+               AND (?19 IS NULL OR e.iso = ?19) AND (?20 IS NULL OR e.focal_length = ?20)
                AND (?11 = '' OR instr(a.filename_folded, ?11) > 0 OR instr(e.capture_date, ?11) > 0
                             OR instr(lower(e.camera), ?11) > 0 OR instr(lower(e.lens), ?11) > 0
                             OR instr(lower(d.title), ?11) > 0 OR instr(lower(d.author), ?11) > 0
@@ -133,28 +136,28 @@ impl Catalog {
                 offset,
                 local.as_ref().map(|location| &location.root),
                 local.as_ref().map(|location| &location.relative),
+                filter.exif.aperture,
+                filter.exif.exposure_time,
+                filter.exif.iso,
+                filter.exif.focal_length,
             ],
             |row| {
                 Ok((
                     MetadataHit {
                         version: RecipeVersion {
                             variant: row.get(0)?,
-                            revision: row.get(8)?,
+                            revision: row.get(12)?,
                         },
                         copy: row.get(1)?,
                         folder: row.get(2)?,
                         relative: row.get(3)?,
                         available: row.get(4)?,
-                        exif: PhotoExif {
-                            capture_date: row.get(5)?,
-                            camera: row.get(6)?,
-                            lens: row.get(7)?,
-                        },
-                        saved: row.get(9)?,
+                        exif: PhotoExif::from_row(row, 5)?,
+                        saved: row.get(13)?,
                         recipe: None,
-                        error: row.get(11)?,
+                        error: row.get(15)?,
                     },
-                    row.get::<_, String>(10)?,
+                    row.get::<_, String>(14)?,
                 ))
             },
         )?;

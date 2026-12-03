@@ -155,18 +155,13 @@ internal data class PhotoMetadata(
     val captured: LocalDateTime?, val seconds: Double?, val aperture: Double?,
     val iso: Int?, val focalLength: Double?, val camera: String?,
 ) {
-    val shutterLabel: String? get() = seconds?.let {
-        if (it >= 1.0) "${decimal(it)} s"
-        else if (1.0 / it < Int.MAX_VALUE) "1/${(1.0 / it).roundToInt()} s"
-        else null
-    }
-    val apertureLabel: String? get() = aperture?.let { "ƒ/${decimal(it)}" }
-    val focalLengthLabel: String? get() = focalLength?.let { "${decimal(it)} mm" }
+    val shutterLabel: String? get() = seconds?.let(ExposureFilter.Shutter.format)
+    val apertureLabel: String? get() = aperture?.let(ExposureFilter.Aperture.format)
+    val focalLengthLabel: String? get() = focalLength?.let(ExposureFilter.FocalLength.format)
     val captureLabel: String? get() = captured?.toString()?.replace('T', ' ')
     val settings: String get() = listOfNotNull(shutterLabel, apertureLabel, iso?.let { "ISO $it" }, focalLengthLabel)
         .joinToString(" · ")
 
-    private fun decimal(value: Double): String = String.format(Locale.ROOT, "%.1f", value).removeSuffix(".0")
 }
 
 internal fun readPhotoMetadata(photo: Photo): PhotoMetadata {

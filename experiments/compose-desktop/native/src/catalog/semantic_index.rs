@@ -347,6 +347,8 @@ impl Catalog {
                  AND (?11 IS NULL OR e.capture_date = ?11)
                  AND (?12 IS NULL OR e.camera = ?12) AND (?13 IS NULL OR e.lens = ?13)
                  AND (?14 IS NULL OR m.album_id IS NOT NULL)
+                 AND (?15 IS NULL OR e.aperture = ?15) AND (?16 IS NULL OR e.exposure_time = ?16)
+                 AND (?17 IS NULL OR e.iso = ?17) AND (?18 IS NULL OR e.focal_length = ?18)
                  AND (?14 IS NOT NULL OR a.kind != 'jpeg' OR v.copy_number > 0 OR v.saved_recipe = 1 OR v.rating > 0
                    OR v.flag > 0 OR v.color_label > 0
                    OR EXISTS(SELECT 1 FROM assigned_tag t WHERE t.variant_id = v.id AND t.accepted = 1)
@@ -373,6 +375,10 @@ impl Catalog {
             filters.exif.camera,
             filters.exif.lens,
             filters.album,
+            filters.exif.aperture,
+            filters.exif.exposure_time,
+            filters.exif.iso,
+            filters.exif.focal_length,
         ])?;
         let mut results = BinaryHeap::<SearchHit>::with_capacity(limit);
         while let Some(row) = rows.next()? {

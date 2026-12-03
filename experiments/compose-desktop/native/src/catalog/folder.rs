@@ -104,7 +104,8 @@ impl Catalog {
         require_binding(&tx, &location, &self.installation)?;
         let mut statement = tx.prepare(
             "SELECT a.id, a.filename, a.kind, COALESCE(o.available, a.available), v.copy_number, v.id, v.revision,
-                    v.saved_recipe, v.recipe_json, v.render_error, e.capture_date, e.camera, e.lens
+                    v.saved_recipe, v.recipe_json, v.render_error, e.capture_date, e.camera, e.lens,
+                    e.aperture, e.exposure_time, e.iso, e.focal_length
              FROM asset a JOIN variant v ON v.asset_id = a.id
              LEFT JOIN asset_exif e ON e.asset_id = a.id
              LEFT JOIN asset_observation o
@@ -113,6 +114,8 @@ impl Catalog {
                AND (?4 IS NULL OR v.flag = ?4) AND (?5 IS NULL OR v.color_label = ?5)
                AND (?11 IS NULL OR e.capture_date = ?11)
                AND (?12 IS NULL OR e.camera = ?12) AND (?13 IS NULL OR e.lens = ?13)
+               AND (?14 IS NULL OR e.aperture = ?14) AND (?15 IS NULL OR e.exposure_time = ?15)
+               AND (?16 IS NULL OR e.iso = ?16) AND (?17 IS NULL OR e.focal_length = ?17)
                AND (?6 = '' OR instr(a.filename_folded, ?6) > 0
                            OR instr(e.capture_date, ?6) > 0
                            OR instr(lower(e.camera), ?6) > 0 OR instr(lower(e.lens), ?6) > 0 OR EXISTS (
@@ -136,6 +139,10 @@ impl Catalog {
                 filter.exif.capture_date,
                 filter.exif.camera,
                 filter.exif.lens,
+                filter.exif.aperture,
+                filter.exif.exposure_time,
+                filter.exif.iso,
+                filter.exif.focal_length,
             ],
             |row| {
                 Ok((
@@ -152,11 +159,7 @@ impl Catalog {
                         saved: row.get(7)?,
                         recipe: None,
                         error: row.get(9)?,
-                        exif: PhotoExif {
-                            capture_date: row.get(10)?,
-                            camera: row.get(11)?,
-                            lens: row.get(12)?,
-                        },
+                        exif: PhotoExif::from_row(row, 10)?,
                     },
                     row.get::<_, String>(8)?,
                 ))
@@ -203,7 +206,7 @@ impl Catalog {
             let mut statement = conn.prepare(
                 "SELECT a.id, a.relative_path, a.bytes,
                         CASE WHEN o.asset_id IS NULL THEN a.modified_ns ELSE o.modified_ns END,
-                        a.fingerprint, EXISTS(SELECT 1 FROM asset_exif e WHERE e.asset_id = a.id)
+                        a.fingerprint, EXISTS(SELECT 1 FROM asset_exif e WHERE e.asset_id = a.id AND e.capture_values_read = 1)
                  FROM asset a LEFT JOIN asset_observation o
                    ON o.asset_id = a.id AND o.installation = ?3 AND o.platform = ?4
                  WHERE a.root_id = ?1 AND a.parent_path = ?2",

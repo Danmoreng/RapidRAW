@@ -739,6 +739,7 @@ internal class EditorState(
         private set
     var copiedEdits by mutableStateOf<EditSelection?>(null)
         private set
+    private var editCopyGeneration = 0L
     private var presetPreview: Pair<PhotoId, EditSelection>? = null
     private var patternExposure by mutableFloatStateOf(0f)
 
@@ -2732,8 +2733,28 @@ internal class EditorState(
     }
 
     fun copyEdits(selection: EditSelection) {
+        editCopyGeneration++
         copiedEdits = selection
         notice = "Edits copied."
+    }
+
+    fun copyStandardEdits(photo: Photo) {
+        if (!canModifyPhotos(listOf(photo))) return
+        val current = sessions[photo.id]?.current?.edit
+        if (current != null) {
+            copyEdits(EditSelection(current, AdjustmentGroup.standard))
+            return
+        }
+        val generation = ++editCopyGeneration
+        io.launch(sidecarIo) {
+            val result = runCatching { loadPhotoRecipe(photo.id).recipe.edit }
+            ensureActive()
+            EventQueue.invokeLater {
+                if (closed || generation != editCopyGeneration) return@invokeLater
+                result.onSuccess { copyEdits(EditSelection(it, AdjustmentGroup.standard)) }
+                    .onFailure { notice = "${photo.name} — ${it.message ?: "Could not copy edits."}" }
+            }
+        }
     }
 
     suspend fun photoEditForTransfer(photo: Photo): Edit {
@@ -2764,13 +2785,17 @@ internal class EditorState(
     }
 
     private fun applyEditSelection(photo: Photo, active: EditSession, selection: EditSelection, label: String): Boolean {
+        val next = selection.applyTo(active.current.edit, raw = photo.format == PhotoFormat.Raw)
+        return commitPhotoEdit(photo, active, next, label, selection.appliesGeometry)
+    }
+
+    private fun commitPhotoEdit(photo: Photo, active: EditSession, next: Edit, label: String, resetView: Boolean): Boolean {
         val current = active.current
-        val next = selection.applyTo(current.edit, raw = photo.format == PhotoFormat.Raw)
         if (next == current.edit) return false
         active.replace(current.copy(edit = next), label)
         if (photo.id == selected?.id) {
             session = active
-            if (selection.appliesGeometry) viewTransform = PreviewTransform()
+            if (resetView) viewTransform = PreviewTransform()
             if (comparison == Comparison.Before) comparison = Comparison.Off
         }
         return true
@@ -2782,20 +2807,39 @@ internal class EditorState(
     }
 
     fun applyEdits(selection: EditSelection, targets: List<Photo>, historyLabel: String = "Apply settings") {
-        if (!canModifyPhotos(targets) || selection.selectedTools.isEmpty()) return
+        if (selection.selectedTools.isEmpty()) return
+        editPhotos(targets, historyLabel, selection.appliesGeometry) { photo, _ ->
+            { current -> selection.applyTo(current, raw = photo.format == PhotoFormat.Raw) }
+        }
+    }
+
+    fun applyBatchEdit(action: BatchPhotoEdit, photos: List<Photo>) {
+        if (photos.size < 2) return
+        editPhotos(photos, action.label, resetView = action == BatchPhotoEdit.Straighten, showProgress = true) { photo, before ->
+            prepareBatchPhotoEdit(action, photo, before)
+        }
+    }
+
+    private fun editPhotos(
+        targets: List<Photo>, historyLabel: String, resetView: Boolean, showProgress: Boolean = false,
+        prepare: (Photo, Edit) -> (Edit) -> Edit?,
+    ) {
+        if (!canModifyPhotos(targets)) return
         val generation = folderGeneration
+        val snapshots = targets.associateWith { sessions[it.id]?.current?.edit }
         applyingEdits = true
-        notice = null
+        notice = if (showProgress) "Applying ${historyLabel.lowercase(Locale.ROOT)} to ${targets.size} photos…" else null
         io.launch {
             val recipes = runCatching {
-                targets.associateWith { photo ->
+                snapshots.mapValues { (photo, liveEdit) ->
                     ensureActive()
-                    try {
+                    val saved = try {
                         check(Files.isRegularFile(photo.path)) { "Photo file is missing." }
                         loadPhotoRecipe(photo.id)
                     } catch (failure: Exception) {
                         throw IllegalStateException("${photo.name} — ${failure.message ?: "Could not read edits."}", failure)
                     }
+                    saved to runCatching { prepare(photo, liveEdit ?: saved.recipe.edit) }
                 }
             }
             ensureActive()
@@ -2808,17 +2852,23 @@ internal class EditorState(
                 }
                 recipes.onSuccess { loaded ->
                     var changed = 0
-                    for ((photo, diskRecipe) in loaded) {
+                    var skipped = 0
+                    var problem: String? = null
+                    for ((photo, prepared) in loaded) {
                         // Selection and edits can change while the recipes are read.
+                        val (diskRecipe, result) = prepared
                         val active = sessionFor(photo.id, diskRecipe)
-                        if (applyEditSelection(photo, active, selection, historyLabel)) changed++
+                        val next = result.onFailure { if (problem == null) problem = "${photo.name} — ${it.message}" }
+                            .getOrNull()?.invoke(active.current.edit)
+                        if (next == null) skipped++
+                        else if (commitPhotoEdit(photo, active, next, historyLabel, resetView)) changed++
                     }
                     if (changed > 0) refreshViewport()
                     notice = when (changed) {
-                        0 -> "The target photos already have these settings."
+                        0 -> if (skipped > 0) "No edits applied." else "The target photos already have these settings."
                         1 -> "Applied edits to 1 photo."
                         else -> "Applied edits to $changed photos."
-                    }
+                    } + (if (skipped > 0) " Skipped $skipped photos." else "") + (problem?.let { " $it" }.orEmpty())
                 }.onFailure { notice = it.message ?: "Could not apply edits." }
                 if (afterFlush != null) savePendingEdits()
             }
@@ -2989,8 +3039,7 @@ internal class EditorState(
         stopMasks()
         pickingWhiteBalance = false
         comparison = Comparison.Off
-        val edit = edit
-        replaceCropDraft(CropDraft(edit.crop, edit.angle, edit.quarterTurns, edit.cropAspect, edit.perspective))
+        replaceCropDraft(edit.cropDraft())
         refreshViewport()
     }
 
@@ -3196,20 +3245,6 @@ internal class EditorState(
         refreshViewport()
     }
 
-    private fun leveledDraft(draft: CropDraft, image: PreviewImage, angle: Float): CropDraft {
-        val crop = if (draft.perspective.isEmpty()) {
-            draft.crop.insideStraightenedPhoto(angle, image.sourceWidth.toFloat() / image.sourceHeight)
-        } else {
-            val bounds = guidedPerspectiveCrop(draft.perspective, image.sourceWidth, image.sourceHeight, angle)
-            val bounded = bounds?.let(draft.crop::fitInside)
-            check(bounded != null && bounded.width >= .012f && bounded.height >= .012f) {
-                "No usable crop for this angle and perspective correction."
-            }
-            bounded
-        }
-        return draft.copy(crop = crop, angle = angle)
-    }
-
     fun autoStraighten() {
         val draft = cropDraft ?: return
         val image = pixels ?: return
@@ -3222,7 +3257,7 @@ internal class EditorState(
         straightenJob = io.launch {
             val request = coroutineContext[Job]
             val result = runCatching {
-                straightenAngle(image, draft.turns, lensEdit, draft.perspective)?.let { leveledDraft(draft, image, it) }
+                autoStraightenedDraft(draft, image, lensEdit)
             }
             ensureActive()
             EventQueue.invokeLater {

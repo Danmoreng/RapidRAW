@@ -27,8 +27,8 @@ import java.awt.Container
 internal val LocalPhotoContext = staticCompositionLocalOf<PhotoContextUi> { error("No photo context in this window.") }
 
 internal class PhotoContextUi(private val state: EditorState, private val export: ExportUi, private val revealSidebar: () -> Unit) {
-    internal enum class Action { Organization, Tags, Albums, CopyEdits, PasteEdits, RemoveCopy, CameraDefaults }
-    internal data class Request(val action: Action, val photos: List<Photo>)
+    internal enum class Action { Organization, Tags, Albums, CopyEdits, PasteEdits, TransferOptions, Batch, RemoveCopy, CameraDefaults }
+    internal data class Request(val action: Action, val photos: List<Photo>, val source: Photo? = null)
 
     var request by mutableStateOf<Request?>(null)
         private set
@@ -52,9 +52,26 @@ internal class PhotoContextUi(private val state: EditorState, private val export
         open(Action.Tags, photos)
     }
 
-    private fun open(action: Action, photos: List<Photo>) {
-        request = Request(action, photos)
+    private fun open(action: Action, photos: List<Photo>, source: Photo? = null) {
+        request = Request(action, photos, source)
         if (action != Action.RemoveCopy) revealSidebar()
+    }
+
+    fun editItems(photo: Photo, targets: List<Photo>): List<ContextMenuItem> {
+        if (!state.canModifyPhotos(listOf(photo))) return emptyList()
+        return buildList {
+            add(ContextMenuItem("Copy edits") {
+                dismiss()
+                state.copyStandardEdits(photo)
+            })
+            if (state.copiedEdits != null && state.canModifyPhotos(targets)) {
+                add(ContextMenuItem("Paste edits") {
+                    dismiss()
+                    state.copiedEdits?.let { state.applyEdits(it, targets, "Paste edits") }
+                })
+            }
+            add(ContextMenuItem("Transfer options…") { open(Action.TransferOptions, targets, source = photo) })
+        }
     }
 
     fun items(photo: Photo, open: () -> Unit): List<ContextMenuItem> {
@@ -65,6 +82,8 @@ internal class PhotoContextUi(private val state: EditorState, private val export
             else -> state.markedPhotos
         }
         val photos = if (selected.any { it.id == photo.id }) selected else listOf(photo)
+        val marked = if (state.libraryVisible) selected else state.markedPhotos
+        val editTargets = if (marked.any { it.id == photo.id }) marked else listOf(photo)
         return buildList {
             if (photo.available) add(ContextMenuItem("Open in editor", open))
             if (state.canModifyPhotos(photos)) {
@@ -73,10 +92,10 @@ internal class PhotoContextUi(private val state: EditorState, private val export
                 if (photos.any { it.catalogVersion != null } && state.catalogue.albums.isNotEmpty()) {
                     add(ContextMenuItem("Add to or remove from album…") { open(Action.Albums, photos) })
                 }
-                add(ContextMenuItem("Copy edits…  (${EditorShortcuts.Copy.hint})") { copy(photo) })
-                if (state.copiedEdits != null) {
-                    add(ContextMenuItem("Paste edits…  (${EditorShortcuts.Paste.hint})") { paste(photos) })
-                }
+            }
+            addAll(editItems(photo, editTargets))
+            if (editTargets.size > 1 && state.canModifyPhotos(editTargets)) {
+                add(ContextMenuItem("Quick edits for ${editTargets.size} photos…") { open(Action.Batch, editTargets) })
             }
             if (state.canCreateCopyOf(photo)) add(ContextMenuItem("Create virtual copy") { state.createVirtualCopy(photo) })
             if (state.canRemoveCopyOf(photo)) {
@@ -162,6 +181,31 @@ internal fun PhotoContextPanel(
                     TransferPanel(state, EditTransferMode.Copy, photos, close = context::dismiss)
                 PhotoContextUi.Action.PasteEdits ->
                     TransferPanel(state, EditTransferMode.Paste, photos, close = context::dismiss)
+                PhotoContextUi.Action.TransferOptions -> {
+                    val source = checkNotNull(request.source)
+                    var mode by remember { mutableStateOf(EditTransferMode.Copy) }
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Action("Copy options", { mode = EditTransferMode.Copy }, selected = mode == EditTransferMode.Copy)
+                        Action("Paste options", { mode = EditTransferMode.Paste }, selected = mode == EditTransferMode.Paste,
+                            enabled = state.copiedEdits != null && state.canModifyPhotos(photos))
+                    }
+                    key(mode) {
+                        val targets = if (mode == EditTransferMode.Copy) listOf(source) else photos
+                        TransferPanel(state, mode, targets, close = context::dismiss)
+                    }
+                }
+                PhotoContextUi.Action.Batch -> {
+                    PanelTitle("Quick edits")
+                    Detail("${photos.size} selected photos")
+                    for (edit in BatchPhotoEdit.entries) {
+                        val supported = !edit.rawOnly || photos.any { it.format == PhotoFormat.Raw }
+                        Action(edit.label, {
+                            state.applyBatchEdit(edit, photos)
+                            context.dismiss()
+                        }, enabled = supported && state.canModifyPhotos(photos))
+                    }
+                    Action("Cancel", context::dismiss)
+                }
                 PhotoContextUi.Action.CameraDefaults -> CameraDefaultsPanel(state, viewport,
                     photos.singleOrNull()?.let(state::metadataOf)?.camera, close = context::dismiss)
                 PhotoContextUi.Action.Albums -> {

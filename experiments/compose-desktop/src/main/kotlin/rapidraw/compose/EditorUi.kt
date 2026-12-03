@@ -718,7 +718,9 @@ private fun PreviewPanel(
 
 @Composable
 private fun PreviewContextMenu(state: EditorState, viewport: NativeViewport, showExport: () -> Unit) {
-    EditorDropdown(true, viewport::dismissContextMenu, viewport.component, Modifier.width(166.dp)) {
+    val context = LocalPhotoContext.current
+    val editItems = state.selected?.let { context.editItems(it, listOf(it)) }.orEmpty()
+    EditorDropdown(true, viewport::dismissContextMenu, viewport.component, Modifier.width(196.dp)) {
         EditorDropdownItem("Fit", state.viewTransform.zoom == 0f, shortcut = EditorShortcuts.Fit) {
             viewport.dismissContextMenu()
             state.setZoom(0f)
@@ -737,6 +739,15 @@ private fun PreviewContextMenu(state: EditorState, viewport: NativeViewport, sho
                 EditorDropdownItem(view.label, selected) {
                     viewport.dismissContextMenu()
                     state.selectComparison(view)
+                }
+            }
+        }
+        if (editItems.isNotEmpty()) {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            for (item in editItems) {
+                EditorDropdownItem(item.label, selected = false) {
+                    viewport.dismissContextMenu()
+                    item.onClick()
                 }
             }
         }

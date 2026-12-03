@@ -4,6 +4,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import java.awt.EventQueue
+import java.nio.file.Path
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -12,7 +13,11 @@ import kotlinx.coroutines.launch
 
 internal data class CatalogueScope(val album: Long? = null)
 
-internal class CatalogueBrowser(private val catalog: Catalog, private val workers: CoroutineScope) {
+internal data class VectorSearch(val directory: Path, val mode: ProcessingMode, val indexed: Int?)
+
+internal class CatalogueBrowser(
+    private val catalog: Catalog, private val semantic: SemanticSearch, private val workers: CoroutineScope,
+) {
     var scope by mutableStateOf<CatalogueScope?>(null)
         private set
     var albums by mutableStateOf(emptyList<CatalogueAlbum>())
@@ -35,6 +40,12 @@ internal class CatalogueBrowser(private val catalog: Catalog, private val worker
         private set
     var searchError by mutableStateOf<String?>(null)
         private set
+    var searchingContent by mutableStateOf(false)
+        private set
+    var contentError by mutableStateOf<String?>(null)
+        private set
+    var contentProvider by mutableStateOf<ProviderStatus?>(null)
+        private set
     var revision by mutableStateOf(0)
         private set
 
@@ -43,6 +54,11 @@ internal class CatalogueBrowser(private val catalog: Catalog, private val worker
     private var request: Query? = null
     private var queryJob: Job? = null
     private var generation = 0
+    private var vectorRequest: Pair<Query, VectorSearch>? = null
+    private var vectorJob: Job? = null
+    private var vectorGeneration = 0
+    private var metadataPhotos = emptyList<Photo>()
+    private var contentPhotos = emptyList<Photo>()
     private var selectionAnchor: PhotoId? = null
     private var closed = false
 
@@ -55,12 +71,13 @@ internal class CatalogueBrowser(private val catalog: Catalog, private val worker
         scope = target
         select(null)
         deactivate()
-        photos = emptyList()
-        nextOffset = null
     }
 
     fun type(text: String) {
-        query = text.take(512)
+        val next = text.take(512)
+        if (next == query) return
+        query = next
+        deactivate()
     }
 
     fun invalidate() {
@@ -107,11 +124,39 @@ internal class CatalogueBrowser(private val catalog: Catalog, private val worker
         }
     }
 
-    fun search(filters: CatalogFilters, captureRevision: Int) {
+    fun search(filters: CatalogFilters, captureRevision: Int, vector: VectorSearch? = null) {
         val query = Query(query.trim(), filters, revision, captureRevision)
-        if (request == query && searchError == null) return
-        request = query
-        fetch(query, 0)
+        if (request != query) {
+            if (request?.filters != filters) {
+                metadataPhotos = emptyList()
+                resetVectorSearch()
+                publishResults()
+            }
+            request = query
+            fetch(query, 0)
+        }
+        val nextVector = vector?.takeIf { query.text.isNotEmpty() }?.let { query to it }
+        if (vectorRequest == nextVector) return
+        resetVectorSearch()
+        vectorRequest = nextVector
+        publishResults()
+        if (nextVector == null) return
+        val expected = vectorGeneration
+        searchingContent = true
+        vectorJob = workers.launch {
+            delay(260)
+            val result = runCatching { semantic.find(query.text, null, query.filters) }
+            val provider = runCatching(semantic::providerStatus).getOrNull()
+            ensureActive()
+            onEventThread {
+                if (vectorGeneration != expected) return@onEventThread
+                searchingContent = false
+                contentProvider = provider
+                result.onSuccess { contentPhotos = it }
+                    .onFailure { contentError = it.message ?: "Could not search photo content." }
+                publishResults()
+            }
+        }
     }
 
     fun loadMore() {
@@ -134,23 +179,25 @@ internal class CatalogueBrowser(private val catalog: Catalog, private val worker
                 if (generation != expected) return@onEventThread
                 loading = false
                 result.onSuccess { page ->
-                    val previous = selected?.id
-                    photos = if (offset == 0) page.photos else (photos + page.photos).distinctBy(Photo::id)
+                    metadataPhotos = if (offset == 0) page.photos else metadataPhotos + page.photos
                     nextOffset = page.nextOffset
-                    val visible = photos.mapTo(hashSetOf(), Photo::id)
-                    marked = marked.intersect(visible)
-                    selectionAnchor = selectionAnchor?.takeIf { it in visible }
-                    selected = photos.firstOrNull { it.id == previous }
-                        ?: photos.firstOrNull { it.id in marked } ?: photos.firstOrNull()
                 }.onFailure {
                     searchError = it.message ?: "The catalogue search failed."
-                    if (offset == 0) {
-                        photos = emptyList()
-                        select(null)
-                    }
+                    if (offset == 0) metadataPhotos = emptyList()
                 }
+                publishResults()
             }
         }
+    }
+
+    private fun publishResults() {
+        val previous = selected?.id
+        photos = (metadataPhotos + contentPhotos).distinctBy(Photo::id)
+        val visible = photos.mapTo(hashSetOf(), Photo::id)
+        marked = marked.intersect(visible)
+        selectionAnchor = selectionAnchor?.takeIf { it in visible }
+        selected = photos.firstOrNull { it.id == previous }
+            ?: photos.firstOrNull { it.id in marked } ?: photos.firstOrNull()
     }
 
     fun select(photo: Photo?, extend: Boolean = false, toggle: Boolean = false) {
@@ -188,6 +235,21 @@ internal class CatalogueBrowser(private val catalog: Catalog, private val worker
         queryJob?.cancel()
         request = null
         loading = false
+        searchError = null
+        nextOffset = null
+        metadataPhotos = emptyList()
+        resetVectorSearch()
+        publishResults()
+    }
+
+    private fun resetVectorSearch() {
+        vectorGeneration++
+        vectorJob?.cancel()
+        vectorRequest = null
+        searchingContent = false
+        contentError = null
+        contentProvider = null
+        contentPhotos = emptyList()
     }
 
     private fun onEventThread(action: () -> Unit) = EventQueue.invokeLater { if (!closed) action() }

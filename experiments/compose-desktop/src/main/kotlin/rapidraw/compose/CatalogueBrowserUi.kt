@@ -91,6 +91,7 @@ internal fun CatalogueSources(state: EditorState, viewport: Container, query: St
                     .background(if (active) colors.surfaceVariant else colors.background)
                     .clickable(role = Role.Button) {
                         state.showLibrary(true)
+                        state.semantic.reset()
                         browser.browse(CatalogueScope(entry.id))
                     }
                     .semantics { selected = active }.padding(horizontal = 6.dp),
@@ -158,14 +159,14 @@ private fun ConfirmAlbumDeletion(browser: CatalogueBrowser, album: CatalogueAlbu
 @Composable
 internal fun CatalogueResults(state: EditorState, size: GalleryThumbnailSize, focus: FocusRequester, modifier: Modifier) {
     val browser = state.catalogue
-    if (browser.searchError != null || browser.photos.isEmpty() || browser.loading && browser.nextOffset == null) {
+    if (browser.photos.isEmpty()) {
         val error = browser.searchError
         val label = when {
+            browser.loading || browser.searchingContent -> "Searching photos…"
             error != null -> error
-            browser.loading -> "Searching catalogue…"
             browser.query.isBlank() && browser.activeAlbum?.photos == 0 -> "Add photos from the gallery using the Album menu."
             browser.query.isBlank() -> "No photos match the current catalogue filters."
-            else -> "No metadata matches. Try a filename, tag, camera, lens or capture date."
+            else -> "No photos match this search."
         }
         Column(modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Detail(label, error = error != null)

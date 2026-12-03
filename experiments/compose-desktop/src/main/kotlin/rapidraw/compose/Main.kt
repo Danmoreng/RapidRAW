@@ -310,7 +310,7 @@ private fun openEditor(
         if (state.cropping) state.applyCrop() else state.openActiveGalleryPhoto()
     }
     bind(EditorShortcuts.SelectAll, { ready() && state.libraryVisible && !state.semantic.visible }) {
-        if (state.catalogue.scope == null) state.selectAllInGrid() else state.catalogue.selectAllLoaded()
+        if (state.usesCatalogueResults) state.catalogue.selectAllLoaded() else state.selectAllInGrid()
     }
     bind(EditorShortcuts.CopyPath, { ready() && state.activeShortcutPhoto() != null }) {
         state.activeShortcutPhoto()?.let { photo ->
@@ -504,8 +504,9 @@ internal class EditorState(
     private val lensCaRequest = RawRequest()
     private val previewFrames = PreviewFrameCache()
     private val catalog = Catalog()
-    val semantic = SemanticBrowser(SemanticSearch(catalog, processing), io)
-    val catalogue = CatalogueBrowser(catalog, io)
+    private val semanticSearch = SemanticSearch(catalog, processing)
+    val semantic = SemanticBrowser(semanticSearch, io)
+    val catalogue = CatalogueBrowser(catalog, semanticSearch, io)
     private val editedThumbnails = EditedThumbnails()
     private val uneditedThumbnail = Edit()
     private val sessions = mutableStateMapOf<PhotoId, EditSession>()
@@ -779,19 +780,20 @@ internal class EditorState(
     val canCreateCopy: Boolean get() = selected?.let(::canCreateCopyOf) == true
     val canRemoveCopy: Boolean get() = selected?.let(::canRemoveCopyOf) == true
     private val saveAllPhotos: List<Photo> get() = if (cullFromCatalogue) cullPhotos.orEmpty() else folderPhotos
+    val usesCatalogueResults: Boolean get() = catalogue.scope != null || catalogRoot != null && catalogue.query.isNotBlank()
     val canSaveAll: Boolean get() = !saving && !cropping && saveAllPhotos.any { photo ->
         sessions[photo.id]?.let { it.current != it.saved } == true
     }
     private fun exportPhotos(): List<Photo> = when {
         cullFromCatalogue -> cullPhotos.orEmpty()
         libraryVisible && semantic.visible -> listOfNotNull(semantic.selected.takeUnless { semantic.searching })
-        libraryVisible && catalogue.scope != null && !semantic.visible ->
+        libraryVisible && usesCatalogueResults ->
             if (catalogue.loading && catalogue.nextOffset == null) emptyList() else catalogue.selection
         marked.isEmpty() -> listOfNotNull(selected)
         else -> markedPhotos
     }
     fun exportTargets(): List<Photo> = exportPhotos().let {
-        if (cullFromCatalogue || libraryVisible && (catalogue.scope != null || semantic.visible)) it
+        if (cullFromCatalogue || libraryVisible && (usesCatalogueResults || semantic.visible)) it
         else photoSort.order(it, photoMetadata)
     }
     fun canExport(photos: List<Photo>) = !catalogImporting && exportProgress == null && !bm3dRunning &&
@@ -801,7 +803,7 @@ internal class EditorState(
     fun activeShortcutPhoto(): Photo? = when {
         cullPhotos != null -> cullPhotos?.getOrNull(focusedCull)
         libraryVisible && semantic.visible -> semantic.selected.takeUnless { semantic.searching }
-        libraryVisible && catalogue.scope != null -> catalogue.selected.takeUnless { catalogue.loading && catalogue.nextOffset == null }
+        libraryVisible && usesCatalogueResults -> catalogue.selected.takeUnless { catalogue.loading && catalogue.nextOffset == null }
         else -> selected
     }
 
@@ -809,7 +811,7 @@ internal class EditorState(
 
     fun openActiveGalleryPhoto() {
         val photo = activeShortcutPhoto() ?: return
-        if (semantic.visible || catalogue.scope != null) openCataloguePhoto(photo)
+        if (semantic.visible || usesCatalogueResults) openCataloguePhoto(photo)
         else if (photo.available) showLibrary(false)
     }
 
@@ -965,7 +967,11 @@ internal class EditorState(
     private fun openFolder(path: Path, preferredPhoto: String?, requestedPhoto: PhotoId?) {
         if (catalogImporting) return
         if (cullPhotos != null) endCulling()
-        if (requestedPhoto == null) catalogue.browse(null)
+        if (requestedPhoto == null) {
+            semantic.reset()
+            catalogue.type("")
+            catalogue.browse(null)
+        }
         revealedPhoto = requestedPhoto
         val directory = path.toAbsolutePath().normalize()
         val generation = ++folderGeneration
@@ -1003,6 +1009,7 @@ internal class EditorState(
                 if (closed || generation != folderGeneration) return@invokeLater
                 result.onSuccess { (entries, root, warning) ->
                     catalogRoot = root
+                    if (root != null) photoSearch = ""
                     if (semantic.visible) semantic.refresh()
                     for (photo in entries) {
                         val active = sessions[photo.id] ?: continue
@@ -1267,9 +1274,13 @@ internal class EditorState(
     }
 
     fun searchPhotos(query: String) {
-        if (photoSearch == query) return
-        photoSearch = query
-        if (folderPhotos.isNotEmpty()) updateFilteredPhotos()
+        if (semantic.visible) semantic.reset()
+        catalogue.type(query)
+        val folderQuery = if (catalogue.scope == null && catalogRoot == null) catalogue.query else ""
+        if (photoSearch != folderQuery) {
+            photoSearch = folderQuery
+            if (folderPhotos.isNotEmpty()) updateFilteredPhotos()
+        }
     }
 
     fun sortPhotos(sort: PhotoSort) {

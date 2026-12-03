@@ -85,7 +85,7 @@ internal fun SourcesPanel(
             val open = {
                 if (selected) {
                     state.showLibrary(true)
-                    state.semantic.show(false)
+                    state.semantic.reset()
                     state.catalogue.browse(CatalogueScope())
                 } else state.selectNamedCatalogue(entry)
             }

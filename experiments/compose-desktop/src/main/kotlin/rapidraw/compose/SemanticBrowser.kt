@@ -14,12 +14,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.yield
 
 internal class SemanticBrowser(private val search: SemanticSearch, private val workers: CoroutineScope) : AutoCloseable {
-    var visible by mutableStateOf(false)
-        private set
-    var query by mutableStateOf("")
-        private set
     var similar by mutableStateOf<PhotoId?>(null)
         private set
+    val visible get() = similar != null
     var currentFolderOnly by mutableStateOf(false)
         private set
     var photoResults by mutableStateOf(emptyList<Photo>())
@@ -65,16 +62,6 @@ internal class SemanticBrowser(private val search: SemanticSearch, private val w
     private var requestedScope: Pair<Path?, Long?>? = null
     @Volatile private var closed = false
 
-    fun show(show: Boolean) {
-        if (!show && similar != null) {
-            reset()
-            return
-        }
-        visible = show
-        if (show) refresh()
-        else cancelQuery()
-    }
-
     private fun cancelQuery() {
         generation++
         queryJob?.cancel()
@@ -85,35 +72,22 @@ internal class SemanticBrowser(private val search: SemanticSearch, private val w
     fun reset() {
         cancelQuery()
         similar = null
-        query = ""
         chosenPhoto = null
         selected = null
         photoResults = emptyList()
         searchError = null
-        visible = false
-    }
-
-    fun type(text: String) {
-        cancelQuery()
-        if (similar != null) {
-            photoResults = emptyList()
-            selected = null
-        }
-        similar = null
-        query = text
-        chosenPhoto = null
     }
 
     fun findSimilar(photo: PhotoId) {
-        if (visible && similar == photo) return
+        if (similar == photo) return
+        val opening = !visible
         cancelQuery()
-        query = ""
         similar = photo
         chosenPhoto = null
         selected = null
         photoResults = emptyList()
         searchError = null
-        if (!visible) show(true)
+        if (opening) refresh()
     }
 
     fun limitToFolder(limit: Boolean) {
@@ -292,10 +266,9 @@ internal class SemanticBrowser(private val search: SemanticSearch, private val w
             photoResults = emptyList()
             selected = null
         }
-        val text = query.trim()
         val source = similar
         searchError = null
-        if (!visible || (text.isEmpty() && source == null) || (source == null && (modelDirectory == null || !runtimeReady))) {
+        if (source == null) {
             photoResults = emptyList()
             selected = null
             searching = false
@@ -304,7 +277,7 @@ internal class SemanticBrowser(private val search: SemanticSearch, private val w
         searching = true
         queryJob = workers.launch {
             delay(260)
-            val result = runCatching { search.find(text, source, filters) }
+            val result = runCatching { search.find("", source, filters) }
             val provider = runCatching(search::providerStatus).getOrNull()
             ensureActive()
             onEventThread {

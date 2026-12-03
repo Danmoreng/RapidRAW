@@ -1,6 +1,7 @@
 use anyhow::{Result, ensure};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
+use std::path::Path;
 
 use crate::sidecar::from_compose;
 
@@ -15,6 +16,7 @@ use super::{
 #[serde(default)]
 pub(super) struct MetadataFilter {
     album: Option<i64>,
+    folder: Option<String>,
     minimum_rating: u8,
     flag: Option<u8>,
     hide_rejected: bool,
@@ -59,6 +61,21 @@ impl Catalog {
             "Invalid catalogue search."
         );
         filter.exif.validate()?;
+        let local = match &filter.folder {
+            Some(path) => {
+                let Some(location) = self
+                    .locate(Path::new(path))?
+                    .filter(|location| location.is_ready())
+                else {
+                    return Ok(MetadataPage {
+                        items: Vec::new(),
+                        next_offset: None,
+                    });
+                };
+                Some(location)
+            }
+            None => None,
+        };
         let conn = self.connection()?;
         if let Some(album) = filter.album {
             require_album(&conn, album)?;
@@ -82,6 +99,7 @@ impl Catalog {
              LEFT JOIN asset_description d ON d.asset_id = a.id
              LEFT JOIN album_member m ON m.album_id = ?3 AND m.variant_id = v.id
              WHERE v.deleted_at IS NULL AND (?3 IS NULL OR m.album_id IS NOT NULL)
+               AND (?15 IS NULL OR (a.root_id = ?15 AND a.parent_path = ?16))
                AND v.rating >= ?4 AND (?5 IS NULL OR v.flag = ?5) AND (NOT ?6 OR v.flag != 2)
                AND (?7 IS NULL OR v.color_label = ?7)
                AND (?8 IS NULL OR e.capture_date = ?8)
@@ -113,6 +131,8 @@ impl Catalog {
                 (!text.is_empty()).then_some(&text),
                 limit + 1,
                 offset,
+                local.as_ref().map(|location| &location.root),
+                local.as_ref().map(|location| &location.relative),
             ],
             |row| {
                 Ok((

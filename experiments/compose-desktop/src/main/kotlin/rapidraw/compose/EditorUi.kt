@@ -228,9 +228,9 @@ internal fun EditorScreen(
                         !state.libraryVisible && !state.pattern && key == Key.Escape && state.folder != null ->
                             state.showLibrary(true)
                         key == Key.PageUp && state.canStep(-1) &&
-                            (!state.libraryVisible || state.catalogue.scope == null && !state.semantic.visible) -> state.step(-1)
+                            (!state.libraryVisible || !state.usesCatalogueResults && !state.semantic.visible) -> state.step(-1)
                         key == Key.PageDown && state.canStep(1) &&
-                            (!state.libraryVisible || state.catalogue.scope == null && !state.semantic.visible) -> state.step(1)
+                            (!state.libraryVisible || !state.usesCatalogueResults && !state.semantic.visible) -> state.step(1)
                         !state.libraryVisible && state.cullPhotos == null && !state.cropping &&
                             it.isAltPressed && !it.isCtrlPressed && !it.isMetaPressed && !it.isShiftPressed &&
                             key in listOf(Key.DirectionLeft, Key.DirectionRight) -> {
@@ -249,8 +249,8 @@ internal fun EditorScreen(
                         it.isMetaPressed || it.isShiftPressed) return@onKeyEvent false
                     if (state.libraryVisible && EditorShortcuts.SelectAll.matches(it)) {
                         if (state.semantic.visible) return@onKeyEvent false
-                        if (state.catalogue.scope == null) state.selectAllInGrid()
-                        else state.catalogue.selectAllLoaded()
+                        if (state.usesCatalogueResults) state.catalogue.selectAllLoaded()
+                        else state.selectAllInGrid()
                         return@onKeyEvent true
                     }
                     if (it.isCtrlPressed) return@onKeyEvent false
@@ -268,7 +268,7 @@ internal fun EditorScreen(
                         state.focusCull((state.focusedCull + direction).coerceIn(culling.indices))
                         return@onKeyEvent true
                     }
-                    if (state.libraryVisible && (state.catalogue.scope != null || state.semantic.visible)) {
+                    if (state.libraryVisible && (state.usesCatalogueResults || state.semantic.visible)) {
                         return@onKeyEvent false
                     }
                     if (!state.canStep(direction)) return@onKeyEvent false

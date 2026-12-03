@@ -78,7 +78,7 @@ internal class PhotoContextUi(private val state: EditorState, private val export
         val selected = when {
             !state.libraryVisible -> emptyList()
             state.semantic.visible -> emptyList()
-            state.catalogue.scope != null -> state.catalogue.selection
+            state.usesCatalogueResults -> state.catalogue.selection
             else -> state.markedPhotos
         }
         val photos = if (selected.any { it.id == photo.id }) selected else listOf(photo)

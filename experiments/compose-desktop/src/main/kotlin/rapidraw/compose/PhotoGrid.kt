@@ -79,12 +79,19 @@ internal fun PhotoGrid(
     val searchFocus = remember { FocusRequester() }
     val table = workspace.layout.photoTable
     val thumbnailSize = workspace.layout.galleryThumbnailSize
-    val contentSearch = state.semantic.visible
+    val search = state.semantic
+    val imageSearch = search.visible
     val catalogue = state.catalogue
     val catalogueScope = catalogue.scope
-    val metadataSearch = catalogueScope != null && !contentSearch
-    val filters = CatalogFilters(null, state.minimumRating, state.flagFilter, state.colorFilter, state.captureFilter,
+    val catalogueResults = state.usesCatalogueResults && !imageSearch
+    val folder = state.folder?.takeIf { catalogueScope == null && state.catalogRoot != null }
+    val filters = CatalogFilters(folder, state.minimumRating, state.flagFilter, state.colorFilter, state.captureFilter,
         catalogueScope?.album)
+    val similarFilters = filters.copy(folder = folder.takeIf { search.currentFolderOnly })
+    val indexed = search.status?.indexed
+    val vector = search.modelDirectory?.takeIf { search.runtimeReady && indexed != 0 }?.let {
+        VectorSearch(it, state.processing.mode, indexed.takeUnless { search.indexing })
+    }
     BoxWithConstraints(modifier.onPreviewKeyEvent {
         if (EditorShortcuts.FindPhotos.matches(it)) {
             searchFocus.requestFocus()
@@ -97,8 +104,8 @@ internal fun PhotoGrid(
         Row(Modifier.fillMaxSize()) {
             LibrarySidebar(state, workspace, exportUi, viewport, Modifier.width(width).fillMaxHeight(), {
                 when {
-                    contentSearch -> listOfNotNull(state.semantic.selected)
-                    catalogueScope != null -> catalogue.selection
+                    imageSearch -> listOfNotNull(search.selected)
+                    catalogueResults -> catalogue.selection
                     else -> state.markedPhotos.ifEmpty { listOfNotNull(state.selected) }
                 }
             }, chooseExportDestination) {
@@ -118,18 +125,18 @@ internal fun PhotoGrid(
                         Text(title, color = colors.onSurface,
                             style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         val total = when {
-                            contentSearch -> state.semantic.photoResults.size
-                            metadataSearch -> catalogue.photos.size
+                            imageSearch -> search.photoResults.size
+                            catalogueResults -> catalogue.photos.size
                             else -> state.photos.size
                         }
-                        val unit = if (contentSearch || metadataSearch && catalogue.query.isNotBlank()) "result" else "photo"
+                        val unit = if (imageSearch || catalogue.query.isNotBlank()) "result" else "photo"
                         val count = if (total == 1) "1 $unit" else "$total ${unit}s"
-                        Detail(if (metadataSearch && catalogue.nextOffset != null) "$count loaded" else count)
+                        Detail(if (catalogueResults && catalogue.nextOffset != null) "$count loaded" else count)
                     }
-                    if (catalogueScope == null && !contentSearch) {
+                    if (!catalogueResults && !imageSearch) {
                         SortPhotosMenu(state, viewport)
                     }
-                    GalleryViewMenu(workspace, viewport, allowList = catalogueScope == null && !contentSearch)
+                    GalleryViewMenu(workspace, viewport, allowList = !catalogueResults && !imageSearch)
                     EditorIconButton(EditorIcon.Settings, "Settings", showSettings)
                 }
                 if (state.catalogExpanded) CatalogPanel(state, relinkCatalog, backupCatalog, restoreCatalog)
@@ -137,27 +144,30 @@ internal fun PhotoGrid(
                     val searchWidth = (maxWidth * 0.23f).coerceIn(135.dp, 240.dp)
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                        val search = state.semantic
-                        if (contentSearch) SemanticQueryField(search, searchFocus, state::openCataloguePhoto, Modifier.width(searchWidth))
-                        else PhotoSearch(state, searchFocus, Modifier.width(searchWidth))
-                        CompactCheckOption("Content search", contentSearch, search::show, modifier = Modifier)
-                        if (contentSearch && (search.similar != null || search.query.isNotBlank())) {
-                            Action("Reset", search::reset, description = "Reset content search and return to browsing")
+                        PhotoSearch(state, searchFocus, Modifier.width(searchWidth))
+                        if (imageSearch || catalogue.query.isNotBlank()) {
+                            EditorIconButton(EditorIcon.Cancel, "Clear search", {
+                                if (imageSearch) search.reset() else state.searchPhotos("")
+                            })
                         }
                         GalleryFilters(state, viewport, Modifier.weight(1f))
                     }
                 }
-                if (contentSearch) SemanticControls(state, showSettings)
+                if (imageSearch || catalogueResults && catalogue.query.isNotBlank() || search.indexing) {
+                    SemanticControls(state, showSettings)
+                } else if (catalogue.query.isNotBlank()) {
+                    Detail("Photo content is searchable in indexed catalogue folders.")
+                }
                 val content = Modifier.weight(1f).fillMaxWidth()
                 when {
-                    contentSearch -> SemanticResults(state, thumbnailSize, content)
-                    metadataSearch -> CatalogueResults(state, thumbnailSize, focus, content)
+                    imageSearch -> SemanticResults(state, thumbnailSize, content)
+                    catalogueResults -> CatalogueResults(state, thumbnailSize, focus, content)
                     state.photos.isEmpty() -> Text(state.message ?: "Open a photo folder.", content,
                         color = colors.onSurfaceVariant)
                     table -> PhotoTable(state, focus, content)
                     else -> GalleryTiles(state, thumbnailSize, focus, content)
                 }
-                if (catalogueScope == null && !contentSearch && !table) {
+                if (!catalogueResults && !imageSearch && !table) {
                     state.selected?.let(state::metadataOf)?.let { metadata ->
                         val capture = listOfNotNull(metadata.settings.takeIf(String::isNotEmpty), metadata.captureLabel)
                             .joinToString(" · ")
@@ -175,15 +185,17 @@ internal fun PhotoGrid(
             }
         }
     }
-    LaunchedEffect(metadataSearch) {
-        if (metadataSearch) state.semantic.refresh()
+    LaunchedEffect(search) { search.refresh() }
+    LaunchedEffect(catalogueResults, catalogue.query, filters, catalogue.revision, search.captureRevision, vector) {
+        if (catalogueResults) catalogue.search(filters, search.captureRevision, vector)
         else catalogue.deactivate()
     }
-    LaunchedEffect(metadataSearch, catalogue.query, filters, catalogue.revision, state.semantic.captureRevision) {
-        if (metadataSearch) catalogue.search(filters, state.semantic.captureRevision)
+    LaunchedEffect(search.similar, similarFilters, catalogue.revision, search.captureRevision,
+        indexed.takeUnless { search.indexing }) {
+        if (imageSearch) search.request(similarFilters)
     }
-    LaunchedEffect(table, contentSearch, catalogueScope) {
-        if (contentSearch || metadataSearch) searchFocus.requestFocus()
+    LaunchedEffect(table, imageSearch, catalogueScope) {
+        if (imageSearch || catalogueScope != null) searchFocus.requestFocus()
         else if (state.photos.isNotEmpty()) focus.requestFocus()
     }
 }
@@ -257,17 +269,17 @@ private fun GallerySelectionBar(state: EditorState, showExport: () -> Unit) {
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         val search = state.semantic
         val catalogue = state.catalogue
-        val crossFolder = search.visible || catalogue.scope != null
-        val pending = !search.visible && catalogue.scope != null && catalogue.loading && catalogue.nextOffset == null
+        val crossFolder = search.visible || state.usesCatalogueResults
+        val pending = !search.visible && state.usesCatalogueResults && catalogue.loading && catalogue.nextOffset == null
         val selectedPhoto = when {
             search.visible -> search.selected.takeUnless { search.searching }
             pending -> null
-            catalogue.scope != null -> catalogue.selected
+            state.usesCatalogueResults -> catalogue.selected
             else -> state.selected
         }
         val targets = when {
             search.visible || pending -> listOfNotNull(selectedPhoto)
-            catalogue.scope != null -> catalogue.selection
+            state.usesCatalogueResults -> catalogue.selection
             else -> state.markedPhotos.ifEmpty { listOfNotNull(state.selected) }
         }
         val hidden = if (crossFolder) 0 else state.marked.size - state.photos.count { it.id in state.marked }
@@ -286,7 +298,7 @@ private fun GallerySelectionBar(state: EditorState, showExport: () -> Unit) {
                     enabled = targets.size in 2..maxComparisonPhotos && targets.all(Photo::editable) && !state.catalogImporting,
                     description = "Compare two to six selected photos")
             }
-            if (!search.visible && catalogue.scope != null && catalogue.nextOffset != null) {
+            if (!search.visible && state.usesCatalogueResults && catalogue.nextOffset != null) {
                 Action(if (catalogue.loading) "Loading…" else "Load more", catalogue::loadMore, enabled = !catalogue.loading)
             }
         }
@@ -464,21 +476,19 @@ private fun PhotoTable(state: EditorState, focus: FocusRequester, modifier: Modi
 
 @Composable
 private fun PhotoSearch(state: EditorState, focus: FocusRequester, modifier: Modifier) {
-    val allPhotos = state.catalogue.scope != null
-    val catalogue = allPhotos || state.catalogRoot != null
-    val query = if (allPhotos) state.catalogue.query else state.photoSearch
+    val search = state.semantic
+    val similar = search.similar?.let { "Similar to ${it.name}" }
     CompactTextField(
-        query, if (allPhotos) state.catalogue::type else state::searchPhotos,
-        label = if (catalogue) "Search photos by filename, tag or EXIF" else "Search photos by filename or tag",
+        if (similar == null) state.catalogue.query else "", state::searchPhotos,
+        label = similar ?: "Search photos",
         modifier = modifier.focusRequester(focus).onPreviewKeyEvent { event ->
-            val photo = state.catalogue.selected
-            if (allPhotos && photo?.available == true && !state.catalogue.loading &&
-                event.type == KeyEventType.KeyDown && event.key == Key.Enter) {
-                state.openCataloguePhoto(photo)
+            if (event.type == KeyEventType.KeyDown && event.key == Key.Enter && state.activeShortcutPhoto()?.available == true) {
+                state.openActiveGalleryPhoto()
                 true
             } else false
         },
-        placeholder = if (catalogue) "Filename, tag, EXIF…" else "Find filename or tag",
+        placeholder = similar ?: "Subject, filename, tag…",
+        emphasizePlaceholder = similar != null,
     )
 }
 

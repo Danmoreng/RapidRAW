@@ -62,6 +62,7 @@ internal class EditedThumbnails {
         val values = edits.edit.native()
         val digest = MessageDigest.getInstance("SHA-256")
         digest.update(sourceKey.toByteArray(Charsets.UTF_8))
+        if (photoFormat(id.source) == PhotoFormat.Raw) digest.update(RAW_DEVELOPMENT_CACHE_SUFFIX.toByteArray(Charsets.UTF_8))
         val recipe = ByteBuffer.allocate(Int.SIZE_BYTES + values.size * Float.SIZE_BYTES)
         recipe.putInt(id.copy)
         for (value in values) recipe.putFloat(value)

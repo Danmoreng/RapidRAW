@@ -45,7 +45,7 @@ ort = { version = "=2.0.0-rc.15", default-features = false, features = ["api-24"
 pollster = "=1.0.1"
 quick-xml = { version = "=0.41.0", features = ["serialize"] }
 raw-window-handle = "=0.6.2"
-rawler = { git = "https://github.com/CyberTimon/RapidRAW-DngLab.git", rev = "b1d102af3e5543c9582e99718c7ae57d564ec176" }
+rawler = { git = "https://github.com/dnglab/dnglab.git", rev = "e3f7cded75f550efe4432ec99080464952d5bb16" }
 rayon = "=1.12.0"
 rusqlite = { version = "=0.42.0", default-features = false, features = ["bundled", "backup"] }
 serde = { version = "1", features = ["derive"] }

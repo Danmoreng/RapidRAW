@@ -103,7 +103,7 @@ fn read_reduced_cr3_preview(path: &Path) -> Option<DynamicImage> {
 
 fn cr3_orientation(ifd: &IFD) -> Option<Orientation> {
     match &ifd.get_entry(ExifTag::Orientation)?.value {
-        Value::Short(values) => values.first().copied().map(Orientation::from_u16),
+        Value::Short(values) => values.first().copied().and_then(Orientation::from_u16),
         _ => None,
     }
 }
@@ -152,7 +152,7 @@ fn read_legacy_raw_preview(path: &Path) -> Result<DynamicImage> {
             .ok()?
             .exif
             .orientation
-            .map(Orientation::from_u16)
+            .and_then(Orientation::from_u16)
             .unwrap_or(Orientation::Normal);
         Some(apply_orientation(image, orientation))
     }))
@@ -217,7 +217,7 @@ pub(crate) fn develop_file(
     let early_tca = lens.profile.filter(|_| lens_ca).and_then(|profile| {
         Some(LensTca::new(profile.tca?, profile.distortion_scale))
     });
-    let (image, capture) = develop_raw_image_with_lens_tca(&bytes, false, "auto".into(), 0.5, true, cancel, early_tca)
+    let (image, capture) = develop_raw_image_with_lens_tca(&bytes, false, 0.5, true, cancel, early_tca)
         .context("RapidRAW could not develop the RAW sensor data.")?;
     let as_shot = catch_unwind(AssertUnwindSafe(|| read_as_shot(&bytes)))
         .ok()

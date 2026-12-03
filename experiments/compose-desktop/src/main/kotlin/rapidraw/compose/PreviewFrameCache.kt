@@ -14,6 +14,9 @@ import java.util.concurrent.TimeUnit
 
 internal data class Bm3dCacheKey(val source: ImageSourceStamp, val settings: Bm3dSettings, val mode: ProcessingMode, val lensCa: Boolean)
 
+// Match the sensor development version across preview, denoise and edited thumbnails.
+internal const val RAW_DEVELOPMENT_CACHE_SUFFIX = "\nraw-development-v2"
+
 private data class RawCacheKey(val stamp: ImageSourceStamp, val lensCa: Boolean)
 
 internal class PreviewFrameCache : AutoCloseable {
@@ -87,12 +90,13 @@ internal class PreviewFrameCache : AutoCloseable {
     }
 
     private fun rawPath(stamp: ImageSourceStamp, lensCa: Boolean): Path =
-        cachePath("raw", stamp.toString() + if (lensCa) LENSFUN_RAW_CACHE_SUFFIX else "")
+        cachePath("raw", stamp.toString() + RAW_DEVELOPMENT_CACHE_SUFFIX + if (lensCa) LENSFUN_RAW_CACHE_SUFFIX else "")
 
     private fun bm3dPath(key: Bm3dCacheKey): Path {
         val method = if (key.settings.method == DenoiseMethod.Nind) "\nNIND-v7" else ""
         val lensCa = if (key.lensCa) LENSFUN_RAW_CACHE_SUFFIX else ""
-        return cachePath("bm3d", "${key.source}\n${key.settings.strength.toRawBits()}\n${key.mode.name}$method$lensCa")
+        val rawVersion = if (photoFormat(key.source.source) == PhotoFormat.Raw) RAW_DEVELOPMENT_CACHE_SUFFIX else ""
+        return cachePath("bm3d", "${key.source}\n${key.settings.strength.toRawBits()}\n${key.mode.name}$method$lensCa$rawVersion")
     }
 
     private fun cachePath(kind: String, identity: String): Path {

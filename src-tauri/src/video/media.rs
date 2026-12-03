@@ -60,6 +60,18 @@ impl RawVideo {
         self.0.source_tick()
     }
 
+    pub fn intra_only(&self) -> bool {
+        self.0.intra_only()
+    }
+
+    pub fn keyframes(&self) -> Vec<f64> {
+        self.0.keyframes()
+    }
+
+    pub fn jump(&mut self, start: f64, grid: Grid) {
+        self.0.jump(start, grid);
+    }
+
     pub fn read(&mut self, buffer: &mut Vec<u8>) -> bool {
         self.0
             .read(buffer)
@@ -106,6 +118,7 @@ impl GrayVideo {
                 size: (size.0 * overscan, size.1 * overscan),
                 format,
                 finish: None,
+                gpu_resizes: false,
             });
         let frames = RawVideo::open(
             &VideoSpec {
@@ -119,6 +132,7 @@ impl GrayVideo {
                 keyframes_only: false,
                 low_delay: false,
                 device_scale,
+                gpu_orients: false,
             },
             None,
         )?;

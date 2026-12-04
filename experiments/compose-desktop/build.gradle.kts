@@ -25,6 +25,7 @@ if (localBuildRoot != null) {
     layout.buildDirectory.set(localBuildRoot.resolve("build"))
 }
 val nativeTarget = localBuildRoot?.resolve("cargo-target") ?: nativeProject.dir("target").asFile
+val localBuildJdk = localBuildRoot?.let { file(System.getProperty("java.home")) }
 val windowsX64 = System.getProperty("os.name").startsWith("Windows", ignoreCase = true) &&
     System.getProperty("os.arch") in listOf("amd64", "x86_64")
 val libraryName = System.mapLibraryName("rapidraw_compose_preview")
@@ -120,6 +121,9 @@ val stagePreview = tasks.register<Sync>("stagePreview") {
 compose.desktop {
     application {
         mainClass = "rapidraw.compose.MainKt"
+        if (localBuildJdk != null) {
+            javaHome = localBuildJdk.path
+        }
         nativeDistributions {
             packageName = distributableName
             packageVersion = "0.1.0"
@@ -145,6 +149,12 @@ tasks.matching { it.name == "prepareAppResources" }.configureEach {
 tasks.matching { it.name == "createDistributable" }.configureEach {
     dependsOn(stagePreview)
     inputs.dir(packageResources)
+}
+
+if (localBuildJdk != null) {
+    tasks.matching { it.name in listOf("createRuntimeImage", "createDistributable") }.configureEach {
+        inputs.file(localBuildJdk.resolve("release"))
+    }
 }
 
 if (windowsX64) {

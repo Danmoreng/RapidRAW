@@ -19,10 +19,16 @@ dependencies {
 }
 
 val nativeProject = layout.projectDirectory.dir("native")
+// The Linux build can use a filesystem with executable files while reading shared sources.
+val localBuildRoot = providers.gradleProperty("rapidraw.localBuildRoot").orNull?.let { file(it) }
+if (localBuildRoot != null) {
+    layout.buildDirectory.set(localBuildRoot.resolve("build"))
+}
+val nativeTarget = localBuildRoot?.resolve("cargo-target") ?: nativeProject.dir("target").asFile
 val windowsX64 = System.getProperty("os.name").startsWith("Windows", ignoreCase = true) &&
     System.getProperty("os.arch") in listOf("amd64", "x86_64")
 val libraryName = System.mapLibraryName("rapidraw_compose_preview")
-val previewLibrary = nativeProject.file("target/debug/$libraryName")
+val previewLibrary = nativeTarget.resolve("debug/$libraryName")
 val packageResources = layout.buildDirectory.dir("generated/package-resources")
 val appIcons = layout.projectDirectory.dir("../../src-tauri/icons")
 val distributableName = "RapidRAW-Compose"
@@ -36,7 +42,7 @@ tasks.processResources {
 
 val buildPreview = tasks.register<Exec>("buildPreview") {
     workingDir(nativeProject)
-    commandLine("cargo", "build", "--locked", "--target-dir", nativeProject.dir("target").asFile.path)
+    commandLine("cargo", "build", "--locked", "--target-dir", nativeTarget.path)
     inputs.files(nativeProject.file("Cargo.toml"), nativeProject.file("Cargo.lock"))
     inputs.dir(nativeProject.dir("src"))
     val upstream = layout.projectDirectory.dir("../../src-tauri")
@@ -128,7 +134,7 @@ compose.desktop {
 tasks.withType<JavaExec>().configureEach {
     if (name == "run") {
         dependsOn(buildPreview)
-        jvmArgs("-Drapidraw.preview.library=${previewLibrary.asFile.absolutePath}")
+        jvmArgs("-Drapidraw.preview.library=${previewLibrary.absolutePath}")
     }
 }
 

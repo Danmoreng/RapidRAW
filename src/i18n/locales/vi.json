@@ -294,6 +294,7 @@
     "colors": {
       "blue": "Xanh dương",
       "green": "Xanh lá",
+      "none": "Không nhãn",
       "orange": "Cam",
       "pink": "Hồng",
       "purple": "Tím",
@@ -791,6 +792,7 @@
       "clear": "Xoá lịch sử",
       "clearFailed": "Không xoá được lịch sử: {{err}}",
       "clearMessage": "Mọi bước lịch sử của ảnh này sẽ bị xoá. Các chỉnh sửa hiện tại và bản chụp nhanh vẫn được giữ.",
+      "clearProjectMessage": "Mọi bước lịch sử của dự án này sẽ bị xoá. Bản thân dự án vẫn giữ nguyên.",
       "empty": "Chưa có lịch sử",
       "imported": "Chỉnh sửa đã nhập",
       "initial": "Trạng thái ban đầu",
@@ -1526,6 +1528,16 @@
       "virtualCopiesWarning_one": "{{count}} bản sao ảo chưa bị loại cũng sẽ bị xoá vì ảnh gốc của nó đã bị loại.",
       "virtualCopiesWarning_other": "{{count}} bản sao ảo chưa bị loại cũng sẽ bị xoá vì ảnh gốc của chúng đã bị loại."
     },
+    "delete": {
+      "message_one": "Bạn có chắc muốn xoá ảnh này? Ảnh sẽ được chuyển vào thùng rác. Nhấp chuột phải để xem thêm tuỳ chọn (ví dụ: xoá kèm tệp liên quan).",
+      "message_other": "Bạn có chắc muốn xoá {{count}} ảnh này? Các ảnh sẽ được chuyển vào thùng rác. Nhấp chuột phải để xem thêm tuỳ chọn (ví dụ: xoá kèm tệp liên quan).",
+      "messageVirtualCopies": "Bạn có chắc muốn xoá ảnh này và tất cả bản sao ảo của nó? Chúng sẽ được chuyển vào thùng rác.",
+      "trashFailedTitle": "Không thể chuyển vào thùng rác",
+      "trashFailedMessage_one": "Không thể chuyển {{count}} ảnh vào thùng rác, ví dụ vì ảnh nằm trên ổ đĩa mạng. Xoá vĩnh viễn? Thao tác này không thể hoàn tác.",
+      "trashFailedMessage_other": "Không thể chuyển {{count}} ảnh vào thùng rác, ví dụ vì các ảnh nằm trên ổ đĩa mạng. Xoá vĩnh viễn? Thao tác này không thể hoàn tác.",
+      "trashFailedFolderMessage": "Không thể chuyển thư mục này vào thùng rác, ví dụ vì thư mục nằm trên ổ đĩa mạng. Xoá vĩnh viễn? Thao tác này không thể hoàn tác.",
+      "deletePermanently": "Xoá vĩnh viễn"
+    },
     "search": {
       "noResults": "Không tìm thấy kết quả"
     },
@@ -1587,7 +1599,6 @@
     },
     "keywording": {
       "title": "Từ khóa",
-      "menu": "Tùy chọn từ khóa",
       "none": "Không có từ khóa",
       "placeholder": "Thêm từ khóa...",
       "add": "Thêm từ khóa",
@@ -1604,12 +1615,10 @@
       "suggest": "Gợi ý từ khóa",
       "noSuggestions": "Không có gợi ý",
       "suggestFailed": "Gợi ý từ khóa thất bại: {{error}}",
-      "removeAi": "Xóa từ khóa AI",
       "keywordSets": "Bộ từ khóa",
       "setName": "Bộ {{number}}",
       "editSets": "Sửa bộ từ khóa…",
       "setShortcut": "Từ khóa {{number}} của bộ đang dùng",
-      "aiRemoved_other": "Đã xóa từ khóa AI khỏi {{count}} ảnh",
       "undo": {
         "added_other": "Đã thêm {{name}} cho {{count}} ảnh",
         "removed_other": "Đã xóa {{name}} khỏi {{count}} ảnh",
@@ -1755,7 +1764,9 @@
       },
       "counts": {
         "roots": "Thư mục thư viện",
+        "foldersNotFound": "Thư mục thư viện không tìm thấy",
         "images": "Ảnh",
+        "notFound": "Ảnh không tìm thấy trên ổ đĩa",
         "virtualCopies": "Bản sao ảo",
         "rated": "Đã đánh giá",
         "picks": "Đã chọn",
@@ -2893,7 +2904,8 @@
     "themes": {
       "dark": "Tối",
       "grey": "Xám",
-      "light": "Sáng"
+      "light": "Sáng",
+      "system": "Hệ thống"
     },
     "title": "Cài đặt",
     "tooltips": {
@@ -2907,7 +2919,7 @@
         "description": "Gửi điểm đánh giá, đánh dấu, nhãn màu, từ khóa và album trở lại các danh mục Lightroom Classic đã nhập.",
         "install": "Cài plugin Lightroom…",
         "chooseFolder": "Chọn thư mục Modules của Lightroom",
-        "installed": "Đã cài plugin vào {{path}}",
+        "installed": "Đã cài plugin vào {{path}}. Plugin sẽ được tải vào lần khởi động Lightroom tiếp theo.",
         "pluginMissing": "Chưa cài plugin Lightroom",
         "applying": "Lightroom đang áp dụng thay đổi…",
         "missing_other": "{{count}} ảnh không có trong danh mục này",
@@ -4007,8 +4019,8 @@
       "trim_other": "Cắt bớt {{count}} mục",
       "edit_one": "Sửa {{type}}",
       "edit_other": "Sửa {{count}} mục",
-      "speed": "Đổi tốc độ",
-      "transition": "Sửa chuyển cảnh",
+      "speed_other": "Đổi tốc độ",
+      "transition_other": "Sửa chuyển cảnh",
       "split": "Cắt đôi",
       "join": "Nối",
       "timeline": "Sửa dòng thời gian",

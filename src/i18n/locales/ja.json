@@ -294,6 +294,7 @@
     "colors": {
       "blue": "ブルー",
       "green": "グリーン",
+      "none": "ラベルなし",
       "orange": "オレンジ",
       "pink": "ピンク",
       "purple": "パープル",
@@ -791,6 +792,7 @@
       "clear": "履歴を消去",
       "clearFailed": "履歴を消去できませんでした: {{err}}",
       "clearMessage": "この写真の履歴ステップがすべて削除されます。現在の編集とスナップショットは残ります。",
+      "clearProjectMessage": "このプロジェクトの履歴ステップがすべて削除されます。プロジェクト自体は変更されません。",
       "empty": "履歴はまだありません",
       "imported": "読み込んだ編集",
       "initial": "初期状態",
@@ -1526,6 +1528,16 @@
       "virtualCopiesWarning_one": "元画像が除外されているため、除外されていない仮想コピー {{count}} 件も削除されます。",
       "virtualCopiesWarning_other": "元画像が除外されているため、除外されていない仮想コピー {{count}} 件も削除されます。"
     },
+    "delete": {
+      "message_one": "この画像を削除してもよろしいですか？ゴミ箱に移動されます。右クリックでその他のオプション（関連ファイルの削除など）を利用できます。",
+      "message_other": "これらの画像 {{count}} 枚を削除してもよろしいですか？ゴミ箱に移動されます。右クリックでその他のオプション（関連ファイルの削除など）を利用できます。",
+      "messageVirtualCopies": "この画像とすべての仮想コピーを削除してもよろしいですか？ゴミ箱に移動されます。",
+      "trashFailedTitle": "ゴミ箱に移動できません",
+      "trashFailedMessage_one": "{{count}} 枚の画像をゴミ箱に移動できません（ネットワークドライブ上にある場合など）。完全に削除しますか？この操作は元に戻せません。",
+      "trashFailedMessage_other": "{{count}} 枚の画像をゴミ箱に移動できません（ネットワークドライブ上にある場合など）。完全に削除しますか？この操作は元に戻せません。",
+      "trashFailedFolderMessage": "このフォルダーをゴミ箱に移動できません（ネットワークドライブ上にある場合など）。完全に削除しますか？この操作は元に戻せません。",
+      "deletePermanently": "完全に削除"
+    },
     "search": {
       "noResults": "結果が見つかりません"
     },
@@ -1587,7 +1599,6 @@
     },
     "keywording": {
       "title": "キーワード",
-      "menu": "キーワードのオプション",
       "none": "キーワードなし",
       "placeholder": "キーワードを追加...",
       "add": "キーワードを追加",
@@ -1604,12 +1615,10 @@
       "suggest": "キーワード候補を表示",
       "noSuggestions": "候補はありません",
       "suggestFailed": "キーワード候補の取得に失敗しました: {{error}}",
-      "removeAi": "AI キーワードを削除",
       "keywordSets": "キーワードセット",
       "setName": "セット {{number}}",
       "editSets": "キーワードセットを編集…",
       "setShortcut": "アクティブなセットのキーワード {{number}}",
-      "aiRemoved_other": "{{count}} 枚の写真から AI キーワードを削除しました",
       "undo": {
         "added_other": "{{count}} 枚の写真に {{name}} を追加しました",
         "removed_other": "{{count}} 枚の写真から {{name}} を削除しました",
@@ -1755,7 +1764,9 @@
       },
       "counts": {
         "roots": "ライブラリフォルダー",
+        "foldersNotFound": "見つからないライブラリフォルダー",
         "images": "写真",
+        "notFound": "ディスク上に見つからない写真",
         "virtualCopies": "仮想コピー",
         "rated": "レーティングあり",
         "picks": "採用",
@@ -2893,7 +2904,8 @@
     "themes": {
       "dark": "ダーク",
       "grey": "グレー",
-      "light": "ライト"
+      "light": "ライト",
+      "system": "システム"
     },
     "title": "設定",
     "tooltips": {
@@ -2907,7 +2919,7 @@
         "description": "評価、フラグ、カラーラベル、キーワード、アルバムを読み込んだ Lightroom Classic カタログに送り返します。",
         "install": "Lightroom プラグインをインストール…",
         "chooseFolder": "Lightroom の Modules フォルダーを選択",
-        "installed": "プラグインを {{path}} にインストールしました",
+        "installed": "プラグインを {{path}} にインストールしました。次回 Lightroom の起動時に読み込まれます。",
         "pluginMissing": "Lightroom プラグインがインストールされていません",
         "applying": "Lightroom が変更を適用しています…",
         "missing_other": "このカタログにない写真 {{count}} 枚",
@@ -4007,8 +4019,8 @@
       "trim_other": "{{count}} 個の項目をトリミング",
       "edit_one": "{{type}} を編集",
       "edit_other": "{{count}} 個の項目を編集",
-      "speed": "速度を変更",
-      "transition": "トランジションを編集",
+      "speed_other": "速度を変更",
+      "transition_other": "トランジションを編集",
       "split": "分割",
       "join": "結合",
       "timeline": "タイムラインを編集",

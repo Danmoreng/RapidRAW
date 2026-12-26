@@ -32,7 +32,7 @@ import { useProcessStore } from '../../../store/useProcessStore';
 import { useLibraryStore } from '../../../store/useLibraryStore';
 import { useSettingsStore } from '../../../store/useSettingsStore';
 import { useUIStore } from '../../../store/useUIStore';
-import { comboCandidates, comboMapFor } from '../../../utils/keyboardUtils';
+import { actionFor, comboMapFor } from '../../../utils/keyboardUtils';
 import { useShortcut } from '../../../hooks/useShortcuts';
 import { NON_TEXT_INPUT_TYPES } from '../../../hooks/useKeyboardShortcuts';
 import { editLabel, isProjectPath, libraryName } from '../../../store/videoIntegration';
@@ -49,6 +49,8 @@ import {
   sortKeywords,
 } from '../../../utils/keywords';
 import KeywordField from './KeywordField';
+import KeywordSuggestionChips from './KeywordSuggestionChips';
+import { useAutoSuggestions } from '../../../store/useKeywordSuggestions';
 import { videoFacts } from '../../../utils/exif';
 import { photoItems, videoFactItems } from '../editor/ExifIcons';
 import { VideoBadge, VideoSkim } from './VideoOverlays';
@@ -58,6 +60,30 @@ const NOOP = () => {};
 const DEFAULT_SLOTS = 6;
 const MAX_SLOTS = 12;
 const ROW_LENGTHS = [1, 1, 2, 2, 2, 3, 3, 4, 4, 3, 4, 4, 4];
+const MAX_PREVIEW_REQUESTS = 2;
+
+const previewQueue: Array<() => Promise<void>> = [];
+let previewRequests = 0;
+
+const runPreviewQueue = () => {
+  while (previewRequests < MAX_PREVIEW_REQUESTS && previewQueue.length > 0) {
+    const request = previewQueue.shift()!;
+    previewRequests++;
+    void request().finally(() => {
+      previewRequests--;
+      runPreviewQueue();
+    });
+  }
+};
+
+const queuePreview = (request: () => Promise<void>) => {
+  previewQueue.push(request);
+  runPreviewQueue();
+  return () => {
+    const index = previewQueue.indexOf(request);
+    if (index !== -1) previewQueue.splice(index, 1);
+  };
+};
 
 function arrangeSlots(
   slots: string[],
@@ -170,6 +196,7 @@ function CullingPreview({
   const hasAnyOverlay = showEditIcon || !!colorLabel || hasRating || !!image.flag;
 
   const currentKeywords = useMemo(() => sortKeywords(keywordsOf(image)), [image]);
+  const keywordPaths = useMemo(() => [image.path], [image.path]);
 
   const imageExif = useLibraryStore((s) => s.exifByPath[image.path]);
   const { exifHeading, items, duration } = useMemo(() => {
@@ -290,13 +317,15 @@ function CullingPreview({
       }
     };
 
+    let dequeue: (() => void) | undefined;
     const delayTimeout = setTimeout(() => {
-      fetchPreviewWithAdjustments();
+      dequeue = queuePreview(fetchPreviewWithAdjustments);
     }, 200);
 
     return () => {
       active = false;
       clearTimeout(delayTimeout);
+      dequeue?.();
     };
   }, [image.path, safeThumbKey, setPreview]);
 
@@ -385,6 +414,9 @@ function CullingPreview({
     }
   };
 
+  const maxCSSScale = fitScale ? 10 / fitScale : 10;
+  const isMaxZoom = zoom >= maxCSSScale;
+
   const handleWheel = (e: React.WheelEvent) => {
     e.stopPropagation();
     if (!containerRef.current) return;
@@ -395,7 +427,6 @@ function CullingPreview({
     const zoomFactor = Math.exp(-e.deltaY * 0.002);
 
     const minCSSScale = fitScale ? 0.01 / fitScale : 0.1;
-    const maxCSSScale = fitScale ? 10 / fitScale : 10;
 
     const newZoom = Math.min(Math.max(minCSSScale, zoom * zoomFactor), maxCSSScale);
     const scaleRatio = newZoom / zoom;
@@ -410,7 +441,6 @@ function CullingPreview({
 
   const handleZoomIn = (e: React.MouseEvent) => {
     e.stopPropagation();
-    const maxCSSScale = fitScale ? 10 / fitScale : 10;
     const newZoom = Math.min(maxCSSScale, zoom * 1.25);
     const ratio = newZoom / zoom;
     updateViewport(newZoom, { x: pan.x * ratio, y: pan.y * ratio });
@@ -472,6 +502,8 @@ function CullingPreview({
   const isRateMenuVisible = showRateBar && displayMenu;
   const isInfoMenuVisible = showInfoBar && displayMenu;
 
+  useAutoSuggestions(isInfoMenuVisible ? keywordPaths : [], 'culling');
+
   return (
     <div
       ref={containerRef}
@@ -522,6 +554,7 @@ function CullingPreview({
               transition={{ duration: 0.3 }}
               src={highResSrc}
               className="absolute inset-0 w-full h-full object-contain"
+              style={{ imageRendering: isMaxZoom ? 'pixelated' : 'auto' }}
               alt={t('library.culling.altCullingPreviewHighRes')}
               draggable={false}
             />
@@ -771,6 +804,12 @@ function CullingPreview({
                 onSubmitList={handleAddKeywords}
                 placeholder={t('library.keywording.placeholder')}
                 addLabel={t('library.keywording.add')}
+              />
+              <KeywordSuggestionChips
+                className="mt-2"
+                paths={keywordPaths}
+                existing={currentKeywords}
+                onAccept={async (keyword) => handleAddKeywords([keyword])}
               />
             </div>
           </motion.div>
@@ -1083,7 +1122,6 @@ export default function CullingView(props: any) {
   const queueThumbnailRequest = useCallback(
     (path: string) => {
       if (!onRequestThumbnails) return;
-      if (useProcessStore.getState().thumbnails[path]) return;
       requestQueueRef.current.add(path);
       if (!requestTimeoutRef.current) {
         requestTimeoutRef.current = setTimeout(() => {
@@ -1271,9 +1309,7 @@ export default function CullingView(props: any) {
 
       const { appSettings, osPlatform } = useSettingsStore.getState();
       const comboMap = comboMapFor('photo', appSettings?.keybinds, osPlatform);
-      const action = comboCandidates(e, osPlatform)
-        .map((combo) => comboMap.get(combo.join('+')))
-        .find(Boolean);
+      const action = actionFor(e, comboMap, osPlatform);
 
       if (action === 'cull_remove') {
         const path = hoveredCullingPath ?? activePath;
@@ -1326,7 +1362,7 @@ export default function CullingView(props: any) {
     <div className="flex w-full h-full min-h-0 bg-transparent">
       <div className="flex-1 flex flex-col overflow-hidden relative bg-transparent">
         {(displayCount > 0 || restorableFrames.length > 0) && (
-          <div className="flex items-center justify-between gap-3 px-2 pt-2 shrink-0 select-none">
+          <div className="flex items-center justify-between gap-3 px-3 pt-2 shrink-0 select-none">
             <Text variant={TextVariants.small} color={TextColors.secondary}>
               {displayCount < selectedCount &&
                 t('library.culling.shownOfSelected', { shown: displayCount, total: selectedCount })}

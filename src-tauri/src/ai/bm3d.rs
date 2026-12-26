@@ -4,10 +4,10 @@ use std::cmp::Ordering;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering as AtomicOrdering};
 
-struct ProgressReporter<'a> {
+struct ProgressReporter<'a, E> {
     counter: &'a Arc<AtomicUsize>,
     total_work: usize,
-    on_progress: &'a (dyn Fn(f32) + Sync),
+    on_progress: &'a (dyn Fn(f32) -> Result<(), E> + Sync),
 }
 
 pub(crate) const BLOCK_SIZE: usize = 8;
@@ -43,22 +43,22 @@ impl Bm3dParams {
 pub fn denoise(
     rgb_img: &Rgb32FImage,
     intensity: f32,
-    on_progress: &(dyn Fn(f32) + Sync),
-) -> Rgb32FImage {
+    on_progress: &(dyn Fn(f32) -> bool + Sync),
+) -> Option<Rgb32FImage> {
     denoise_with_matcher(
         rgb_img,
         intensity,
-        on_progress,
-        |_, _, _, _| Ok::<_, std::convert::Infallible>(None),
+        &|fraction| on_progress(fraction).then_some(()).ok_or(()),
+        |_, _, _, _| Ok(None),
         || Ok(()),
     )
-    .unwrap_or_else(|never| match never {})
+    .ok()
 }
 
 pub(crate) fn denoise_with_matcher<E: Send>(
     rgb_img: &Rgb32FImage,
     intensity: f32,
-    on_progress: &(dyn Fn(f32) + Sync),
+    on_progress: &(dyn Fn(f32) -> Result<(), E> + Sync),
     mut find_groups: impl FnMut(&[Vec<f32>], u32, u32, f32) -> Result<Option<Vec<MatchGroup>>, E>,
     check_cancel: impl Fn() -> Result<(), E> + Sync,
 ) -> Result<Rgb32FImage, E> {
@@ -166,7 +166,7 @@ fn run_bm3d_step_joint<E: Send>(
     params: &Bm3dParams,
     is_step_1: bool,
     tables: &DctTables,
-    progress: &ProgressReporter,
+    progress: &ProgressReporter<'_, E>,
     groups: Option<&[MatchGroup]>,
     check_cancel: &(impl Fn() -> Result<(), E> + Sync),
 ) -> Result<Vec<Vec<f32>>, E> {
@@ -198,7 +198,7 @@ fn run_bm3d_step_joint<E: Send>(
             }
             let c = progress.counter.fetch_add(1, AtomicOrdering::Relaxed);
             if c.is_multiple_of(200) {
-                (progress.on_progress)(c as f32 / progress.total_work as f32);
+                (progress.on_progress)(c as f32 / progress.total_work as f32)?;
             }
 
             let mut group_locs_buf = [(0, 0); MAX_GROUP_SIZE];

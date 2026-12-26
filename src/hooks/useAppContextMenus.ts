@@ -79,7 +79,6 @@ import {
   editHistory,
   editorMenu,
   followProjectCopy,
-  followProjectDelete,
   isPhotoFile,
   isProjectPath,
   editLabel,
@@ -101,7 +100,6 @@ import { ImageFlag, AlbumItem, MAX_BURST_FRAMES } from '../types/library';
 import { Option, OPTION_SEPARATOR, Panel } from '../types/ui';
 import { EditInApp } from '../types/settings';
 import { colorLabelMenu, flagMenu, ratingMenu } from '../utils/metadataMenus';
-import { commonKeywords } from '../utils/keywords';
 import {
   Adjustments,
   AutoAdjustMode,
@@ -147,6 +145,7 @@ import {
   moveFiles,
   moveFolder,
   parentFolder,
+  removeFolder,
   removeFolderFromLibrary,
   removeFromAlbum,
   reportLibraryError,
@@ -314,11 +313,6 @@ export function useAppContextMenus(latestProps: UseAppContextMenusProps) {
     [t],
   );
 
-  const getCommonKeywords = useCallback((paths: string[]) => {
-    const wanted = new Set(paths);
-    return commonKeywords(useLibraryStore.getState().imageList.filter((img) => wanted.has(img.path)));
-  }, []);
-
   const buildAddToAlbumMenu = useCallback(
     (items: AlbumItem[], pathsToAdd: string[]): Option[] => {
       return items.map((item) => {
@@ -446,7 +440,6 @@ export function useAppContextMenus(latestProps: UseAppContextMenusProps) {
         setAdjustments(() => resetData, t('contextMenus.editor.resetAdjustments'), { historyKind: 'reset' });
 
       const history = editHistory();
-      const commonKeywordPaths = getCommonKeywords([selectedImage.path]);
 
       const options: Array<MenuEntry> = [
         {
@@ -643,7 +636,6 @@ export function useAppContextMenus(latestProps: UseAppContextMenusProps) {
               customComponent: TaggingSubMenu,
               customProps: {
                 paths: [selectedImage.path],
-                initialKeywords: commonKeywordPaths,
                 onKeywordsChanged: handleKeywordsChanged,
                 appSettings,
               },
@@ -683,7 +675,6 @@ export function useAppContextMenus(latestProps: UseAppContextMenusProps) {
       showContextMenu(event.clientX, event.clientY, editorMenu(options));
     },
     [
-      getCommonKeywords,
       handleCopyAdjustments,
       handlePasteAdjustments,
       handleAutoAdjustments,
@@ -805,7 +796,6 @@ export function useAppContextMenus(latestProps: UseAppContextMenusProps) {
         return;
       }
 
-      const commonKeywordPaths = getCommonKeywords(finalSelection);
       const targetId = targetAlbumId();
       const targetName =
         targetId === QUICK_ALBUM_ID
@@ -1237,7 +1227,6 @@ export function useAppContextMenus(latestProps: UseAppContextMenusProps) {
               customComponent: TaggingSubMenu,
               customProps: {
                 paths: finalSelection,
-                initialKeywords: commonKeywordPaths,
                 onKeywordsChanged: handleKeywordsChanged,
                 appSettings,
               },
@@ -1335,7 +1324,6 @@ export function useAppContextMenus(latestProps: UseAppContextMenusProps) {
       showContextMenu(event.clientX, event.clientY, mediaMenu(options, finalSelection));
     },
     [
-      getCommonKeywords,
       buildAddToAlbumMenu,
       handleCopyAdjustments,
       handlePasteAdjustments,
@@ -1565,9 +1553,7 @@ export function useAppContextMenus(latestProps: UseAppContextMenusProps) {
                   icon: Check,
                   isDestructive: true,
                   onClick: async () => {
-                    try {
-                      await followProjectDelete([targetPath], () => invoke(Invokes.DeleteFolder, { path: targetPath }));
-
+                    const afterDelete = () => {
                       const isCurrentInTarget =
                         currentFolderPath === targetPath ||
                         currentFolderPath?.startsWith(targetPath + '/') ||
@@ -1596,6 +1582,9 @@ export function useAppContextMenus(latestProps: UseAppContextMenusProps) {
                       }
 
                       props.refreshAllFolderTrees();
+                    };
+                    try {
+                      await removeFolder(targetPath, afterDelete);
                     } catch (err) {
                       toast.error(t('contextMenus.toasts.failedDeleteFolder', { err }));
                     }

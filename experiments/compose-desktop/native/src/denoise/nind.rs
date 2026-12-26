@@ -75,6 +75,7 @@ pub(super) fn filter(
         let result =
             super::tiling::run_ai_denoise(image, &session, None, check_cancel, &|fraction| {
                 progress(0.06 + 0.82 * fraction);
+                true
             });
         if std::env::var_os("RAPIDRAW_COMPOSE_TRACE").is_some() && result.is_ok() {
             eprintln!(

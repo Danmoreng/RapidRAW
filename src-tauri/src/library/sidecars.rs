@@ -87,6 +87,7 @@ pub fn save_metadata_and_update_thumbnail(
     let source_id = crate::ai::jobs::source_id(&source_path);
     let mut stripped_ai_results = false;
     let mut had_ai_work = false;
+    let mut dropped_ai_bases = Vec::new();
 
     let metadata =
         update_sidecar_recorded(&sidecar_path, &source_path, Some(&record), |metadata| {
@@ -104,9 +105,13 @@ pub fn save_metadata_and_update_thumbnail(
                 ) || (dropped
                     && crate::ai::jobs::has_ai_results(&final_adjustments));
             }
+            dropped_ai_bases =
+                crate::ai::jobs::dropped_bases(&path, &metadata.adjustments, &final_adjustments);
             metadata.adjustments = final_adjustments;
         })
         .map_err(|e| e.to_string())?;
+
+    crate::ai::jobs::cancel_dropped(&path, &dropped_ai_bases);
 
     if stripped_ai_results {
         crate::ai::jobs::enqueue(&app_handle, std::slice::from_ref(&path), true);
@@ -328,9 +333,9 @@ fn update_sidecars_and_thumbnails(
 
 const RAM_PER_BATCH_DECODE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
-pub fn run_batch_workers<T: Send>(items: impl Iterator<Item = T> + Send, work: impl Fn(T) + Sync) {
+fn batch_workers() -> usize {
     static WORKERS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    let workers = *WORKERS.get_or_init(|| {
+    *WORKERS.get_or_init(|| {
         let mut sys = match sysinfo::System::new() {
             Ok(sys) => sys,
             Err(_) => sysinfo::System::new_with_specifics(sysinfo::RefreshKind::nothing())
@@ -339,8 +344,18 @@ pub fn run_batch_workers<T: Send>(items: impl Iterator<Item = T> + Send, work: i
         sys.refresh_memory();
         let ram_limit = (sys.total_memory() / RAM_PER_BATCH_DECODE_BYTES).max(1) as usize;
         rayon::current_num_threads().min(ram_limit).max(1)
-    });
+    })
+}
 
+pub fn run_batch_workers<T: Send>(items: impl Iterator<Item = T> + Send, work: impl Fn(T) + Sync) {
+    run_workers(batch_workers(), items, work);
+}
+
+fn run_workers<T: Send>(
+    workers: usize,
+    items: impl Iterator<Item = T> + Send,
+    work: impl Fn(T) + Sync,
+) {
     let items = std::sync::Mutex::new(items);
     std::thread::scope(|scope| {
         for _ in 0..workers {
@@ -480,16 +495,12 @@ async fn update_sidecars_from_images(
             increment_thumbnail_progress(&state, &app_handle);
         };
 
-        if fast_decode {
-            run_batch_workers(paths.iter(), process);
-        } else if let Ok(pool) = rayon::ThreadPoolBuilder::new()
-            .num_threads(FULL_DECODE_WORKER_THREADS)
-            .build()
-        {
-            pool.install(|| paths.par_iter().for_each(process));
+        let workers = if fast_decode {
+            batch_workers()
         } else {
-            paths.iter().for_each(process);
-        }
+            batch_workers().min(FULL_DECODE_WORKER_THREADS)
+        };
+        run_workers(workers, paths.iter(), process);
     })
     .await
     .map_err(|e| e.to_string())

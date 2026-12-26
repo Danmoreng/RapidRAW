@@ -1,4 +1,4 @@
-import { useCallback } from 'react';
+import { useCallback, useRef } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
 import { dirname, homeDir } from '@tauri-apps/api/path';
@@ -13,7 +13,7 @@ import { useSettingsStore } from '../store/useSettingsStore';
 import { confirmProjectLeave, enterLibrary, routeLibraryOpen } from '../store/videoIntegration';
 import { Invokes } from '../types/invokes';
 import { LibraryViewMode } from '../types/settings';
-import { AlbumItem, ImageFile } from '../types/library';
+import { AlbumItem, ExifSortValues, ImageFile } from '../types/library';
 import { INITIAL_ADJUSTMENTS } from '../utils/adjustments';
 import { loadImage } from '../utils/backendPayload';
 import { adjustmentsFromMetadata } from '../utils/developDefaults';
@@ -26,10 +26,10 @@ import { clearLibrarySelection } from './useLibraryActions';
 import { computeSortedLibrary } from './useSortedLibrary';
 import { getImmichAlbumImages, isImmichAlbumId } from '../utils/immichApi';
 import { isLibraryViewId, libraryViewFor } from '../store/useNavigatorStore';
-import { addFolderToLibrary, samePath } from '../utils/libraryOps';
+import { addFolderToLibrary, loadFolderChildren, samePath } from '../utils/libraryOps';
+import { clearThumbnailQueue, readSortValues } from '../utils/thumbnails';
 
 export interface AppNavigationProps {
-  clearThumbnailQueue: () => void;
   refs: {
     transformWrapperRef: React.RefObject<any>;
     preloadedDataRef: React.RefObject<any>;
@@ -46,75 +46,32 @@ export interface AppNavigationProps {
 let exifLoadGeneration = 0;
 let imageSelectGeneration = 0;
 
-const EXIF_CHUNK_SIZE = 2000;
-
-const loadExifForImages = async (
-  files: ImageFile[],
-  expectedFolderPath: string | null,
-  sortKey: string,
-  setLibrary: (updater: any) => void,
-) => {
+const loadExifForImages = async (files: ImageFile[], sortKey: string, setLibrary: (updater: any) => void) => {
   const exifSortKeys = ['date_taken', 'iso', 'shutter_speed', 'aperture', 'focal_length'];
   const isExifSortActive = exifSortKeys.includes(sortKey);
   const generation = ++exifLoadGeneration;
 
-  const previousExif = useLibraryStore.getState().exifByPath;
+  const { exifByPath: previousExif, exifSortValues: previousSortValues } = useLibraryStore.getState();
   const knownExif: Record<string, Record<string, string>> = {};
+  const knownSortValues: Record<string, ExifSortValues> = {};
   for (const file of files) {
     const exif = previousExif[file.path] || file.exif;
     if (exif) knownExif[file.path] = exif;
+    const sortValues = previousSortValues[file.path];
+    if (sortValues) knownSortValues[file.path] = sortValues;
   }
-
-  if (files.length === 0) {
-    setLibrary({ imageList: files, exifByPath: knownExif });
-    return;
-  }
-
-  const paths = files.map((f: ImageFile) => f.path);
 
   if (isExifSortActive) {
-    for (let i = 0; i < paths.length; i += EXIF_CHUNK_SIZE) {
-      if (generation !== exifLoadGeneration) return;
-      const chunk = paths.slice(i, i + EXIF_CHUNK_SIZE);
-      try {
-        const chunkExif: Record<string, Record<string, string>> = await invoke(Invokes.ReadExifForPaths, {
-          paths: chunk,
-        });
-        Object.assign(knownExif, chunkExif);
-      } catch (err) {
-        console.error('Failed to read EXIF chunk:', err);
-      }
-    }
-
+    Object.assign(
+      knownSortValues,
+      await readSortValues(files.map((f) => f.path).filter((path) => !knownSortValues[path])),
+    );
     if (generation !== exifLoadGeneration) return;
-    setLibrary({ imageList: files, exifByPath: knownExif });
-  } else {
-    setLibrary({ imageList: files, exifByPath: knownExif });
-
-    setTimeout(() => {
-      const fetchExifInChunks = async () => {
-        for (let i = 0; i < paths.length; i += EXIF_CHUNK_SIZE) {
-          if (generation !== exifLoadGeneration) break;
-          if (useLibraryStore.getState().currentFolderPath !== expectedFolderPath) break;
-
-          const chunk = paths.slice(i, i + EXIF_CHUNK_SIZE);
-          try {
-            const chunkExif: Record<string, Record<string, string>> = await invoke(Invokes.ReadExifForPaths, {
-              paths: chunk,
-            });
-            if (generation !== exifLoadGeneration) break;
-            setLibrary((state: any) => ({ exifByPath: { ...state.exifByPath, ...chunkExif } }));
-          } catch (err) {
-            console.error('Failed to read EXIF chunk:', err);
-          }
-        }
-      };
-      fetchExifInChunks();
-    }, 500);
   }
+  setLibrary({ imageList: files, exifByPath: knownExif, exifSortValues: knownSortValues });
 };
 
-export function useAppNavigation({ clearThumbnailQueue, refs }: AppNavigationProps) {
+export function useAppNavigation({ refs }: AppNavigationProps) {
   const {
     transformWrapperRef,
     preloadedDataRef,
@@ -127,7 +84,10 @@ export function useAppNavigation({ clearThumbnailQueue, refs }: AppNavigationPro
     prevAdjustmentsRef,
   } = refs;
 
+  const folderRequestRef = useRef(0);
+
   const goHome = useCallback(() => {
+    ++folderRequestRef.current;
     enterLibrary();
     useLibraryStore.getState().setLibrary({
       rootPaths: [],
@@ -371,11 +331,13 @@ export function useAppNavigation({ clearThumbnailQueue, refs }: AppNavigationPro
       skipHistory = false,
     ) => {
       if (!preserveEditor && !(await confirmProjectLeave())) return;
+      const requestId = ++folderRequestRef.current;
+      const isCurrentRequest = () =>
+        folderRequestRef.current === requestId && useLibraryStore.getState().currentFolderPath === path;
       const { appSettings, handleSettingsChange } = useSettingsStore.getState();
       const { pinnedFolders } = appSettings || { pinnedFolders: [] };
       const { setLibrary, sortCriteria } = useLibraryStore.getState();
       const { setUI } = useUIStore.getState();
-      const { setProcess } = useProcessStore.getState();
       const { selectedImage, resetHistory, stashHistory, setEditor } = useEditorStore.getState();
       const libraryViewMode = appSettings?.libraryViewMode;
 
@@ -386,10 +348,8 @@ export function useAppNavigation({ clearThumbnailQueue, refs }: AppNavigationPro
       const projectPath = preserveEditor ? null : enterLibrary();
 
       if (!preserveEditor) {
-        await invoke('cancel_thumbnail_generation');
         clearThumbnailQueue();
         setLibrary({ isViewLoading: true, activeAlbumId: null, libraryScrollTop: 0 });
-        setProcess({ thumbnails: {}, mediumThumbnails: {} });
         globalImageCache.clear();
         setUI({ activeView: 'library' });
       } else {
@@ -436,6 +396,13 @@ export function useAppNavigation({ clearThumbnailQueue, refs }: AppNavigationPro
           ...(preserveEditor ? {} : { imageList: [], multiSelectedPaths: [], libraryActivePath: null }),
         });
 
+        const outermostOpened = isNewRoot
+          ? null
+          : [...newExpandedFolders]
+              .filter((folder) => !currentExpandedFolders.has(folder))
+              .reduce<string | null>((best, folder) => (!best || folder.length < best.length ? folder : best), null);
+        if (outermostOpened) loadFolderChildren(outermostOpened).catch(console.error);
+
         if (!preserveEditor && !projectPath && selectedImage) {
           debouncedSave.flush();
           stashHistory();
@@ -452,33 +419,33 @@ export function useAppNavigation({ clearThumbnailQueue, refs }: AppNavigationPro
           files = preloadedImages;
         } else {
           files = await invoke(command, { path });
-          if (useLibraryStore.getState().currentFolderPath !== path) return;
+          if (!isCurrentRequest()) return;
         }
 
         const initialRatings: Record<string, number> = {};
         files.forEach((f) => {
-          if (f.rating !== undefined) {
-            initialRatings[f.path] = f.rating;
-          }
+          if (f.rating) initialRatings[f.path] = f.rating;
         });
         setLibrary({ imageRatings: initialRatings });
 
-        await loadExifForImages(files, path, sortCriteria.key, setLibrary);
+        await loadExifForImages(files, sortCriteria.key, setLibrary);
       } catch (err) {
+        if (!isCurrentRequest()) return;
         console.error('Failed to load folder contents:', err);
         toast.error('Failed to load images from the selected folder.');
       } finally {
-        if (useLibraryStore.getState().currentFolderPath === path) {
+        if (isCurrentRequest()) {
           useLibraryStore.getState().setLibrary({ isViewLoading: false });
         }
       }
     },
-    [clearThumbnailQueue, refs],
+    [refs],
   );
 
   const handleSelectAlbum = useCallback(
     async (albumId: string, albumName: string, imagePaths: string[], preserveEditor = false, skipHistory = false) => {
       if (!preserveEditor && !(await confirmProjectLeave())) return;
+      const requestId = ++folderRequestRef.current;
       const { setLibrary, sortCriteria } = useLibraryStore.getState();
       const { setUI } = useUIStore.getState();
 
@@ -488,9 +455,8 @@ export function useAppNavigation({ clearThumbnailQueue, refs }: AppNavigationPro
 
       if (!preserveEditor) {
         enterLibrary();
-        await invoke('cancel_thumbnail_generation');
         clearThumbnailQueue();
-        setLibrary({ libraryScrollTop: 0 });
+        setLibrary({ libraryScrollTop: 0, imageList: [] });
         globalImageCache.clear();
         setUI({ activeView: 'library' });
       }
@@ -498,7 +464,9 @@ export function useAppNavigation({ clearThumbnailQueue, refs }: AppNavigationPro
       const albumFolderPath = `Album: ${albumName}`;
       const isCurrentAlbum = () => {
         const { currentFolderPath, activeAlbumId } = useLibraryStore.getState();
-        return currentFolderPath === albumFolderPath && activeAlbumId === albumId;
+        return (
+          folderRequestRef.current === requestId && currentFolderPath === albumFolderPath && activeAlbumId === albumId
+        );
       };
 
       setLibrary({
@@ -518,7 +486,7 @@ export function useAppNavigation({ clearThumbnailQueue, refs }: AppNavigationPro
 
         const initialRatings: Record<string, number> = {};
         files.forEach((f) => {
-          if (f.rating !== undefined) initialRatings[f.path] = f.rating;
+          if (f.rating) initialRatings[f.path] = f.rating;
         });
 
         setLibrary({
@@ -526,7 +494,7 @@ export function useAppNavigation({ clearThumbnailQueue, refs }: AppNavigationPro
           ...(preserveEditor ? {} : { multiSelectedPaths: [], libraryActivePath: null }),
         });
 
-        await loadExifForImages(files, albumFolderPath, sortCriteria.key, setLibrary);
+        await loadExifForImages(files, sortCriteria.key, setLibrary);
         return true;
       } catch (err) {
         console.error('Failed to load album images:', err);
@@ -538,7 +506,7 @@ export function useAppNavigation({ clearThumbnailQueue, refs }: AppNavigationPro
         }
       }
     },
-    [clearThumbnailQueue],
+    [],
   );
 
   const revisit = useCallback(

@@ -294,6 +294,7 @@
     "colors": {
       "blue": "Bleu",
       "green": "Vert",
+      "none": "Aucune étiquette",
       "orange": "Orange",
       "pink": "Rose",
       "purple": "Violet",
@@ -839,6 +840,7 @@
       "clear": "Effacer l'historique",
       "clearFailed": "Impossible d'effacer l'historique : {{err}}",
       "clearMessage": "Toutes les étapes de l'historique de cette photo seront supprimées. Les modifications actuelles et les instantanés sont conservés.",
+      "clearProjectMessage": "Toutes les étapes de l'historique de ce projet seront supprimées. Le projet lui-même reste inchangé.",
       "empty": "Aucun historique pour l'instant",
       "imported": "Modifications importées",
       "initial": "État initial",
@@ -1585,6 +1587,18 @@
       "virtualCopiesWarning_many": "{{count}} copies virtuelles non rejetées seront aussi supprimées, car leurs originaux sont rejetés.",
       "virtualCopiesWarning_other": "{{count}} copies virtuelles non rejetées seront aussi supprimées, car leurs originaux sont rejetés."
     },
+    "delete": {
+      "message_one": "Voulez-vous vraiment supprimer cette image ? Elle sera déplacée dans la corbeille. Clic droit pour plus d'options (par ex. supprimer les fichiers associés).",
+      "message_many": "Voulez-vous vraiment supprimer ces {{count}} images ? Elles seront déplacées dans la corbeille. Clic droit pour plus d'options (par ex. supprimer les fichiers associés).",
+      "message_other": "Voulez-vous vraiment supprimer ces {{count}} images ? Elles seront déplacées dans la corbeille. Clic droit pour plus d'options (par ex. supprimer les fichiers associés).",
+      "messageVirtualCopies": "Voulez-vous vraiment supprimer cette image et toutes ses copies virtuelles ? Elles seront déplacées dans la corbeille.",
+      "trashFailedTitle": "Impossible de déplacer dans la corbeille",
+      "trashFailedMessage_one": "{{count}} image ne peut pas être déplacée dans la corbeille, par exemple parce qu'elle se trouve sur un lecteur réseau. La supprimer définitivement ? Cette action est irréversible.",
+      "trashFailedMessage_many": "{{count}} images ne peuvent pas être déplacées dans la corbeille, par exemple parce qu'elles se trouvent sur un lecteur réseau. Les supprimer définitivement ? Cette action est irréversible.",
+      "trashFailedMessage_other": "{{count}} images ne peuvent pas être déplacées dans la corbeille, par exemple parce qu'elles se trouvent sur un lecteur réseau. Les supprimer définitivement ? Cette action est irréversible.",
+      "trashFailedFolderMessage": "Ce dossier ne peut pas être déplacé dans la corbeille, par exemple parce qu'il se trouve sur un lecteur réseau. Le supprimer définitivement ? Cette action est irréversible.",
+      "deletePermanently": "Supprimer définitivement"
+    },
     "search": {
       "noResults": "Aucun résultat trouvé"
     },
@@ -1646,7 +1660,6 @@
     },
     "keywording": {
       "title": "Mots-clés",
-      "menu": "Options des mots-clés",
       "none": "Aucun mot-clé",
       "placeholder": "Ajouter un mot-clé...",
       "add": "Ajouter un mot-clé",
@@ -1663,14 +1676,10 @@
       "suggest": "Suggérer des mots-clés",
       "noSuggestions": "Aucune suggestion",
       "suggestFailed": "Échec des suggestions de mots-clés : {{error}}",
-      "removeAi": "Retirer les mots-clés IA",
       "keywordSets": "Jeux de mots-clés",
       "setName": "Jeu {{number}}",
       "editSets": "Modifier les jeux de mots-clés…",
       "setShortcut": "Mot-clé {{number}} du jeu actif",
-      "aiRemoved_one": "Mots-clés IA retirés de {{count}} photo",
-      "aiRemoved_many": "Mots-clés IA retirés de {{count}} photos",
-      "aiRemoved_other": "Mots-clés IA retirés de {{count}} photos",
       "undo": {
         "added_one": "{{name}} ajouté à {{count}} photo",
         "added_many": "{{name}} ajouté à {{count}} photos",
@@ -1826,7 +1835,9 @@
       },
       "counts": {
         "roots": "Dossiers de la bibliothèque",
+        "foldersNotFound": "Dossiers de la bibliothèque introuvables",
         "images": "Photos",
+        "notFound": "Photos introuvables sur le disque",
         "virtualCopies": "Copies virtuelles",
         "rated": "Notées",
         "picks": "Retenues",
@@ -3013,7 +3024,8 @@
     "themes": {
       "dark": "Sombre",
       "grey": "Gris",
-      "light": "Clair"
+      "light": "Clair",
+      "system": "Système"
     },
     "title": "Paramètres",
     "tooltips": {
@@ -3027,7 +3039,7 @@
         "description": "Renvoie les notes, marqueurs, libellés de couleur, mots-clés et albums vers les catalogues Lightroom Classic importés.",
         "install": "Installer le module externe Lightroom…",
         "chooseFolder": "Choisir le dossier Modules de Lightroom",
-        "installed": "Module externe installé dans {{path}}",
+        "installed": "Module externe installé dans {{path}}. Il sera chargé au prochain démarrage de Lightroom.",
         "pluginMissing": "Module externe Lightroom non installé",
         "applying": "Lightroom applique les modifications…",
         "missing_one": "{{count}} photo absente de ce catalogue",
@@ -4158,8 +4170,12 @@
       "edit_one": "Modifier : {{type}}",
       "edit_many": "Modifier {{count}} éléments",
       "edit_other": "Modifier {{count}} éléments",
-      "speed": "Modifier la vitesse",
-      "transition": "Modifier la transition",
+      "speed_one": "Modifier la vitesse",
+      "speed_many": "Modifier la vitesse",
+      "speed_other": "Modifier la vitesse",
+      "transition_one": "Modifier la transition",
+      "transition_many": "Modifier la transition",
+      "transition_other": "Modifier la transition",
       "split": "Scinder",
       "join": "Joindre",
       "timeline": "Modifier la timeline",

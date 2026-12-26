@@ -294,6 +294,7 @@
     "colors": {
       "blue": "Azul",
       "green": "Verde",
+      "none": "Sem Rótulo",
       "orange": "Laranja",
       "pink": "Rosa",
       "purple": "Roxo",
@@ -839,6 +840,7 @@
       "clear": "Limpar Histórico",
       "clearFailed": "Não foi possível limpar o histórico: {{err}}",
       "clearMessage": "Todas as etapas do histórico desta foto serão excluídas. As edições atuais e os instantâneos são mantidos.",
+      "clearProjectMessage": "Todas as etapas do histórico deste projeto serão excluídas. O projeto em si permanece como está.",
       "empty": "Ainda sem histórico",
       "imported": "Edições importadas",
       "initial": "Estado Inicial",
@@ -1585,6 +1587,18 @@
       "virtualCopiesWarning_many": "{{count}} cópias virtuais não rejeitadas também serão excluídas porque seus originais estão rejeitados.",
       "virtualCopiesWarning_other": "{{count}} cópias virtuais não rejeitadas também serão excluídas porque seus originais estão rejeitados."
     },
+    "delete": {
+      "message_one": "Tem certeza de que deseja excluir esta imagem? Ela será movida para a lixeira. Clique com o botão direito para mais opções (por exemplo, excluir arquivos associados).",
+      "message_many": "Tem certeza de que deseja excluir estas {{count}} imagens? Elas serão movidas para a lixeira. Clique com o botão direito para mais opções (por exemplo, excluir arquivos associados).",
+      "message_other": "Tem certeza de que deseja excluir estas {{count}} imagens? Elas serão movidas para a lixeira. Clique com o botão direito para mais opções (por exemplo, excluir arquivos associados).",
+      "messageVirtualCopies": "Tem certeza de que deseja excluir esta imagem e todas as suas cópias virtuais? Elas serão movidas para a lixeira.",
+      "trashFailedTitle": "Não é possível mover para a lixeira",
+      "trashFailedMessage_one": "{{count}} imagem não pode ser movida para a lixeira, por exemplo porque está em uma unidade de rede. Excluí-la permanentemente? Esta ação não pode ser desfeita.",
+      "trashFailedMessage_many": "{{count}} imagens não podem ser movidas para a lixeira, por exemplo porque estão em uma unidade de rede. Excluí-las permanentemente? Esta ação não pode ser desfeita.",
+      "trashFailedMessage_other": "{{count}} imagens não podem ser movidas para a lixeira, por exemplo porque estão em uma unidade de rede. Excluí-las permanentemente? Esta ação não pode ser desfeita.",
+      "trashFailedFolderMessage": "Esta pasta não pode ser movida para a lixeira, por exemplo porque está em uma unidade de rede. Excluí-la permanentemente? Esta ação não pode ser desfeita.",
+      "deletePermanently": "Excluir permanentemente"
+    },
     "search": {
       "noResults": "Nenhum Resultado Encontrado"
     },
@@ -1646,7 +1660,6 @@
     },
     "keywording": {
       "title": "Palavras-chave",
-      "menu": "Opções de palavras-chave",
       "none": "Sem palavras-chave",
       "placeholder": "Adicionar palavra-chave...",
       "add": "Adicionar palavra-chave",
@@ -1663,14 +1676,10 @@
       "suggest": "Sugerir palavras-chave",
       "noSuggestions": "Sem sugestões",
       "suggestFailed": "As sugestões de palavras-chave falharam: {{error}}",
-      "removeAi": "Remover palavras-chave de IA",
       "keywordSets": "Conjuntos de palavras-chave",
       "setName": "Conjunto {{number}}",
       "editSets": "Editar conjuntos de palavras-chave…",
       "setShortcut": "Palavra-chave {{number}} do conjunto ativo",
-      "aiRemoved_one": "Palavras-chave de IA removidas de {{count}} foto",
-      "aiRemoved_many": "Palavras-chave de IA removidas de {{count}} fotos",
-      "aiRemoved_other": "Palavras-chave de IA removidas de {{count}} fotos",
       "undo": {
         "added_one": "{{name}} adicionado a {{count}} foto",
         "added_many": "{{name}} adicionado a {{count}} fotos",
@@ -1826,7 +1835,9 @@
       },
       "counts": {
         "roots": "Pastas da biblioteca",
+        "foldersNotFound": "Pastas da biblioteca não encontradas",
         "images": "Fotos",
+        "notFound": "Fotos não encontradas no disco",
         "virtualCopies": "Cópias virtuais",
         "rated": "Classificadas",
         "picks": "Escolhidas",
@@ -3013,7 +3024,8 @@
     "themes": {
       "dark": "Escuro",
       "grey": "Cinza",
-      "light": "Claro"
+      "light": "Claro",
+      "system": "Sistema"
     },
     "title": "Configurações",
     "tooltips": {
@@ -3027,7 +3039,7 @@
         "description": "Envia classificações, marcações, etiquetas de cor, palavras-chave e álbuns de volta aos catálogos do Lightroom Classic importados.",
         "install": "Instalar plug-in do Lightroom…",
         "chooseFolder": "Escolher a pasta Modules do Lightroom",
-        "installed": "Plug-in instalado em {{path}}",
+        "installed": "Plug-in instalado em {{path}}. Será carregado na próxima vez que o Lightroom for iniciado.",
         "pluginMissing": "Plug-in do Lightroom não instalado",
         "applying": "O Lightroom está aplicando as alterações…",
         "missing_one": "{{count}} foto fora deste catálogo",
@@ -4158,8 +4170,12 @@
       "edit_one": "Editar {{type}}",
       "edit_many": "Editar {{count}} itens",
       "edit_other": "Editar {{count}} itens",
-      "speed": "Alterar velocidade",
-      "transition": "Editar transição",
+      "speed_one": "Alterar velocidade",
+      "speed_many": "Alterar velocidade",
+      "speed_other": "Alterar velocidade",
+      "transition_one": "Editar transição",
+      "transition_many": "Editar transição",
+      "transition_other": "Editar transição",
       "split": "Dividir",
       "join": "Unir",
       "timeline": "Editar linha do tempo",

@@ -294,6 +294,7 @@
     "colors": {
       "blue": "Modrá",
       "green": "Zelená",
+      "none": "Žádný štítek",
       "orange": "Oranžová",
       "pink": "Růžová",
       "purple": "Fialová",
@@ -887,6 +888,7 @@
       "clear": "Vymazat historii",
       "clearFailed": "Historii se nepodařilo vymazat: {{err}}",
       "clearMessage": "Všechny kroky historie této fotky budou smazány. Aktuální úpravy a snímky zůstanou.",
+      "clearProjectMessage": "Všechny kroky historie tohoto projektu budou smazány. Samotný projekt zůstane beze změny.",
       "empty": "Zatím žádná historie",
       "imported": "Importované úpravy",
       "initial": "Výchozí stav",
@@ -1644,6 +1646,20 @@
       "virtualCopiesWarning_many": "{{count}} virtuální kopie, které nejsou odmítnuté, bude také smazáno, protože jejich originály jsou odmítnuté.",
       "virtualCopiesWarning_other": "{{count}} virtuálních kopií, které nejsou odmítnuté, bude také smazáno, protože jejich originály jsou odmítnuté."
     },
+    "delete": {
+      "message_one": "Opravdu chcete smazat {{count}} snímek? Soubory budou přesunuty do koše. Kliknutím pravým tlačítkem zobrazíte další možnosti (např. smazání s přidruženými soubory).",
+      "message_few": "Opravdu chcete smazat {{count}} snímky? Soubory budou přesunuty do koše. Kliknutím pravým tlačítkem zobrazíte další možnosti (např. smazání s přidruženými soubory).",
+      "message_many": "Opravdu chcete smazat {{count}} snímku? Soubory budou přesunuty do koše. Kliknutím pravým tlačítkem zobrazíte další možnosti (např. smazání s přidruženými soubory).",
+      "message_other": "Opravdu chcete smazat {{count}} snímků? Soubory budou přesunuty do koše. Kliknutím pravým tlačítkem zobrazíte další možnosti (např. smazání s přidruženými soubory).",
+      "messageVirtualCopies": "Opravdu chcete smazat tento snímek a všechny jeho virtuální kopie? Budou přesunuty do koše.",
+      "trashFailedTitle": "Nelze přesunout do koše",
+      "trashFailedMessage_one": "{{count}} snímek nelze přesunout do koše, například protože je na síťovém disku. Smazat trvale? Tuto akci nelze vrátit zpět.",
+      "trashFailedMessage_few": "{{count}} snímky nelze přesunout do koše, například protože jsou na síťovém disku. Smazat trvale? Tuto akci nelze vrátit zpět.",
+      "trashFailedMessage_many": "{{count}} snímku nelze přesunout do koše, například protože jsou na síťovém disku. Smazat trvale? Tuto akci nelze vrátit zpět.",
+      "trashFailedMessage_other": "{{count}} snímků nelze přesunout do koše, například protože jsou na síťovém disku. Smazat trvale? Tuto akci nelze vrátit zpět.",
+      "trashFailedFolderMessage": "Tuto složku nelze přesunout do koše, například protože je na síťovém disku. Smazat trvale? Tuto akci nelze vrátit zpět.",
+      "deletePermanently": "Smazat trvale"
+    },
     "search": {
       "noResults": "Nebyly nalezeny žádné výsledky"
     },
@@ -1705,7 +1721,6 @@
     },
     "keywording": {
       "title": "Klíčová slova",
-      "menu": "Možnosti klíčových slov",
       "none": "Žádná klíčová slova",
       "placeholder": "Přidat klíčové slovo...",
       "add": "Přidat klíčové slovo",
@@ -1722,15 +1737,10 @@
       "suggest": "Navrhnout klíčová slova",
       "noSuggestions": "Žádné návrhy",
       "suggestFailed": "Návrhy klíčových slov selhaly: {{error}}",
-      "removeAi": "Odebrat klíčová slova AI",
       "keywordSets": "Sady klíčových slov",
       "setName": "Sada {{number}}",
       "editSets": "Upravit sady klíčových slov…",
       "setShortcut": "Klíčové slovo {{number}} aktivní sady",
-      "aiRemoved_one": "Klíčová slova AI odebrána z {{count}} fotky",
-      "aiRemoved_few": "Klíčová slova AI odebrána ze {{count}} fotek",
-      "aiRemoved_many": "Klíčová slova AI odebrána z {{count}} fotky",
-      "aiRemoved_other": "Klíčová slova AI odebrána z {{count}} fotek",
       "undo": {
         "added_one": "{{name}} přidáno k {{count}} fotce",
         "added_few": "{{name}} přidáno ke {{count}} fotkám",
@@ -1891,7 +1901,9 @@
       },
       "counts": {
         "roots": "Složky knihovny",
+        "foldersNotFound": "Nenalezené složky knihovny",
         "images": "Fotky",
+        "notFound": "Fotky nenalezené na disku",
         "virtualCopies": "Virtuální kopie",
         "rated": "Hodnocené",
         "picks": "Vybrané",
@@ -3109,7 +3121,8 @@
     "themes": {
       "dark": "Tmavý",
       "grey": "Šedý",
-      "light": "Světlý"
+      "light": "Světlý",
+      "system": "Systémový"
     },
     "title": "Nastavení",
     "tooltips": {
@@ -3123,7 +3136,7 @@
         "description": "Odesílá hodnocení, příznaky, barevné štítky, klíčová slova a alba zpět do importovaných katalogů Lightroom Classic.",
         "install": "Nainstalovat plugin pro Lightroom…",
         "chooseFolder": "Vyberte složku Modules Lightroomu",
-        "installed": "Plugin nainstalován do {{path}}",
+        "installed": "Plugin nainstalován do {{path}}. Načte se při příštím spuštění Lightroomu.",
         "pluginMissing": "Plugin pro Lightroom není nainstalován",
         "applying": "Lightroom provádí změny…",
         "missing_one": "{{count}} fotka není v tomto katalogu",
@@ -4281,8 +4294,14 @@
       "edit_few": "Upravit {{count}} položky",
       "edit_many": "Upravit {{count}} položky",
       "edit_other": "Upravit {{count}} položek",
-      "speed": "Změnit rychlost",
-      "transition": "Upravit přechod",
+      "speed_one": "Změnit rychlost",
+      "speed_few": "Změnit rychlost",
+      "speed_many": "Změnit rychlost",
+      "speed_other": "Změnit rychlost",
+      "transition_one": "Upravit přechod",
+      "transition_few": "Upravit přechod",
+      "transition_many": "Upravit přechod",
+      "transition_other": "Upravit přechod",
       "split": "Rozdělit",
       "join": "Spojit",
       "timeline": "Upravit časovou osu",

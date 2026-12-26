@@ -195,7 +195,8 @@ fn filter(
                 0.20 + 0.56 * fraction
             } else {
                 0.64 + 0.56 * (fraction - 0.5)
-            })
+            });
+            Ok(())
         },
         |guide, _, _, threshold| {
             matcher

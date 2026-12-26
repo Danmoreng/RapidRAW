@@ -280,16 +280,6 @@ pub fn run() {
                 crate::app::storage::initialize_caches(cache_dir);
             }
 
-            {
-                let disks_app_handle = app_handle.clone();
-                std::thread::spawn(move || {
-                    let disks = sysinfo::Disks::new_with_refreshed_list()
-                        .unwrap_or_else(|_| sysinfo::Disks::new().expect("sysinfo must support this platform"));
-                    let state = disks_app_handle.state::<AppState>();
-                    *state.disks_cache.lock().unwrap() = Some(disks);
-                });
-            }
-
             if let Ok(config_dir) = app_handle.path().app_config_dir() {
                 let _ = std::fs::remove_file(config_dir.join(".gpu_init_crash_flag"));
             }
@@ -613,7 +603,6 @@ pub fn run() {
             pending_open_paths: Mutex::new(Vec::new()),
             open_generation: AtomicUsize::new(0),
             pending_edit_session: Mutex::new(None),
-            thumbnail_cancellation_token: Arc::new(AtomicBool::new(false)),
             thumbnail_progress: Mutex::new(ThumbnailProgressTracker { total: 0, completed: 0 }),
             preview_worker_tx: Mutex::new(None),
             analytics_worker_tx: Mutex::new(None),
@@ -638,8 +627,6 @@ pub fn run() {
             thumbnail_manager: ThumbnailManager::new(),
             memory_budget: crate::app::memory_budget::MemoryBudget::from_total_ram(0.6),
             metadata_manager: MetadataManager::new(),
-            disks_cache: Mutex::new(None),
-            disks_cache_refreshing: AtomicBool::new(false),
             camera_session: Mutex::new(integrations::tethering::CameraSession::new()),
             viewer: Mutex::new(ViewerState {
                 background: render::gpu::display::DisplayTransform::default().bg_secondary,
@@ -675,7 +662,6 @@ pub fn run() {
             render::commands::get_image_dimensions,
             platform::main_window::frontend_ready,
             platform::haptics::haptic,
-            library::thumbnails::cancel_thumbnail_generation,
             render::commands::update_wgpu_transform,
             render::commands::release_original_preview,
             platform::viewer_window::open_viewer_window,
@@ -743,6 +729,7 @@ pub fn run() {
             library::listing::update_exif_fields,
             library::listing::get_supported_file_types,
             library::listing::read_exif_for_paths,
+            library::listing::read_sort_values,
             library::listing::list_images_in_dir,
             library::listing::list_images_recursive,
             library::folders::get_folder_tree,
@@ -810,7 +797,6 @@ pub fn run() {
             library::history::snapshot_to_virtual_copy,
             library::tagging::clear_ai_tags,
             library::tagging::clear_all_tags,
-            library::tagging::remove_ai_keywords,
             library::tagging::add_keywords_for_paths,
             library::tagging::remove_keywords_for_paths,
             catalog::background::note_user_activity,
@@ -821,6 +807,7 @@ pub fn run() {
             catalog::facets::library_list,
             catalog::facets::library_counts,
             catalog::facets::library_facets,
+            catalog::facets::library_facet_kinds,
             catalog::facets::library_complete,
             catalog::keywords::keyword_tree,
             catalog::keywords::keyword_create,
@@ -873,6 +860,7 @@ pub fn run() {
             video::commands::video_ffmpeg_version,
             video::encoders::video_encoders,
             video::commands::video_probe,
+            video::commands::video_existing_files,
             video::commands::video_seek,
             video::commands::video_filmstrip,
             video::commands::video_waveform,
@@ -890,6 +878,8 @@ pub fn run() {
             video::captions::video_write_subtitles,
             video::project_files::video_save_project,
             video::project_files::video_project_saved,
+            video::history::video_history_load,
+            video::history::video_history_save,
             video::project_files::video_load_project,
             video::project_files::video_recent_projects,
             video::project_files::video_remove_recent_project,
@@ -951,6 +941,7 @@ pub fn run() {
                     video::project_files::finish_writes();
                     metadata::xmp::flush_pending();
                     catalog::index::flush();
+                    metadata::exif_cache::flush_all_dirty_caches();
                     let code = resolve_exit_code(code, process_exit_code());
                     render::gpu::fallback::abandon_attempt();
 
@@ -965,6 +956,7 @@ pub fn run() {
                     video::project_files::finish_writes();
                     metadata::xmp::flush_pending();
                     catalog::index::flush();
+                    metadata::exif_cache::flush_all_dirty_caches();
                     let code = process_exit_code();
                     render::gpu::fallback::abandon_attempt();
 

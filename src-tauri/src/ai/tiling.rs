@@ -102,7 +102,7 @@ fn run_tiled(
     scale: u32,
     output: Option<&str>,
     check_cancel: &(dyn Fn() -> Result<()> + Sync),
-    on_progress: &dyn Fn(f32),
+    on_progress: &(dyn Fn(f32) -> bool + Sync),
 ) -> Result<Rgb32FImage> {
     let s = scale as usize;
     let (width, height) = (img.width() as usize, img.height() as usize);
@@ -129,9 +129,12 @@ fn run_tiled(
         let (sender, receiver) = std::sync::mpsc::sync_channel::<Result<Array4<f32>>>(1);
         let origins_ref = &origins;
         scope.spawn(move || {
-            for &(y0, x0) in origins_ref {
+            for (i, &(y0, x0)) in origins_ref.iter().enumerate() {
                 let tile = (|| -> Result<Array4<f32>> {
                     check_cancel()?;
+                    if !on_progress(i as f32 / total as f32) {
+                        return Err(anyhow::anyhow!("Generation was cancelled"));
+                    }
                     let crop = extract_tile_mirror(img, x0, y0, params.cs);
                     let t_input = Tensor::from_array(crop)?;
                     let mut sess = session.lock().unwrap();
@@ -159,9 +162,8 @@ fn run_tiled(
             }
         });
 
-        for (i, (&(y0, x0), tile)) in origins.iter().zip(receiver).enumerate() {
+        for (&(y0, x0), tile) in origins.iter().zip(receiver) {
             check_cancel()?;
-            on_progress(i as f32 / total as f32);
             let tile = tile?;
             let (tile_h, tile_w) = (tile.dim().2, tile.dim().3);
             if tile_h < params.cs * s || tile_w < params.cs * s {
@@ -228,7 +230,7 @@ pub fn run_ai_denoise(
     session: &Mutex<Session>,
     output: Option<&str>,
     check_cancel: &(dyn Fn() -> Result<()> + Sync),
-    on_progress: &dyn Fn(f32),
+    on_progress: &(dyn Fn(f32) -> bool + Sync),
 ) -> Result<Rgb32FImage> {
     run_tiled(rgb_img, session, DENOISE_TILE, 1, output, check_cancel, on_progress)
 }
@@ -237,7 +239,7 @@ pub fn run_ai_upscale(
     rgb_img: &Rgb32FImage,
     session: &Mutex<Session>,
     scale: u32,
-    on_progress: &dyn Fn(f32),
+    on_progress: &(dyn Fn(f32) -> bool + Sync),
 ) -> Result<Rgb32FImage> {
     run_tiled(rgb_img, session, UPSCALE_TILE, scale, Some("output"), &|| Ok(()), on_progress)
 }
@@ -245,7 +247,7 @@ pub fn run_ai_upscale(
 pub fn run_ai_shake_reduction(
     rgb_img: &Rgb32FImage,
     session: &Mutex<Session>,
-    on_progress: &dyn Fn(f32),
+    on_progress: &(dyn Fn(f32) -> bool + Sync),
 ) -> Result<Rgb32FImage> {
     run_tiled(rgb_img, session, SHAKE_REDUCTION_TILE, 1, Some("output"), &|| Ok(()), on_progress)
 }

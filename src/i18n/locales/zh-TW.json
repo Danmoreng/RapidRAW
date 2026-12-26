@@ -294,6 +294,7 @@
     "colors": {
       "blue": "藍色",
       "green": "綠色",
+      "none": "無標籤",
       "orange": "橙色",
       "pink": "粉色",
       "purple": "紫色",
@@ -791,6 +792,7 @@
       "clear": "清除歷史記錄",
       "clearFailed": "無法清除歷史記錄：{{err}}",
       "clearMessage": "將刪除此照片的所有歷史步驟。目前的編輯和快照會保留。",
+      "clearProjectMessage": "將刪除此專案的所有歷史步驟。專案本身保持不變。",
       "empty": "尚無歷史記錄",
       "imported": "匯入的編輯",
       "initial": "初始狀態",
@@ -1526,6 +1528,16 @@
       "virtualCopiesWarning_one": "由於原始影像已被拒絕，{{count}} 個未被拒絕的虛擬副本也將被刪除。",
       "virtualCopiesWarning_other": "由於原始影像已被拒絕，{{count}} 個未被拒絕的虛擬副本也將被刪除。"
     },
+    "delete": {
+      "message_one": "確定要刪除這張影像嗎？它將被移至資源回收筒。按右鍵可查看更多選項（例如刪除關聯檔案）。",
+      "message_other": "確定要刪除這 {{count}} 張影像嗎？它們將被移至資源回收筒。按右鍵可查看更多選項（例如刪除關聯檔案）。",
+      "messageVirtualCopies": "確定要刪除這張影像及其所有虛擬副本嗎？它們將被移至資源回收筒。",
+      "trashFailedTitle": "無法移至資源回收筒",
+      "trashFailedMessage_one": "{{count}} 張影像無法移至資源回收筒（例如位於網路磁碟機上）。要永久刪除嗎？此操作無法復原。",
+      "trashFailedMessage_other": "{{count}} 張影像無法移至資源回收筒（例如位於網路磁碟機上）。要永久刪除嗎？此操作無法復原。",
+      "trashFailedFolderMessage": "此資料夾無法移至資源回收筒（例如位於網路磁碟機上）。要永久刪除嗎？此操作無法復原。",
+      "deletePermanently": "永久刪除"
+    },
     "search": {
       "noResults": "未找到結果"
     },
@@ -1587,7 +1599,6 @@
     },
     "keywording": {
       "title": "關鍵字",
-      "menu": "關鍵字選項",
       "none": "無關鍵字",
       "placeholder": "新增關鍵字...",
       "add": "新增關鍵字",
@@ -1604,12 +1615,10 @@
       "suggest": "建議關鍵字",
       "noSuggestions": "沒有建議",
       "suggestFailed": "關鍵字建議失敗：{{error}}",
-      "removeAi": "移除 AI 關鍵字",
       "keywordSets": "關鍵字集",
       "setName": "關鍵字集 {{number}}",
       "editSets": "編輯關鍵字集…",
       "setShortcut": "目前關鍵字集的第 {{number}} 個關鍵字",
-      "aiRemoved_other": "已從 {{count}} 張照片移除 AI 關鍵字",
       "undo": {
         "added_other": "已為 {{count}} 張照片加入 {{name}}",
         "removed_other": "已從 {{count}} 張照片移除 {{name}}",
@@ -1755,7 +1764,9 @@
       },
       "counts": {
         "roots": "圖庫資料夾",
+        "foldersNotFound": "找不到的圖庫資料夾",
         "images": "照片",
+        "notFound": "磁碟上找不到的照片",
         "virtualCopies": "虛擬拷貝",
         "rated": "已評星",
         "picks": "留用",
@@ -2893,7 +2904,8 @@
     "themes": {
       "dark": "深色",
       "grey": "灰色",
-      "light": "淺色"
+      "light": "淺色",
+      "system": "跟隨系統"
     },
     "title": "設定",
     "tooltips": {
@@ -2907,7 +2919,7 @@
         "description": "將評分、標記、色彩標籤、關鍵字和相簿傳回已匯入的 Lightroom Classic 目錄。",
         "install": "安裝 Lightroom 外掛程式…",
         "chooseFolder": "選擇 Lightroom 的 Modules 資料夾",
-        "installed": "外掛程式已安裝至 {{path}}",
+        "installed": "外掛程式已安裝至 {{path}}。下次啟動 Lightroom 時會載入。",
         "pluginMissing": "未安裝 Lightroom 外掛程式",
         "applying": "Lightroom 正在套用變更…",
         "missing_other": "{{count}} 張相片不在此目錄中",
@@ -4007,8 +4019,8 @@
       "trim_other": "修剪 {{count}} 個項目",
       "edit_one": "編輯{{type}}",
       "edit_other": "編輯 {{count}} 個項目",
-      "speed": "變更速度",
-      "transition": "編輯轉場",
+      "speed_other": "變更速度",
+      "transition_other": "編輯轉場",
       "split": "分割",
       "join": "合併",
       "timeline": "編輯時間軸",

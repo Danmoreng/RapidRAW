@@ -15,7 +15,7 @@ use anyhow::{Context, Result, anyhow, ensure};
 use half::f16;
 use image::{DynamicImage, ImageFormat};
 use rawler::decoders::{Orientation, RawDecodeParams};
-use rawler::formats::bmff::{Bmff, BoxHeader};
+use rawler::formats::bmff::Bmff;
 use rawler::formats::tiff::{IFD, Value, reader::TiffReader};
 use rawler::rawsource::RawSource;
 use rawler::tags::ExifTag;
@@ -70,12 +70,6 @@ pub(crate) struct RawFrame {
 
 pub(crate) type DecodeRequest = Arc<AtomicUsize>;
 
-// Canon's reduced JPEG precedes the sensor data in the PRVW vendor box.
-// The layout is also used by Rawler's find_prvw_jpeg in the CR3 decoder.
-const CANON_PREVIEW_UUID: [u8; 16] = [
-    0xea, 0xf4, 0x2b, 0x5e, 0x1c, 0x98, 0x4b, 0x88, 0xb9, 0xfb, 0xb7, 0xdc, 0x40, 0x6e, 0x4d, 0x16,
-];
-
 fn read_reduced_cr3_preview(path: &Path) -> Option<DynamicImage> {
     if std::env::var("RAWLER_IGNORE_PREVIEWS")
         .ok()
@@ -92,12 +86,15 @@ fn read_reduced_cr3_preview(path: &Path) -> Option<DynamicImage> {
         .into_iter()
         .find_map(cr3_orientation)
         .unwrap_or(Orientation::Normal);
-    let vendor = bmff.vendor.iter().map(|item| &item.header).find(|header| {
-        header.uuid
-            .as_ref()
-            .is_some_and(|uuid| uuid.as_bytes() == &CANON_PREVIEW_UUID)
-    })?;
-    let preview = read_cr3_preview_jpeg(&mut file, vendor, length)?;
+    let preview = bmff.cr3preview?.prvw?;
+    let size = u64::from(preview.jpeg_len);
+    if size == 0 || size > 16 * 1024 * 1024 || preview.jpeg_offset.checked_add(size)? > length {
+        return None;
+    }
+    file.seek(SeekFrom::Start(preview.jpeg_offset)).ok()?;
+    let mut jpeg = vec![0; size as usize];
+    file.read_exact(&mut jpeg).ok()?;
+    let preview = image::load_from_memory_with_format(&jpeg, ImageFormat::Jpeg).ok()?;
     Some(apply_orientation(preview, orientation))
 }
 
@@ -106,38 +103,6 @@ fn cr3_orientation(ifd: &IFD) -> Option<Orientation> {
         Value::Short(values) => values.first().copied().and_then(Orientation::from_u16),
         _ => None,
     }
-}
-
-fn read_cr3_preview_jpeg(
-    file: &mut BufReader<File>,
-    vendor: &BoxHeader,
-    length: u64,
-) -> Option<DynamicImage> {
-    const MAX_PREVIEW_BYTES: u64 = 16 * 1024 * 1024;
-    let start = vendor.offset.checked_add(vendor.header_len)?.checked_add(8)?;
-    let end = vendor.offset.checked_add(vendor.size)?.min(length);
-    let mut header = [0; 24];
-    let jpeg_start = start.checked_add(header.len() as u64)?;
-    if jpeg_start > end {
-        return None;
-    }
-    file.seek(SeekFrom::Start(start)).ok()?;
-    file.read_exact(&mut header).ok()?;
-    if &header[4..8] != b"PRVW" {
-        return None;
-    }
-    let preview_length = u64::from(u32::from_be_bytes(header[..4].try_into().ok()?));
-    let jpeg_length = u64::from(u32::from_be_bytes(header[20..24].try_into().ok()?));
-    if jpeg_length == 0
-        || jpeg_length > MAX_PREVIEW_BYTES
-        || start.checked_add(preview_length)? > end
-        || jpeg_length > preview_length.checked_sub(header.len() as u64)?
-    {
-        return None;
-    }
-    let mut jpeg = vec![0; jpeg_length as usize];
-    file.read_exact(&mut jpeg).ok()?;
-    image::load_from_memory_with_format(&jpeg, ImageFormat::Jpeg).ok()
 }
 
 fn read_legacy_raw_preview(path: &Path) -> Result<DynamicImage> {

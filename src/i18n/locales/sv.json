@@ -294,6 +294,7 @@
     "colors": {
       "blue": "Blå",
       "green": "Grön",
+      "none": "Ingen etikett",
       "orange": "Orange",
       "pink": "Rosa",
       "purple": "Lila",
@@ -791,6 +792,7 @@
       "clear": "Rensa historik",
       "clearFailed": "Kunde inte rensa historiken: {{err}}",
       "clearMessage": "Alla historiksteg för det här fotot raderas. De aktuella redigeringarna och ögonblicksbilderna finns kvar.",
+      "clearProjectMessage": "Alla historiksteg för det här projektet raderas. Själva projektet förblir oförändrat.",
       "empty": "Ingen historik än",
       "imported": "Importerade redigeringar",
       "initial": "Ursprungligt läge",
@@ -1526,6 +1528,16 @@
       "virtualCopiesWarning_one": "Även {{count}} virtuell kopia som inte är bortvald raderas eftersom dess original är bortvalt.",
       "virtualCopiesWarning_other": "Även {{count}} virtuella kopior som inte är bortvalda raderas eftersom deras original är bortvalda."
     },
+    "delete": {
+      "message_one": "Vill du verkligen radera den här bilden? Den flyttas till papperskorgen. Högerklicka för fler alternativ (t.ex. radera tillhörande filer).",
+      "message_other": "Vill du verkligen radera dessa {{count}} bilder? De flyttas till papperskorgen. Högerklicka för fler alternativ (t.ex. radera tillhörande filer).",
+      "messageVirtualCopies": "Vill du verkligen radera den här bilden och alla dess virtuella kopior? De flyttas till papperskorgen.",
+      "trashFailedTitle": "Kan inte flytta till papperskorgen",
+      "trashFailedMessage_one": "{{count}} bild kan inte flyttas till papperskorgen, till exempel för att den ligger på en nätverksenhet. Radera den permanent? Detta kan inte ångras.",
+      "trashFailedMessage_other": "{{count}} bilder kan inte flyttas till papperskorgen, till exempel för att de ligger på en nätverksenhet. Radera dem permanent? Detta kan inte ångras.",
+      "trashFailedFolderMessage": "Den här mappen kan inte flyttas till papperskorgen, till exempel för att den ligger på en nätverksenhet. Radera den permanent? Detta kan inte ångras.",
+      "deletePermanently": "Radera permanent"
+    },
     "search": {
       "noResults": "Inga resultat hittades"
     },
@@ -1587,7 +1599,6 @@
     },
     "keywording": {
       "title": "Nyckelord",
-      "menu": "Alternativ för nyckelord",
       "none": "Inga nyckelord",
       "placeholder": "Lägg till nyckelord...",
       "add": "Lägg till nyckelord",
@@ -1604,13 +1615,10 @@
       "suggest": "Föreslå nyckelord",
       "noSuggestions": "Inga förslag",
       "suggestFailed": "Förslag på nyckelord misslyckades: {{error}}",
-      "removeAi": "Ta bort AI-nyckelord",
       "keywordSets": "Nyckelordsuppsättningar",
       "setName": "Uppsättning {{number}}",
       "editSets": "Redigera nyckelordsuppsättningar…",
       "setShortcut": "Nyckelord {{number}} i den aktiva uppsättningen",
-      "aiRemoved_one": "AI-nyckelord borttagna från {{count}} foto",
-      "aiRemoved_other": "AI-nyckelord borttagna från {{count}} foton",
       "undo": {
         "added_one": "{{name}} tillagt på {{count}} foto",
         "added_other": "{{name}} tillagt på {{count}} foton",
@@ -1761,7 +1769,9 @@
       },
       "counts": {
         "roots": "Biblioteksmappar",
+        "foldersNotFound": "Biblioteksmappar som inte hittades",
         "images": "Foton",
+        "notFound": "Foton som inte hittades på disken",
         "virtualCopies": "Virtuella kopior",
         "rated": "Betygsatta",
         "picks": "Utvalda",
@@ -2917,7 +2927,8 @@
     "themes": {
       "dark": "Mörkt",
       "grey": "Grått",
-      "light": "Ljust"
+      "light": "Ljust",
+      "system": "System"
     },
     "title": "Inställningar",
     "tooltips": {
@@ -2931,7 +2942,7 @@
         "description": "Skickar betyg, flaggor, färgetiketter, nyckelord och album tillbaka till importerade Lightroom Classic-kataloger.",
         "install": "Installera Lightroom-plugin…",
         "chooseFolder": "Välj Lightrooms Modules-mapp",
-        "installed": "Pluginet installerades i {{path}}",
+        "installed": "Pluginet installerades i {{path}}. Det läses in nästa gång Lightroom startas.",
         "pluginMissing": "Lightroom-pluginet är inte installerat",
         "applying": "Lightroom tillämpar ändringar…",
         "missing_one": "{{count}} foto finns inte i den här katalogen",
@@ -4035,8 +4046,10 @@
       "trim_other": "Trimma {{count}} objekt",
       "edit_one": "Redigera {{type}}",
       "edit_other": "Redigera {{count}} objekt",
-      "speed": "Ändra hastighet",
-      "transition": "Redigera övergång",
+      "speed_one": "Ändra hastighet",
+      "speed_other": "Ändra hastighet",
+      "transition_one": "Redigera övergång",
+      "transition_other": "Redigera övergång",
       "split": "Dela",
       "join": "Sammanfoga",
       "timeline": "Redigera tidslinje",

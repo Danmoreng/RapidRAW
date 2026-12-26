@@ -294,6 +294,7 @@
     "colors": {
       "blue": "파랑",
       "green": "초록",
+      "none": "레이블 없음",
       "orange": "주황",
       "pink": "분홍",
       "purple": "보라",
@@ -791,6 +792,7 @@
       "clear": "기록 지우기",
       "clearFailed": "기록을 지우지 못했습니다: {{err}}",
       "clearMessage": "이 사진의 모든 기록 단계가 삭제됩니다. 현재 편집과 스냅숏은 유지됩니다.",
+      "clearProjectMessage": "이 프로젝트의 모든 기록 단계가 삭제됩니다. 프로젝트 자체는 그대로 유지됩니다.",
       "empty": "아직 기록이 없습니다",
       "imported": "가져온 편집",
       "initial": "초기 상태",
@@ -1526,6 +1528,16 @@
       "virtualCopiesWarning_one": "원본이 거부되었기 때문에 거부되지 않은 가상 복사본 {{count}}개도 삭제됩니다.",
       "virtualCopiesWarning_other": "원본이 거부되었기 때문에 거부되지 않은 가상 복사본 {{count}}개도 삭제됩니다."
     },
+    "delete": {
+      "message_one": "이 이미지를 삭제하시겠습니까? 휴지통으로 이동됩니다. 마우스 오른쪽 버튼을 클릭하면 더 많은 옵션(예: 연결된 파일 삭제)을 사용할 수 있습니다.",
+      "message_other": "이 이미지 {{count}}개를 삭제하시겠습니까? 휴지통으로 이동됩니다. 마우스 오른쪽 버튼을 클릭하면 더 많은 옵션(예: 연결된 파일 삭제)을 사용할 수 있습니다.",
+      "messageVirtualCopies": "이 이미지와 모든 가상 복사본을 삭제하시겠습니까? 휴지통으로 이동됩니다.",
+      "trashFailedTitle": "휴지통으로 이동할 수 없음",
+      "trashFailedMessage_one": "이미지 {{count}}개를 휴지통으로 이동할 수 없습니다(예: 네트워크 드라이브에 있는 경우). 영구적으로 삭제하시겠습니까? 이 작업은 되돌릴 수 없습니다.",
+      "trashFailedMessage_other": "이미지 {{count}}개를 휴지통으로 이동할 수 없습니다(예: 네트워크 드라이브에 있는 경우). 영구적으로 삭제하시겠습니까? 이 작업은 되돌릴 수 없습니다.",
+      "trashFailedFolderMessage": "이 폴더를 휴지통으로 이동할 수 없습니다(예: 네트워크 드라이브에 있는 경우). 영구적으로 삭제하시겠습니까? 이 작업은 되돌릴 수 없습니다.",
+      "deletePermanently": "영구 삭제"
+    },
     "search": {
       "noResults": "결과를 찾을 수 없습니다"
     },
@@ -1587,7 +1599,6 @@
     },
     "keywording": {
       "title": "키워드",
-      "menu": "키워드 옵션",
       "none": "키워드 없음",
       "placeholder": "키워드 추가...",
       "add": "키워드 추가",
@@ -1604,12 +1615,10 @@
       "suggest": "키워드 제안",
       "noSuggestions": "제안 없음",
       "suggestFailed": "키워드 제안 실패: {{error}}",
-      "removeAi": "AI 키워드 제거",
       "keywordSets": "키워드 세트",
       "setName": "세트 {{number}}",
       "editSets": "키워드 세트 편집…",
       "setShortcut": "활성 세트의 키워드 {{number}}",
-      "aiRemoved_other": "사진 {{count}}장에서 AI 키워드를 제거했습니다",
       "undo": {
         "added_other": "사진 {{count}}장에 {{name}}을(를) 추가했습니다",
         "removed_other": "사진 {{count}}장에서 {{name}}을(를) 제거했습니다",
@@ -1755,7 +1764,9 @@
       },
       "counts": {
         "roots": "라이브러리 폴더",
+        "foldersNotFound": "찾을 수 없는 라이브러리 폴더",
         "images": "사진",
+        "notFound": "디스크에서 찾을 수 없는 사진",
         "virtualCopies": "가상 사본",
         "rated": "별점 있음",
         "picks": "선택됨",
@@ -2893,7 +2904,8 @@
     "themes": {
       "dark": "다크",
       "grey": "그레이",
-      "light": "라이트"
+      "light": "라이트",
+      "system": "시스템"
     },
     "title": "설정",
     "tooltips": {
@@ -2907,7 +2919,7 @@
         "description": "평점, 플래그, 색상 라벨, 키워드, 앨범을 가져온 Lightroom Classic 카탈로그로 다시 보냅니다.",
         "install": "Lightroom 플러그인 설치…",
         "chooseFolder": "Lightroom Modules 폴더 선택",
-        "installed": "{{path}}에 플러그인 설치됨",
+        "installed": "{{path}}에 플러그인 설치됨. 다음에 Lightroom을 시작할 때 로드됩니다.",
         "pluginMissing": "Lightroom 플러그인이 설치되지 않음",
         "applying": "Lightroom에서 변경 사항을 적용하는 중…",
         "missing_other": "이 카탈로그에 없는 사진 {{count}}장",
@@ -4007,8 +4019,8 @@
       "trim_other": "항목 {{count}}개 트리밍",
       "edit_one": "{{type}} 편집",
       "edit_other": "항목 {{count}}개 편집",
-      "speed": "속도 변경",
-      "transition": "전환 효과 편집",
+      "speed_other": "속도 변경",
+      "transition_other": "전환 효과 편집",
       "split": "분할",
       "join": "결합",
       "timeline": "타임라인 편집",

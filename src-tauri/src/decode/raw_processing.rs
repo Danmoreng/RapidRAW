@@ -304,17 +304,16 @@ pub(crate) fn develop_raw_image_with_lens_tca(
             );
             (None, image)
         } else {
-            let (radius, image) = rayon::join(
-                || mosaic.blur_radius(),
-                || {
-                    mosaic.develop(
-                        mosaic_crop(&raw_image, mosaic.domain()),
-                        &finish,
-                        lens_tca,
-                        check_cancel,
-                    )
-                },
-            );
+            let mut radius = None;
+            let image = rayon::in_place_scope(|scope| {
+                scope.spawn(|_| radius = mosaic.blur_radius());
+                mosaic.develop(
+                    mosaic_crop(&raw_image, mosaic.domain()),
+                    &finish,
+                    lens_tca,
+                    check_cancel,
+                )
+            });
             (radius, image?)
         };
         let capture = Capture {

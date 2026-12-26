@@ -294,6 +294,7 @@
     "colors": {
       "blue": "Blau",
       "green": "Verd",
+      "none": "Sense etiqueta",
       "orange": "Taronja",
       "pink": "Rosa",
       "purple": "Púrpura",
@@ -839,6 +840,7 @@
       "clear": "Esborrar l'historial",
       "clearFailed": "No s'ha pogut esborrar l'historial: {{err}}",
       "clearMessage": "S'eliminaran tots els passos de l'historial d'aquesta foto. Les edicions actuals i les instantànies es conserven.",
+      "clearProjectMessage": "S'eliminaran tots els passos de l'historial d'aquest projecte. El projecte es queda tal com està.",
       "empty": "Encara no hi ha historial",
       "imported": "Edicions importades",
       "initial": "Estat inicial",
@@ -1585,6 +1587,18 @@
       "virtualCopiesWarning_many": "També s'eliminaran {{count}} còpies virtuals no rebutjades perquè els seus originals estan rebutjats.",
       "virtualCopiesWarning_other": "També s'eliminaran {{count}} còpies virtuals no rebutjades perquè els seus originals estan rebutjats."
     },
+    "delete": {
+      "message_one": "Segur que voleu eliminar aquesta imatge? Es mourà a la paperera. Feu clic amb el botó dret per a més opcions (p. ex., eliminar els fitxers associats).",
+      "message_many": "Segur que voleu eliminar aquestes {{count}} imatges? Es mouran a la paperera. Feu clic amb el botó dret per a més opcions (p. ex., eliminar els fitxers associats).",
+      "message_other": "Segur que voleu eliminar aquestes {{count}} imatges? Es mouran a la paperera. Feu clic amb el botó dret per a més opcions (p. ex., eliminar els fitxers associats).",
+      "messageVirtualCopies": "Segur que voleu eliminar aquesta imatge i totes les seves còpies virtuals? Es mouran a la paperera.",
+      "trashFailedTitle": "No es pot moure a la paperera",
+      "trashFailedMessage_one": "{{count}} imatge no es pot moure a la paperera, per exemple perquè és en una unitat de xarxa. Voleu eliminar-la permanentment? Aquesta acció no es pot desfer.",
+      "trashFailedMessage_many": "{{count}} imatges no es poden moure a la paperera, per exemple perquè són en una unitat de xarxa. Voleu eliminar-les permanentment? Aquesta acció no es pot desfer.",
+      "trashFailedMessage_other": "{{count}} imatges no es poden moure a la paperera, per exemple perquè són en una unitat de xarxa. Voleu eliminar-les permanentment? Aquesta acció no es pot desfer.",
+      "trashFailedFolderMessage": "Aquesta carpeta no es pot moure a la paperera, per exemple perquè és en una unitat de xarxa. Voleu eliminar-la permanentment? Aquesta acció no es pot desfer.",
+      "deletePermanently": "Elimina permanentment"
+    },
     "search": {
       "noResults": "No s'han trobat resultats"
     },
@@ -1646,7 +1660,6 @@
     },
     "keywording": {
       "title": "Paraules clau",
-      "menu": "Opcions de paraules clau",
       "none": "Sense paraules clau",
       "placeholder": "Afegeix una paraula clau...",
       "add": "Afegeix una paraula clau",
@@ -1663,14 +1676,10 @@
       "suggest": "Suggereix paraules clau",
       "noSuggestions": "Cap suggeriment",
       "suggestFailed": "Els suggeriments de paraules clau han fallat: {{error}}",
-      "removeAi": "Treu les paraules clau d’IA",
       "keywordSets": "Conjunts de paraules clau",
       "setName": "Conjunt {{number}}",
       "editSets": "Edita els conjunts de paraules clau…",
       "setShortcut": "Paraula clau {{number}} del conjunt actiu",
-      "aiRemoved_one": "Paraules clau d’IA tretes de {{count}} foto",
-      "aiRemoved_many": "Paraules clau d’IA tretes de {{count}} fotos",
-      "aiRemoved_other": "Paraules clau d’IA tretes de {{count}} fotos",
       "undo": {
         "added_one": "S'ha afegit {{name}} a {{count}} foto",
         "added_many": "S'ha afegit {{name}} a {{count}} fotos",
@@ -1826,7 +1835,9 @@
       },
       "counts": {
         "roots": "Carpetes de la biblioteca",
+        "foldersNotFound": "Carpetes de la biblioteca no trobades",
         "images": "Fotos",
+        "notFound": "Fotos no trobades al disc",
         "virtualCopies": "Còpies virtuals",
         "rated": "Valorades",
         "picks": "Seleccionades",
@@ -3013,7 +3024,8 @@
     "themes": {
       "dark": "Fosc",
       "grey": "Gris",
-      "light": "Clar"
+      "light": "Clar",
+      "system": "Sistema"
     },
     "title": "Configuració",
     "tooltips": {
@@ -3027,7 +3039,7 @@
         "description": "Envia puntuacions, marques, etiquetes de color, paraules clau i àlbums als catàlegs de Lightroom Classic importats.",
         "install": "Instal·la el connector de Lightroom…",
         "chooseFolder": "Tria la carpeta Modules de Lightroom",
-        "installed": "Connector instal·lat a {{path}}",
+        "installed": "Connector instal·lat a {{path}}. Es carregarà la propera vegada que s'iniciï Lightroom.",
         "pluginMissing": "El connector de Lightroom no està instal·lat",
         "applying": "Lightroom està aplicant els canvis…",
         "missing_one": "{{count}} foto no és en aquest catàleg",
@@ -4158,8 +4170,12 @@
       "edit_one": "Editar: {{type}}",
       "edit_many": "Editar {{count}} elements",
       "edit_other": "Editar {{count}} elements",
-      "speed": "Canviar la velocitat",
-      "transition": "Editar la transició",
+      "speed_one": "Canviar la velocitat",
+      "speed_many": "Canviar la velocitat",
+      "speed_other": "Canviar la velocitat",
+      "transition_one": "Editar la transició",
+      "transition_many": "Editar la transició",
+      "transition_other": "Editar la transició",
       "split": "Dividir",
       "join": "Unir",
       "timeline": "Editar la línia de temps",

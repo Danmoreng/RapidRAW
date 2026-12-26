@@ -294,6 +294,7 @@
     "colors": {
       "blue": "Blu",
       "green": "Verde",
+      "none": "Nessuna Etichetta",
       "orange": "Arancione",
       "pink": "Rosa",
       "purple": "Viola",
@@ -839,6 +840,7 @@
       "clear": "Cancella Cronologia",
       "clearFailed": "Impossibile cancellare la cronologia: {{err}}",
       "clearMessage": "Tutti i passaggi della cronologia di questa foto verranno eliminati. Le modifiche attuali e le istantanee restano.",
+      "clearProjectMessage": "Tutti i passaggi della cronologia di questo progetto verranno eliminati. Il progetto resta invariato.",
       "empty": "Nessuna cronologia",
       "imported": "Modifiche importate",
       "initial": "Stato iniziale",
@@ -1585,6 +1587,18 @@
       "virtualCopiesWarning_many": "Verranno eliminate anche {{count}} copie virtuali non rifiutate perché i loro originali sono rifiutati.",
       "virtualCopiesWarning_other": "Verranno eliminate anche {{count}} copie virtuali non rifiutate perché i loro originali sono rifiutati."
     },
+    "delete": {
+      "message_one": "Vuoi davvero eliminare questa immagine? Verrà spostata nel cestino. Fai clic destro per altre opzioni (ad es. eliminare i file associati).",
+      "message_many": "Vuoi davvero eliminare queste {{count}} immagini? Verranno spostate nel cestino. Fai clic destro per altre opzioni (ad es. eliminare i file associati).",
+      "message_other": "Vuoi davvero eliminare queste {{count}} immagini? Verranno spostate nel cestino. Fai clic destro per altre opzioni (ad es. eliminare i file associati).",
+      "messageVirtualCopies": "Vuoi davvero eliminare questa immagine e tutte le sue copie virtuali? Verranno spostate nel cestino.",
+      "trashFailedTitle": "Impossibile spostare nel cestino",
+      "trashFailedMessage_one": "{{count}} immagine non può essere spostata nel cestino, ad esempio perché si trova su un'unità di rete. Eliminarla definitivamente? L'operazione non può essere annullata.",
+      "trashFailedMessage_many": "{{count}} immagini non possono essere spostate nel cestino, ad esempio perché si trovano su un'unità di rete. Eliminarle definitivamente? L'operazione non può essere annullata.",
+      "trashFailedMessage_other": "{{count}} immagini non possono essere spostate nel cestino, ad esempio perché si trovano su un'unità di rete. Eliminarle definitivamente? L'operazione non può essere annullata.",
+      "trashFailedFolderMessage": "Questa cartella non può essere spostata nel cestino, ad esempio perché si trova su un'unità di rete. Eliminarla definitivamente? L'operazione non può essere annullata.",
+      "deletePermanently": "Elimina definitivamente"
+    },
     "search": {
       "noResults": "Nessun Risultato Trovato"
     },
@@ -1646,7 +1660,6 @@
     },
     "keywording": {
       "title": "Parole chiave",
-      "menu": "Opzioni parole chiave",
       "none": "Nessuna parola chiave",
       "placeholder": "Aggiungi parola chiave...",
       "add": "Aggiungi parola chiave",
@@ -1663,14 +1676,10 @@
       "suggest": "Suggerisci parole chiave",
       "noSuggestions": "Nessun suggerimento",
       "suggestFailed": "Suggerimenti di parole chiave non riusciti: {{error}}",
-      "removeAi": "Rimuovi parole chiave IA",
       "keywordSets": "Set di parole chiave",
       "setName": "Set {{number}}",
       "editSets": "Modifica set di parole chiave…",
       "setShortcut": "Parola chiave {{number}} del set attivo",
-      "aiRemoved_one": "Parole chiave IA rimosse da {{count}} foto",
-      "aiRemoved_many": "Parole chiave IA rimosse da {{count}} foto",
-      "aiRemoved_other": "Parole chiave IA rimosse da {{count}} foto",
       "undo": {
         "added_one": "{{name}} aggiunto a {{count}} foto",
         "added_many": "{{name}} aggiunto a {{count}} foto",
@@ -1826,7 +1835,9 @@
       },
       "counts": {
         "roots": "Cartelle della libreria",
+        "foldersNotFound": "Cartelle della libreria non trovate",
         "images": "Foto",
+        "notFound": "Foto non trovate sul disco",
         "virtualCopies": "Copie virtuali",
         "rated": "Valutate",
         "picks": "Scelte",
@@ -3013,7 +3024,8 @@
     "themes": {
       "dark": "Scuro",
       "grey": "Grigio",
-      "light": "Chiaro"
+      "light": "Chiaro",
+      "system": "Sistema"
     },
     "title": "Impostazioni",
     "tooltips": {
@@ -3027,7 +3039,7 @@
         "description": "Invia valutazioni, contrassegni, etichette colore, parole chiave e album ai cataloghi Lightroom Classic importati.",
         "install": "Installa il plug-in di Lightroom…",
         "chooseFolder": "Scegli la cartella Modules di Lightroom",
-        "installed": "Plug-in installato in {{path}}",
+        "installed": "Plug-in installato in {{path}}. Verrà caricato al prossimo avvio di Lightroom.",
         "pluginMissing": "Plug-in di Lightroom non installato",
         "applying": "Lightroom sta applicando le modifiche…",
         "missing_one": "{{count}} foto non presente in questo catalogo",
@@ -4158,8 +4170,12 @@
       "edit_one": "Modifica {{type}}",
       "edit_many": "Modifica {{count}} elementi",
       "edit_other": "Modifica {{count}} elementi",
-      "speed": "Cambia velocità",
-      "transition": "Modifica transizione",
+      "speed_one": "Cambia velocità",
+      "speed_many": "Cambia velocità",
+      "speed_other": "Cambia velocità",
+      "transition_one": "Modifica transizione",
+      "transition_many": "Modifica transizione",
+      "transition_other": "Modifica transizione",
       "split": "Dividi",
       "join": "Unisci",
       "timeline": "Modifica timeline",

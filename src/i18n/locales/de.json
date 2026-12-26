@@ -294,6 +294,7 @@
     "colors": {
       "blue": "Blau",
       "green": "Grün",
+      "none": "Keine Markierung",
       "orange": "Orange",
       "pink": "Pink",
       "purple": "Lila",
@@ -791,6 +792,7 @@
       "clear": "Verlauf löschen",
       "clearFailed": "Der Verlauf konnte nicht gelöscht werden: {{err}}",
       "clearMessage": "Alle Verlaufsschritte dieses Fotos werden gelöscht. Die aktuellen Bearbeitungen und Schnappschüsse bleiben erhalten.",
+      "clearProjectMessage": "Alle Verlaufsschritte dieses Projekts werden gelöscht. Das Projekt selbst bleibt unverändert.",
       "empty": "Noch kein Verlauf",
       "imported": "Importierte Bearbeitungen",
       "initial": "Ausgangszustand",
@@ -1526,6 +1528,16 @@
       "virtualCopiesWarning_one": "{{count}} nicht abgelehnte virtuelle Kopie wird ebenfalls gelöscht, weil ihr Original abgelehnt ist.",
       "virtualCopiesWarning_other": "{{count}} nicht abgelehnte virtuelle Kopien werden ebenfalls gelöscht, weil ihre Originale abgelehnt sind."
     },
+    "delete": {
+      "message_one": "Möchten Sie dieses Bild wirklich löschen? Es wird in den Papierkorb verschoben. Rechtsklick für weitere Optionen (z. B. zugehörige Dateien löschen).",
+      "message_other": "Möchten Sie diese {{count}} Bilder wirklich löschen? Sie werden in den Papierkorb verschoben. Rechtsklick für weitere Optionen (z. B. zugehörige Dateien löschen).",
+      "messageVirtualCopies": "Möchten Sie dieses Bild und alle virtuellen Kopien wirklich löschen? Sie werden in den Papierkorb verschoben.",
+      "trashFailedTitle": "Verschieben in den Papierkorb nicht möglich",
+      "trashFailedMessage_one": "{{count}} Bild kann nicht in den Papierkorb verschoben werden, zum Beispiel weil es auf einem Netzlaufwerk liegt. Endgültig löschen? Dies kann nicht rückgängig gemacht werden.",
+      "trashFailedMessage_other": "{{count}} Bilder können nicht in den Papierkorb verschoben werden, zum Beispiel weil sie auf einem Netzlaufwerk liegen. Endgültig löschen? Dies kann nicht rückgängig gemacht werden.",
+      "trashFailedFolderMessage": "Dieser Ordner kann nicht in den Papierkorb verschoben werden, zum Beispiel weil er auf einem Netzlaufwerk liegt. Endgültig löschen? Dies kann nicht rückgängig gemacht werden.",
+      "deletePermanently": "Endgültig löschen"
+    },
     "search": {
       "noResults": "Keine Ergebnisse gefunden"
     },
@@ -1587,7 +1599,6 @@
     },
     "keywording": {
       "title": "Stichwörter",
-      "menu": "Stichwort-Optionen",
       "none": "Keine Stichwörter",
       "placeholder": "Stichwort hinzufügen...",
       "add": "Stichwort hinzufügen",
@@ -1604,13 +1615,10 @@
       "suggest": "Stichwörter vorschlagen",
       "noSuggestions": "Keine Vorschläge",
       "suggestFailed": "Stichwortvorschläge fehlgeschlagen: {{error}}",
-      "removeAi": "KI-Stichwörter entfernen",
       "keywordSets": "Stichwortsätze",
       "setName": "Satz {{number}}",
       "editSets": "Stichwortsätze bearbeiten…",
       "setShortcut": "Stichwort {{number}} des aktiven Satzes",
-      "aiRemoved_one": "KI-Stichwörter von {{count}} Foto entfernt",
-      "aiRemoved_other": "KI-Stichwörter von {{count}} Fotos entfernt",
       "undo": {
         "added_one": "{{name}} zu {{count}} Foto hinzugefügt",
         "added_other": "{{name}} zu {{count}} Fotos hinzugefügt",
@@ -1761,7 +1769,9 @@
       },
       "counts": {
         "roots": "Bibliotheksordner",
+        "foldersNotFound": "Bibliotheksordner nicht gefunden",
         "images": "Fotos",
+        "notFound": "Fotos nicht auf dem Datenträger gefunden",
         "virtualCopies": "Virtuelle Kopien",
         "rated": "Bewertet",
         "picks": "Ausgewählt",
@@ -2917,7 +2927,8 @@
     "themes": {
       "dark": "Dunkel",
       "grey": "Grau",
-      "light": "Hell"
+      "light": "Hell",
+      "system": "System"
     },
     "title": "Einstellungen",
     "tooltips": {
@@ -2931,7 +2942,7 @@
         "description": "Überträgt Bewertungen, Markierungen, Farbmarkierungen, Stichwörter und Alben zurück in importierte Lightroom-Classic-Kataloge.",
         "install": "Lightroom-Plug-in installieren…",
         "chooseFolder": "Modules-Ordner von Lightroom auswählen",
-        "installed": "Plug-in in {{path}} installiert",
+        "installed": "Plug-in in {{path}} installiert. Es wird beim nächsten Start von Lightroom geladen.",
         "pluginMissing": "Lightroom-Plug-in nicht installiert",
         "applying": "Lightroom übernimmt Änderungen…",
         "missing_one": "{{count}} Foto nicht in diesem Katalog",
@@ -4035,8 +4046,10 @@
       "trim_other": "{{count}} Elemente trimmen",
       "edit_one": "{{type}} bearbeiten",
       "edit_other": "{{count}} Elemente bearbeiten",
-      "speed": "Geschwindigkeit ändern",
-      "transition": "Übergang bearbeiten",
+      "speed_one": "Geschwindigkeit ändern",
+      "speed_other": "Geschwindigkeit ändern",
+      "transition_one": "Übergang bearbeiten",
+      "transition_other": "Übergang bearbeiten",
       "split": "Teilen",
       "join": "Verbinden",
       "timeline": "Zeitleiste bearbeiten",

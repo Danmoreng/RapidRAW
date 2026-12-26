@@ -83,7 +83,7 @@ import { canvasToolState, useEditorStore } from './store/useEditorStore';
 import { useProcessStore } from './store/useProcessStore';
 import { useShallow } from 'zustand/react/shallow';
 
-import { useThumbnails } from './hooks/useThumbnails';
+import { requestThumbnails } from './utils/thumbnails';
 import { ImageDimensions } from './hooks/useImageRenderSize';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
 import { useTauriListeners } from './hooks/useTauriListeners';
@@ -103,6 +103,7 @@ import { useProductivityActions } from './hooks/useProductivityActions';
 import { useAppInitialization } from './hooks/useAppInitialization';
 import { useUserActivity } from './hooks/useUserActivity';
 import { useAndroidBackHandler } from './hooks/useAndroidBackHandler';
+import { useResolvedTheme } from './hooks/useResolvedTheme';
 import './i18n';
 
 import { Invokes } from './types/invokes';
@@ -114,6 +115,7 @@ import ImageProcessingManager from './components/managers/ImageProcessingManager
 import ImageLoaderManager from './components/managers/ImageLoaderManager';
 import { isImmichAlbumId } from './utils/immichApi';
 import { guardWindowClose, watchWindowClose } from './utils/windowClose';
+import { loadFolderChildren } from './utils/libraryOps';
 import { MODAL_ROOT_ID } from './utils/modalRoot';
 import { useImmichEvents } from './hooks/useImmichEvents';
 import { useLibraryNavigator } from './hooks/useLibraryNavigator';
@@ -125,30 +127,6 @@ import { setFolderOpener } from './store/useOrganizeStore';
 const DND_MEASURING = { droppable: { strategy: MeasuringStrategy.Always } };
 const LAYOUT_SENSOR_OPTIONS = { activationConstraint: { distance: 5 } };
 const FOLDER_TREE_STYLE = { width: '100%', height: '100%' };
-
-const insertChildrenIntoTree = (node: any, targetPath: string, newChildren: any[]): any => {
-  if (!node) return null;
-
-  if (node.path === targetPath) {
-    const mergedChildren = newChildren.map((newChild: any) => {
-      const existingChild = node.children?.find((c: any) => c.path === newChild.path);
-      if (existingChild && existingChild.children && existingChild.children.length > 0) {
-        return { ...newChild, children: existingChild.children };
-      }
-      return newChild;
-    });
-    return { ...node, children: mergedChildren };
-  }
-
-  if (node.children && node.children.length > 0) {
-    return {
-      ...node,
-      children: node.children.map((child: any) => insertChildrenIntoTree(child, targetPath, newChildren)),
-    };
-  }
-
-  return node;
-};
 
 const pointerOf = (event: Event | null) => {
   const source = event as (Partial<PointerEvent> & { touches?: TouchList }) | null;
@@ -300,12 +278,10 @@ function App() {
     })),
   );
 
-  const { rootPaths, expandedFolders, multiSelectedPaths, setLibrary } = useLibraryStore(
+  const { rootPaths, multiSelectedPaths } = useLibraryStore(
     useShallow((state) => ({
       rootPaths: state.rootPaths,
-      expandedFolders: state.expandedFolders,
       multiSelectedPaths: state.multiSelectedPaths,
-      setLibrary: state.setLibrary,
     })),
   );
 
@@ -358,8 +334,6 @@ function App() {
   const [thumbnailSize, setThumbnailSize] = useState(defaultThumbnailSize);
   const [thumbnailAspectRatio, setThumbnailAspectRatio] = useState(ThumbnailAspectRatio.Contain);
 
-  const { requestThumbnails, clearThumbnailQueue, markGenerated } = useThumbnails();
-
   const transformWrapperRef = useRef<any>(null);
   const wgpuBackgroundRef = useRef<HTMLDivElement>(null);
   const preloadedDataRef = useRef<{
@@ -411,7 +385,13 @@ function App() {
     const { originalSize, adjustments } = useEditorStore.getState();
     const halfScreenHeight = viewportSize.height > 0 ? Math.round(viewportSize.height * 0.5) : 340;
 
-    if (!selectedImage || originalSize.width === 0 || originalSize.height === 0 || viewportSize.width === 0) {
+    if (
+      activeView !== 'editor' ||
+      !selectedImage ||
+      originalSize.width === 0 ||
+      originalSize.height === 0 ||
+      viewportSize.width === 0
+    ) {
       return halfScreenHeight;
     }
     let effectiveRatio = originalSize.width / originalSize.height;
@@ -467,7 +447,6 @@ function App() {
     handleNavForward,
     handleContinueSession,
   } = useAppNavigation({
-    clearThumbnailQueue,
     refs: navigationRefs,
   });
 
@@ -576,7 +555,6 @@ function App() {
     refreshAllFolderTrees,
     handleSelectSubfolder,
     refreshImageList: handleLibraryRefresh,
-    markGenerated,
     prevAdjustmentsRef,
   });
 
@@ -629,7 +607,7 @@ function App() {
     return () => window.removeEventListener('contextmenu', handleGlobalContextMenu);
   }, []);
 
-  const isLightTheme = useMemo(() => [Theme.Light, Theme.Snow, Theme.Arctic].includes(theme as Theme), [theme]);
+  const isLightTheme = [Theme.Light, Theme.Snow, Theme.Arctic].includes(useResolvedTheme(theme));
 
   useEffect(() => {
     if (
@@ -811,37 +789,13 @@ function App() {
     [setPanel],
   );
 
-  const handleToggleFolder = useCallback(
-    async (path: string) => {
-      const isExpanding = !expandedFolders.has(path);
-      setLibrary((state) => {
-        const newSet = new Set(state.expandedFolders);
-        if (isExpanding) {
-          newSet.add(path);
-        } else {
-          newSet.delete(path);
-        }
-        return { expandedFolders: newSet };
-      });
-      if (!isExpanding) return;
-      try {
-        const showCounts = appSettings?.enableFolderImageCounts ?? false;
-        const newChildren: any[] = await invoke(Invokes.GetFolderChildren, {
-          path,
-          showImageCounts: showCounts,
-        });
-        setLibrary((state) => ({
-          folderTrees: state.folderTrees.map((t: any) => insertChildrenIntoTree(t, path, newChildren)),
-        }));
-        setLibrary((state) => ({
-          pinnedFolderTrees: state.pinnedFolderTrees.map((tree) => insertChildrenIntoTree(tree, path, newChildren)),
-        }));
-      } catch (err) {
-        toast.error(`Failed to load folder: ${err}`);
-      }
-    },
-    [expandedFolders, appSettings?.enableFolderImageCounts, setLibrary],
-  );
+  const handleToggleFolder = useCallback((path: string) => {
+    const expandedFolders = new Set(useLibraryStore.getState().expandedFolders);
+    const isExpanding = !expandedFolders.delete(path);
+    if (isExpanding) expandedFolders.add(path);
+    useLibraryStore.getState().setLibrary({ expandedFolders });
+    if (isExpanding) loadFolderChildren(path).catch((err) => toast.error(`Failed to load folder: ${err}`));
+  }, []);
 
   const handleTreeSelectAlbum = useCallback(
     (id: string, name: string, images: string[], skipHistory?: boolean) =>
@@ -1275,6 +1229,12 @@ function App() {
                     libraryViewMode={libraryViewMode}
                     isAndroid={isAndroid}
                     layoutMode={layoutMode}
+                    isResizing={isResizing}
+                    compactEditorPanelHeight={compactEditorPanelHeight}
+                    compactEditorPanelCollapsedHeight={compactEditorPanelCollapsedHeight}
+                    createResizeHandler={createResizeHandler}
+                    createResizeResetHandler={createResizeResetHandler}
+                    renderAppPanel={renderAppPanel}
                     setThumbnailSize={setThumbnailSize}
                     setThumbnailAspectRatio={setThumbnailAspectRatio}
                     setLibraryViewMode={setLibraryViewMode}

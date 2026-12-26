@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::fs;
-use std::io::Cursor;
+pub use crate::decode::embedded_preview::read_exif;
 use std::path::Path;
 
 use crate::decode::formats::is_raw_file;
@@ -142,26 +142,6 @@ fn format_lens_specification(components: &[exif::Rational]) -> Option<String> {
         rational_to_f32_checked(&components[2]).zip(rational_to_f32_checked(&components[3]));
 
     Some(format_lens_spec(focal_min, focal_max, aperture))
-}
-
-pub fn is_tiff(file_bytes: &[u8]) -> bool {
-    file_bytes.starts_with(b"II*\0") || file_bytes.starts_with(b"MM\0*")
-}
-
-pub fn read_exif(file_bytes: &[u8]) -> Option<Exif> {
-    let exifreader = exif::Reader::new();
-    if is_tiff(file_bytes) {
-        let mut len = 64 * 1024;
-        while len < file_bytes.len() && len <= 16 * 1024 * 1024 {
-            if let Ok(exif) = exifreader.read_raw(file_bytes[..len].to_vec()) {
-                return Some(exif);
-            }
-            len *= 4;
-        }
-    }
-    exifreader
-        .read_from_container(&mut Cursor::new(file_bytes))
-        .ok()
 }
 
 pub fn read_exif_from_path(path: &Path) -> Option<Exif> {

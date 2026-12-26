@@ -4,10 +4,10 @@ use anyhow::{Result, ensure};
 use image::imageops::{self, FilterType};
 use image::{DynamicImage, GenericImageView, GrayImage};
 use ndarray::{Array, Array4, ArrayViewD, IxDyn, s};
-use ort::session::Session;
 use ort::value::{Tensor, TensorRef};
 
-use super::{fast_color_guided_filter, gpu_inference};
+use super::fast_color_guided_filter;
+use crate::ai::models::ModelSession;
 
 const ESAM3_INPUT_SIZE: u32 = 1008;
 const ESAM3_INPUT_PADDING: u32 = 30;
@@ -68,7 +68,7 @@ pub(super) fn sigmoid(value: f32) -> f32 {
 
 pub fn run_esam3_image_encoder(
     image: &DynamicImage,
-    encoder_session: &Mutex<Session>,
+    encoder_session: &Mutex<ModelSession>,
 ) -> Result<Esam3Features> {
     let size = ESAM3_INPUT_SIZE as usize;
     let padding = ESAM3_INPUT_PADDING as i64;
@@ -93,62 +93,64 @@ pub fn run_esam3_image_encoder(
         }
     }
 
-    let mut session = encoder_session.lock().unwrap();
-    let outputs =
-        gpu_inference(session.run(ort::inputs!["image" => Tensor::from_array(input_tensor)?]))?;
-    let extract = |name: &str| -> Result<Array<f32, IxDyn>> {
-        Ok(outputs[name].try_extract_array::<f32>()?.to_owned())
-    };
+    let input = Tensor::from_array(input_tensor)?;
+    encoder_session.lock().unwrap().run(|session| {
+        let outputs = session.run(ort::inputs!["image" => &input])?;
+        let extract = |name: &str| -> Result<Array<f32, IxDyn>> {
+            Ok(outputs[name].try_extract_array::<f32>()?.to_owned())
+        };
 
-    Ok(Esam3Features {
-        path_hash: String::new(),
-        fpn: [extract("fpn_0")?, extract("fpn_1")?, extract("fpn_2")?],
-        pos: extract("pos_2")?,
+        Ok(Esam3Features {
+            path_hash: String::new(),
+            fpn: [extract("fpn_0")?, extract("fpn_1")?, extract("fpn_2")?],
+            pos: extract("pos_2")?,
+        })
     })
 }
 
 fn run_esam3_queries<T>(
-    decoder_session: &Mutex<Session>,
+    decoder_session: &Mutex<ModelSession>,
     features: &Esam3Features,
     prompt: &Esam3Prompt,
-    read: impl FnOnce(Vec<f32>, ArrayViewD<f32>, ArrayViewD<f32>) -> T,
+    read: impl Fn(Vec<f32>, ArrayViewD<f32>, ArrayViewD<f32>) -> T,
 ) -> Result<T> {
-    let exemplar_boxes = Array::<f32, _>::zeros((ESAM3_EXEMPLAR_SLOTS, 1, 4));
-    let exemplar_labels = Array::<i64, _>::zeros((ESAM3_EXEMPLAR_SLOTS, 1));
-    let exemplar_mask = Array::<f32, _>::ones((1, ESAM3_EXEMPLAR_SLOTS));
+    let exemplar_boxes = Tensor::from_array(Array::<f32, _>::zeros((ESAM3_EXEMPLAR_SLOTS, 1, 4)))?;
+    let exemplar_labels = Tensor::from_array(Array::<i64, _>::zeros((ESAM3_EXEMPLAR_SLOTS, 1)))?;
+    let exemplar_mask = Tensor::from_array(Array::<f32, _>::ones((1, ESAM3_EXEMPLAR_SLOTS)))?;
 
-    let mut session = decoder_session.lock().unwrap();
-    let outputs = gpu_inference(session.run(ort::inputs![
-        "fpn_0" => TensorRef::from_array_view(&features.fpn[0])?,
-        "fpn_1" => TensorRef::from_array_view(&features.fpn[1])?,
-        "fpn_2" => TensorRef::from_array_view(&features.fpn[2])?,
-        "pos_2" => TensorRef::from_array_view(&features.pos)?,
-        "language_features" => TensorRef::from_array_view(&prompt.features)?,
-        "language_padding" => TensorRef::from_array_view(&prompt.padding)?,
-        "exemplar_boxes" => Tensor::from_array(exemplar_boxes)?,
-        "exemplar_labels" => Tensor::from_array(exemplar_labels)?,
-        "exemplar_mask" => Tensor::from_array(exemplar_mask)?,
-    ]))?;
+    decoder_session.lock().unwrap().run(|session| {
+        let outputs = session.run(ort::inputs![
+            "fpn_0" => TensorRef::from_array_view(&features.fpn[0])?,
+            "fpn_1" => TensorRef::from_array_view(&features.fpn[1])?,
+            "fpn_2" => TensorRef::from_array_view(&features.fpn[2])?,
+            "pos_2" => TensorRef::from_array_view(&features.pos)?,
+            "language_features" => TensorRef::from_array_view(&prompt.features)?,
+            "language_padding" => TensorRef::from_array_view(&prompt.padding)?,
+            "exemplar_boxes" => &exemplar_boxes,
+            "exemplar_labels" => &exemplar_labels,
+            "exemplar_mask" => &exemplar_mask,
+        ])?;
 
-    let presence = outputs["presence_logit"]
-        .try_extract_array::<f32>()?
-        .iter()
-        .next()
-        .map_or(0.0, |&v| sigmoid(v));
-    let scores = outputs["pred_logits"]
-        .try_extract_array::<f32>()?
-        .iter()
-        .map(|&logit| sigmoid(logit) * presence)
-        .collect();
-    Ok(read(
-        scores,
-        outputs["pred_boxes"].try_extract_array::<f32>()?,
-        outputs["pred_masks"].try_extract_array::<f32>()?,
-    ))
+        let presence = outputs["presence_logit"]
+            .try_extract_array::<f32>()?
+            .iter()
+            .next()
+            .map_or(0.0, |&v| sigmoid(v));
+        let scores = outputs["pred_logits"]
+            .try_extract_array::<f32>()?
+            .iter()
+            .map(|&logit| sigmoid(logit) * presence)
+            .collect();
+        Ok(read(
+            scores,
+            outputs["pred_boxes"].try_extract_array::<f32>()?,
+            outputs["pred_masks"].try_extract_array::<f32>()?,
+        ))
+    })
 }
 
 pub fn run_esam3_boxes(
-    decoder_session: &Mutex<Session>,
+    decoder_session: &Mutex<ModelSession>,
     features: &Esam3Features,
     prompt: &Esam3Prompt,
     score_threshold: f32,
@@ -183,7 +185,7 @@ pub fn run_esam3_boxes(
 }
 
 pub fn run_esam3_decoder(
-    decoder_session: &Mutex<Session>,
+    decoder_session: &Mutex<ModelSession>,
     features: &Esam3Features,
     prompt: &Esam3Prompt,
     image: &DynamicImage,

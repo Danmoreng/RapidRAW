@@ -3,6 +3,8 @@
     "basic": {
       "blacks": "Blacks",
       "brightness": "Brightness",
+      "cameraMatch": "Match Camera",
+      "cameraMatchDesc": "Uses the brightness and colors of the camera's own JPEG",
       "contrast": "Contrast",
       "exposure": "Exposure",
       "highlights": "Highlights",
@@ -44,7 +46,6 @@
       },
       "hue": "Hue",
       "kelvinModeTooltip": "Show temperature in Kelvin",
-      "localHue": "Local Hue",
       "luminance": "Luminance",
       "mixerColors": {
         "aquas": "Aquas",
@@ -282,6 +283,7 @@
       "moveHere": "Move Here",
       "moveTo": "Move To...",
       "newAlbum": "New Album",
+      "newAlbumOrGroup": "New Album or Group",
       "newGroup": "New Group",
       "renameAlbum": "Rename Album",
       "renameGroup": "Rename Group",
@@ -617,9 +619,6 @@
         "liquify": "Liquify {{count}}",
         "liquify_one": "Liquify {{count}}",
         "liquify_other": "Liquify {{count}}",
-        "quickErase": "Quick Erase {{count}}",
-        "quickErase_one": "Quick Erase {{count}}",
-        "quickErase_other": "Quick Erase {{count}}",
         "retouch": "Retouch {{count}}",
         "retouch_one": "Retouch {{count}}",
         "retouch_other": "Retouch {{count}}"
@@ -628,20 +627,25 @@
       "resetInpaintingTooltip": "Reset Inpainting",
       "settings": {
         "aiModelDownloading": "AI Model Downloading: ",
-        "basicInpaintTooltipDisabled": "Generative backend not available or not configured. Basic inpainting is required.",
-        "basicInpaintTooltipEnabled": "Basic inpainting is quicker but not generative. Uncheck to use Generative AI with a text prompt.",
         "cancelGeneration": "Cancel Generation",
         "componentPropertiesTitle": "{{name}} Properties",
         "downloading": "Downloading: ",
         "generateWithAiButton": "Generate with AI",
         "generating": "Generating...",
         "generativeReplaceTitle": "Generative Replace",
+        "inpaintFast": "Fast",
+        "inpaintFastTooltip": "Quick fill for small spots and simple backgrounds",
+        "inpaintGenerative": "Generative",
+        "inpaintGenerativeSetup": "Set up Cloud or AI Connector in the settings",
+        "inpaintGenerativeTooltip": "Fills the selection with new AI-generated content",
+        "inpaintObject": "Object",
+        "inpaintObjectSetup": "Turn on \"{{setting}}\" in the settings under \"{{provider}}\"",
+        "inpaintObjectTooltip": "For people and larger objects, including their shadows and reflections. Downloads 2.7 GB on first use and works best with 8 GB or more of graphics memory.",
         "inpaintSelectionButton": "Inpaint Selection",
         "invertComponent": "Invert Component",
         "invertSelection": "Invert Selection",
         "placeholder": "e.g., a field of flowers",
-        "selectionPropertiesTitle": "Selection Properties",
-        "useBasicInpaint": "Use Basic Inpainting"
+        "selectionPropertiesTitle": "Selection Properties"
       },
       "touchUpTitle": "Touch Up",
       "upscaling": "Running RapidRes..."
@@ -838,7 +842,13 @@
         "eraser": "Eraser",
         "feather": "Brush Feather",
         "flow": "Flow",
-        "size": "Brush Size"
+        "flowTooltip": "Build up the mask gradually with each stroke",
+        "mode": "Mode",
+        "normal": "Normal",
+        "normalTooltip": "Paint the mask at full strength",
+        "size": "Brush Size",
+        "smart": "Smart",
+        "smartTooltip": "Select only areas similar to where you paint"
       },
       "comingSoon": "Coming Soon",
       "depthRange": {
@@ -857,7 +867,8 @@
         "grow": "Grow",
         "tolerance": "Tolerance",
         "roundness": "Roundness",
-        "points": "Path"
+        "points": "Path",
+        "flow": "Flow"
       },
       "patches": {
         "copyName": "{{name}} Copy",
@@ -1973,9 +1984,8 @@
       "linear": "Linear",
       "liquify": "Liquify",
       "luminance": "Luminance",
-      "matchBrush": "Match Brush",
+      "matchBrush": "Smart Brush",
       "others": "Others",
-      "quickErase": "Quick Erase",
       "quickEraser": "Quick Eraser",
       "radial": "Radial",
       "retouch": "Retouch",
@@ -2531,6 +2541,7 @@
         "toggle_fullscreen": "Toggle Fullscreen",
         "toggle_left_panel": "Toggle Left Panel",
         "toggle_library_exif": "Toggle EXIF Overlay",
+        "toggle_mask_overlay": "Toggle Mask Overlay",
         "toggle_masks": "Toggle Masks Panel",
         "toggle_metadata": "Toggle Metadata Panel",
         "toggle_pick": "Toggle Pick Flag",
@@ -2598,6 +2609,7 @@
         "video_export_frame": "Export Frame",
         "video_copy_adjustments": "Copy Adjustments",
         "video_paste_adjustments": "Paste Adjustments to Selection",
+        "video_paste_properties": "Paste Properties to Selection",
         "video_freeze_frame": "Freeze Frame at Playhead",
         "video_insert": "Insert Focused Media at Playhead",
         "video_overwrite": "Overwrite with Focused Media at Playhead",
@@ -2749,6 +2761,8 @@
         "autoLensCorrectionDesc": "Corrects distortion, chromatic aberration and vignetting from the lens profile in each photo's metadata.",
         "cameraDefaults": "Camera-Specific Defaults",
         "cameraDefaultsDesc": "Photos from these cameras get their own preset; other cameras use the default preset.",
+        "cameraMatch": "Match Camera Look",
+        "cameraMatchDesc": "Starts unedited RAW files from the brightness and colors of the JPEG the camera embedded in them.",
         "cameraPresetMissing": "The selected preset was deleted, so this camera uses the default preset.",
         "description": "With defaults set, RAW thumbnails are rendered instead of using embedded previews, so they load slower at first.",
         "lensCorrection": "Automatic Lens Correction",
@@ -2925,7 +2939,8 @@
         "you": "For using and supporting RapidRAW. Your interest keeps this project alive and evolving.",
         "youLabel": "You",
         "deepfilternet": "For the speech enhancement model that separates voices from background noise in video audio (MIT/Apache-2.0).",
-        "demucs": "For the Hybrid Transformer Demucs model that separates music into drums, bass, vocals and other instruments (MIT)."
+        "demucs": "For the Hybrid Transformer Demucs model that separates music into drums, bass, vocals and other instruments (MIT).",
+        "depthAnything3": "For the monocular depth model behind the surface normals of the Relight effect and the Ken Burns 3D Camera (Apache-2.0)."
       },
       "title": "Special Thanks"
     },
@@ -3546,7 +3561,8 @@
         "beats": "Beat Detection",
         "upload": "Immich Upload",
         "voice": "Voice Separation",
-        "instruments": "Instrument Separation"
+        "instruments": "Instrument Separation",
+        "scene": "3D Scene"
       }
     },
     "keyframes": {
@@ -3742,6 +3758,8 @@
       "missing": "Missing",
       "nextFrame": "Next Frame",
       "paste": "Paste",
+      "pasteAllProperties": "All",
+      "pasteProperties": "Paste Properties",
       "playInToOut": "Play In to Out",
       "playbackSettings": "Playback Quality",
       "previousFrame": "Previous Frame",
@@ -3923,7 +3941,24 @@
       "mixed": "Mixed",
       "beatsFailed": "Could not find beats.",
       "noBeats": "No beats found.",
-      "customLayout": "Custom layout"
+      "customLayout": "Custom layout",
+      "camera": {
+        "title": "3D Camera",
+        "moves": {
+          "pushIn": "Push In",
+          "pullOut": "Pull Out",
+          "orbitLeft": "Orbit Left",
+          "orbitRight": "Orbit Right",
+          "rise": "Rise",
+          "swoop": "Swoop",
+          "vertigo": "Vertigo",
+          "float": "Float"
+        },
+        "push": "Push",
+        "zoom": "Zoom",
+        "parallax": "Parallax",
+        "pivot": "Pivot"
+      }
     },
     "presets": {
       "applyToSelection": "Apply to Selected Clips"

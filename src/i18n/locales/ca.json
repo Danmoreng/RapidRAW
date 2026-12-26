@@ -3,6 +3,8 @@
     "basic": {
       "blacks": "Negres",
       "brightness": "Brillantor",
+      "cameraMatch": "Com la càmera",
+      "cameraMatchDesc": "Fa servir la brillantor i els colors del JPEG de la càmera",
       "contrast": "Contrast",
       "exposure": "Exposició",
       "highlights": "Altes llums",
@@ -44,7 +46,6 @@
       },
       "hue": "To",
       "kelvinModeTooltip": "Mostra la temperatura en Kelvin",
-      "localHue": "To local",
       "luminance": "Luminància",
       "mixerColors": {
         "aquas": "Aiguamarines",
@@ -282,6 +283,7 @@
       "moveHere": "Moure aquí",
       "moveTo": "Moure a...",
       "newAlbum": "Nou àlbum",
+      "newAlbumOrGroup": "Nou àlbum o grup",
       "newGroup": "Nou grup",
       "renameAlbum": "Reanomenar àlbum",
       "renameGroup": "Reanomenar grup",
@@ -604,7 +606,7 @@
       "comingSoon": "Aviat disponible",
       "connection": {
         "backendLabel": "Rerefons d'IA:",
-        "builtinDesc": "Ús de la IA integrada bàsica. Seleccioneu Cloud o AI Connector a Configuració per a la substitució generativa.",
+        "builtinDesc": "Ús de la IA integrada bàsica. Seleccioneu Núvol o AI Connector a Configuració per a la substitució generativa.",
         "builtinLabel": "IA integrada:",
         "cloudLabel": "IA al núvol:",
         "connectorConnectedDesc": "Connectat al rerefons generatiu local.",
@@ -616,7 +618,7 @@
         "notLoggedIn": "No heu iniciat sessió",
         "proRequiredDesc": "Cal una subscripció Pro. Actualitzeu a Configuració.",
         "ready": "A punt",
-        "upgradeRequired": "Cal actualitzar"
+        "upgradeRequired": "Cal una subscripció Pro"
       },
       "createNewTitle": "Crear nova edició generativa",
       "createNewTooltip": "Crear nova edició {{name}}",
@@ -663,10 +665,6 @@
         "liquify_one": "Liquar {{count}}",
         "liquify_many": "Liquar {{count}}",
         "liquify_other": "Liquar {{count}}",
-        "quickErase": "Esborrat ràpid {{count}}",
-        "quickErase_one": "Esborrat ràpid {{count}}",
-        "quickErase_many": "Esborrat ràpid {{count}}",
-        "quickErase_other": "Esborrat ràpid {{count}}",
         "retouch": "Retoc {{count}}",
         "retouch_one": "Retoc {{count}}",
         "retouch_many": "Retoc {{count}}",
@@ -676,20 +674,25 @@
       "resetInpaintingTooltip": "Restablir Inpainting",
       "settings": {
         "aiModelDownloading": "S'està baixant el model d'IA: ",
-        "basicInpaintTooltipDisabled": "Rerefons generatiu no disponible o no configurat. Es requereix l'inpainting bàsic.",
-        "basicInpaintTooltipEnabled": "L'inpainting bàsic és més ràpid però no és generatiu. Desmarqueu per utilitzar l'IA generativa amb una indicació de text.",
         "cancelGeneration": "Cancel·lar generació",
         "componentPropertiesTitle": "Propietats de {{name}}",
         "downloading": "S'està baixant: ",
         "generateWithAiButton": "Generar amb IA",
         "generating": "S'està generant...",
         "generativeReplaceTitle": "Substitució generativa",
+        "inpaintFast": "Ràpid",
+        "inpaintFastTooltip": "Emplenament ràpid per a taques petites i fons senzills",
+        "inpaintGenerative": "Generatiu",
+        "inpaintGenerativeSetup": "Configureu Núvol o AI Connector a la configuració",
+        "inpaintGenerativeTooltip": "Omple la selecció amb contingut nou generat per IA",
+        "inpaintObject": "Objecte",
+        "inpaintObjectSetup": "Activeu «{{setting}}» a la configuració, a «{{provider}}»",
+        "inpaintObjectTooltip": "Per a persones i objectes més grans, amb les seves ombres i reflexos. Baixa 2,7 GB el primer cop i funciona millor amb 8 GB o més de memòria gràfica.",
         "inpaintSelectionButton": "Omplir selecció (Inpaint)",
         "invertComponent": "Invertir component",
         "invertSelection": "Invertir selecció",
         "placeholder": "p. ex., un camp de flors",
-        "selectionPropertiesTitle": "Propietats de selecció",
-        "useBasicInpaint": "Utilitzar inpainting bàsic"
+        "selectionPropertiesTitle": "Propietats de selecció"
       },
       "touchUpTitle": "Retocs",
       "upscaling": "Executant RapidRes..."
@@ -886,7 +889,13 @@
         "eraser": "Goma d'esborrar",
         "feather": "Esvaïment del pinzell",
         "flow": "Flux",
-        "size": "Mida del pinzell"
+        "flowTooltip": "Construeix la màscara gradualment amb cada traç",
+        "mode": "Mode",
+        "normal": "Normal",
+        "normalTooltip": "Pinta la màscara a plena intensitat",
+        "size": "Mida del pinzell",
+        "smart": "Intel·ligent",
+        "smartTooltip": "Selecciona només les zones semblants a on pintes"
       },
       "comingSoon": "Aviat disponible",
       "depthRange": {
@@ -905,7 +914,8 @@
         "grow": "Expandir",
         "tolerance": "Tolerància",
         "roundness": "Rodonesa",
-        "points": "Traçat"
+        "points": "Traçat",
+        "flow": "Flux"
       },
       "patches": {
         "copyName": "Còpia de {{name}}",
@@ -946,7 +956,7 @@
         "selectPresetTooltip": "Seleccioneu un ajust preestablert per aplicar",
         "textPromptPlaceholder": "p. ex., persona, cotxe, aigua"
       },
-      "toggleAnalyticsInAdjustments": "Commutar l'anàlisi al panell d'ajustos",
+      "toggleAnalyticsInAdjustments": "Commutar l'anàlisi al tauler d'Ajustaments",
       "toggleAnalyticsTooltip": "Alternar visualització d'anàlisi",
       "tooltips": {
         "addToCurrent": "Afegir {{name}} a la màscara actual o crear-ne una de nova (Clic dret)",
@@ -1028,7 +1038,7 @@
       },
       "status": {
         "empty": "Encara no hi ha ajustos preestablerts.",
-        "getCommunity": "Obtenir ajustos de la comunitat",
+        "getCommunity": "Obtenir ajustos preestablerts de la comunitat",
         "loading": "S'estan carregant els ajustos preestablerts..."
       },
       "supports": {
@@ -1041,7 +1051,7 @@
         "importFailed": "No s'ha pogut importar {{fileName}}: {{error}}"
       },
       "tooltips": {
-        "explore": "Explorar ajustos de la comunitat",
+        "explore": "Explorar ajustos preestablerts de la comunitat",
         "export": "Exportar tots els ajustos preestablerts a un fitxer .rrpreset",
         "import": "Importar ajustos preestablerts des d'un fitxer .rrpreset",
         "saveNew": "Desar com a nou ajust preestablert"
@@ -1546,7 +1556,7 @@
       "images_many": "{{count}} imatges",
       "images_other": "{{count}} imatges",
       "kinds": {
-        "copy": "Copia de fitxers",
+        "copy": "Còpia de fitxers",
         "export": "Exportació",
         "import": "Importació",
         "libraryScan": "Escaneig de la biblioteca",
@@ -1707,7 +1717,7 @@
       }
     },
     "smartAlbum": {
-      "save": "Desa com a àlbum intel·ligent",
+      "save": "Desa com a àlbum intel·ligent…",
       "newTitle": "Àlbum intel·ligent nou",
       "editTitle": "Edita l’àlbum intel·ligent",
       "namePlaceholder": "Nom de l’àlbum intel·ligent",
@@ -1733,7 +1743,7 @@
         "none": "Cap regla"
       },
       "fields": {
-        "rating": "Valoració",
+        "rating": "Puntuació",
         "flag": "Marca",
         "label": "Etiqueta de color",
         "kw": "Paraula clau",
@@ -2057,9 +2067,8 @@
       "linear": "Lineal",
       "liquify": "Liquar",
       "luminance": "Luminància",
-      "matchBrush": "Pinzell de coincidència",
+      "matchBrush": "Pinzell intel·ligent",
       "others": "Altres",
-      "quickErase": "Esborrat ràpid",
       "quickEraser": "Goma d'esborrar ràpida",
       "radial": "Radial",
       "retouch": "Retoc",
@@ -2167,7 +2176,7 @@
     },
     "culling": {
       "blurLevels": {
-        "high": "També marca fotos lleugerament suaus",
+        "high": "També marca fotos amb una lleugera falta de nitidesa",
         "low": "Només fotos clarament borroses",
         "medium": "Fotos borroses i desenfocades"
       },
@@ -2175,12 +2184,12 @@
       "close": "Tancar",
       "cullingFailed": "El cribratge ha fallat",
       "detectClosedEyes": "Marcar ulls tancats",
-      "detectClosedEyesDesc": "Troba fotos on algú ha parpellejat. Fa servir el model d'IA de cares, de manera que la selecció triga més.",
+      "detectClosedEyesDesc": "Troba fotos on algú ha parpellejat. Fa servir el model d'IA de cares, de manera que el cribratge triga més.",
       "downloadingModel": "S'està baixant el model d'IA de cares…",
       "failedNote_many": "{{count}} fotos no s'han pogut analitzar i s'han omès.",
       "failedNote_one": "{{count}} foto no s'ha pogut analitzar i s'ha omès.",
       "failedNote_other": "{{count}} fotos no s'han pogut analitzar i s'han omès.",
-      "filterBlurry": "Filtrar imatges borroses",
+      "filterBlurry": "Marcar fotos borroses",
       "filterBlurryDesc": "Troba fotos on res no està enfocat.",
       "groupSimilar": "Agrupar imatges similars",
       "groupSimilarDesc": "Agrupa ràfegues i preses repetides del mateix moment i tria la millor.",
@@ -2236,7 +2245,7 @@
     "importSettings": {
       "cancel": "Cancel·lar",
       "dateFormat": "Format de data",
-      "dateFormatPlaceholder": "p. ex., AAAA/MM-DD",
+      "dateFormatPlaceholder": "p. ex., YYYY/MM-DD",
       "deleteAfterImport": "Eliminar els originals després d'una importació correcta",
       "deleteWarning": "Els fitxers es mouran a la paperera del sistema.",
       "fileNaming": "Nomenclatura de fitxers",
@@ -2594,7 +2603,7 @@
         "copy_adjustments": "Copiar els ajustaments seleccionats",
         "copy_files": "Copiar els fitxers seleccionats",
         "copy_image_path": "Copiar camí de les imatges seleccionades",
-        "cull_remove": "Treu de la comparació de selecció",
+        "cull_remove": "Treu de la comparació de cribratge",
         "cycle_zoom": "Alternar zoom",
         "delete_rejected": "Eliminar els fitxers rebutjats",
         "delete_selected": "Eliminar els fitxers seleccionats",
@@ -2628,6 +2637,7 @@
         "toggle_fullscreen": "Alternar pantalla completa",
         "toggle_left_panel": "Commutar el panell esquerre",
         "toggle_library_exif": "Alternar superposició EXIF",
+        "toggle_mask_overlay": "Alternar superposició de la màscara",
         "toggle_masks": "Alternar tauler de Màscares",
         "toggle_metadata": "Alternar tauler de Metadades",
         "toggle_pick": "Commuta la marca de seleccionada",
@@ -2687,7 +2697,7 @@
         "video_zoom_in": "Apropar la línia de temps",
         "video_zoom_out": "Allunyar la línia de temps",
         "zoom_100": "Apropar al 100%",
-        "zoom_fit": "Apropar per ajustar",
+        "zoom_fit": "Ajustar el zoom a la finestra",
         "zoom_in": "Apropar",
         "zoom_in_step": "Apropar (per passos)",
         "zoom_out": "Allunyar",
@@ -2695,6 +2705,7 @@
         "video_export_frame": "Exportar fotograma",
         "video_copy_adjustments": "Copiar ajustaments",
         "video_paste_adjustments": "Enganxar ajustaments a la selecció",
+        "video_paste_properties": "Enganxar propietats a la selecció",
         "video_freeze_frame": "Congelar fotograma al capçal de reproducció",
         "video_insert": "Inserir el mitjà actiu al capçal de reproducció",
         "video_overwrite": "Sobreescriure amb el mitjà actiu al capçal de reproducció",
@@ -2846,6 +2857,8 @@
         "autoLensCorrectionDesc": "Corregeix la distorsió, l'aberració cromàtica i el vinyetatge amb el perfil d'objectiu de les metadades de cada foto.",
         "cameraDefaults": "Valors per defecte per càmera",
         "cameraDefaultsDesc": "Les fotos d'aquestes càmeres tenen el seu propi preajust; les altres càmeres fan servir el preajust per defecte.",
+        "cameraMatch": "Igualar l'aspecte de la càmera",
+        "cameraMatchDesc": "Els fitxers RAW sense editar parteixen de la brillantor i els colors del JPEG que la càmera hi va incrustar.",
         "cameraPresetMissing": "El preajust escollit s'ha eliminat, per això aquesta càmera fa servir el preajust per defecte.",
         "description": "Amb valors per defecte, les miniatures RAW es renderitzen en lloc de fer servir les previsualitzacions incrustades, i al principi carreguen més lentament.",
         "lensCorrection": "Correcció automàtica d'objectiu",
@@ -3005,11 +3018,11 @@
       "list": {
         "birefnet": "Pel model de segmentació d'alta resolució que impulsa la detecció de primer pla per IA.",
         "darktable": "Per algunes implementacions de referència que van guiar certes parts d'aquest treball.",
-        "depth": "Per al potent model d'estimació de profunditat monocular que permet les capacitats d'emmascarament de profunditat d'IA.",
+        "depth": "Pel potent model d'estimació de profunditat monocular que permet les capacitats d'emmascarament de profunditat d'IA.",
         "efficientsam3": "Pel model de segmentació eficient basat en indicacions, destil·lat de SAM 3, que impulsa les màscares de cel i de text per IA.",
         "ffmpeg": "Per les biblioteques que descodifiquen, reprodueixen i exporten vídeo i àudio (LGPL).",
         "fftformer": "Pel model d'IA que elimina el desenfocament a la reducció de la trepidació, entrenat amb el conjunt de dades RealBlur (MIT).",
-        "lama": "Per al potent i senzill model d'inpainting d'imatges, que permet el farciment i l'eliminació d'objectes segons el contingut.",
+        "lama": "Pel potent i senzill model d'inpainting d'imatges, que permet el farciment i l'eliminació d'objectes segons el contingut.",
         "lensfun": "Per la seva inestimable biblioteca de codi obert i la completa base de dades per a la correcció automàtica d'objectius.",
         "libgphoto2": "Per la completa biblioteca de comunicació amb càmeres que impulsa el sistema de tethering i captura remota de RapidRAW.",
         "mediapipe": "Pels models ràpids de punts facials i segmentació que impulsen les màscares de cara amb IA.",
@@ -3023,7 +3036,8 @@
         "you": "A vosaltres, per utilitzar i donar suport a RapidRAW. El vostre interès manté aquest projecte viu i en evolució.",
         "youLabel": "Vosaltres",
         "deepfilternet": "Pel model de millora de la veu que separa les veus del soroll de fons a l'àudio dels vídeos (MIT/Apache-2.0).",
-        "demucs": "Pel model Hybrid Transformer Demucs que separa la música en bateria, baix, veus i altres instruments (MIT)."
+        "demucs": "Pel model Hybrid Transformer Demucs que separa la música en bateria, baix, veus i altres instruments (MIT).",
+        "depthAnything3": "Pel model de profunditat monocular darrere de les normals de superfície de l'efecte de reil·luminació i de la Càmera 3D de Ken Burns (Apache-2.0)."
       },
       "title": "Agraïments especials"
     },
@@ -3158,7 +3172,7 @@
     },
     "exportPresets": {
       "deleteTooltip": "Eliminar ajust preestablert",
-      "heading": "Ajustos d'exportació",
+      "heading": "Ajustos preestablerts d'exportació",
       "overwriteTooltip": "Sobreescriure l'ajust preestablert seleccionat",
       "placeholder": "Seleccionar un ajust preestablert...",
       "presetNamePlaceholder": "Nom de l'ajust preestablert",
@@ -3185,7 +3199,7 @@
     "lut": {
       "clearLut": "Esborrar LUT",
       "customLuts": "LUTs personalitzades",
-      "empty": "Cap LUT encara — importeu-ne algun",
+      "empty": "Cap LUT encara — importeu-ne alguna",
       "filmEmulations": "Emulacions de pel·lícula",
       "filterLabel": "Fitxers LUT",
       "import": "Importar perfils",
@@ -3658,7 +3672,8 @@
         "beats": "Detecció de beats",
         "upload": "Pujada a Immich",
         "voice": "Separació de veu",
-        "instruments": "Separació d'instruments"
+        "instruments": "Separació d'instruments",
+        "scene": "Escena 3D"
       }
     },
     "keyframes": {
@@ -3856,6 +3871,8 @@
       "missing": "No trobat",
       "nextFrame": "Fotograma següent",
       "paste": "Enganxar",
+      "pasteAllProperties": "Totes",
+      "pasteProperties": "Enganxar propietats",
       "playInToOut": "Reproduir d'entrada a sortida",
       "playbackSettings": "Qualitat de reproducció",
       "previousFrame": "Fotograma anterior",
@@ -4039,7 +4056,24 @@
       "mixed": "Mixt",
       "beatsFailed": "No s'han pogut trobar els beats.",
       "noBeats": "No s'han trobat beats.",
-      "customLayout": "Disposició personalitzada"
+      "customLayout": "Disposició personalitzada",
+      "camera": {
+        "title": "Càmera 3D",
+        "moves": {
+          "pushIn": "Apropar",
+          "pullOut": "Allunyar",
+          "orbitLeft": "Òrbita a l'esquerra",
+          "orbitRight": "Òrbita a la dreta",
+          "rise": "Pujar",
+          "swoop": "Arc",
+          "vertigo": "Vertigen",
+          "float": "Surar"
+        },
+        "push": "Avanç",
+        "zoom": "Zoom",
+        "parallax": "Paral·laxi",
+        "pivot": "Pivot"
+      }
     },
     "presets": {
       "applyToSelection": "Aplicar als clips seleccionats"

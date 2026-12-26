@@ -3,8 +3,10 @@ pub use crate::decode::orientation::apply_orientation;
 use crate::adjustments::guided_perspective::{
     GuideLine, compute_guided_homography, count_valid_lines,
 };
-use crate::adjustments::lens_correction::{GainMap, LensProfile, lens_profile};
-use super::lens_warp::{auto_crop_scale, normalize_distortion, radial_polynomial};
+use crate::adjustments::lens_correction::{
+    GainMap, LENS_NO_ZOOM_OUT_KEY, LensProfile, lens_profile,
+};
+use super::lens_warp::{RADIAL_PEAK_REACH, auto_crop_scale, normalize_distortion, radial_polynomial};
 use image::{DynamicImage, Rgb32FImage, Rgba};
 use imageproc::geometric_transformations::{Border, Interpolation, rotate_about_center};
 use nalgebra::{Matrix3 as NaMatrix3, Vector3 as NaVector3};
@@ -38,6 +40,8 @@ pub struct GeometryParams {
     pub lens_tca_enabled: bool,
     pub lens_vignette_enabled: bool,
     #[serde(default)]
+    pub lens_no_zoom_out: bool,
+    #[serde(default)]
     pub lens: Option<LensProfile>,
     #[serde(default)]
     pub guided_lines: Vec<GuideLine>,
@@ -62,6 +66,7 @@ impl Default for GeometryParams {
             lens_distortion_enabled: true,
             lens_tca_enabled: true,
             lens_vignette_enabled: true,
+            lens_no_zoom_out: false,
             lens: None,
             guided_lines: Vec::new(),
             guided_perspective_enabled: false,
@@ -142,6 +147,7 @@ pub fn user_geometry_params(adjustments: &serde_json::Value) -> GeometryParams {
             .unwrap_or(true),
         lens_tca_enabled: adjustments["lensTcaEnabled"].as_bool().unwrap_or(true),
         lens_vignette_enabled: adjustments["lensVignetteEnabled"].as_bool().unwrap_or(true),
+        lens_no_zoom_out: adjustments[LENS_NO_ZOOM_OUT_KEY].as_bool().unwrap_or(false),
 
         lens: None,
         guided_lines,
@@ -421,7 +427,6 @@ impl WarpSampler {
 }
 
 const RADIAL_PEAK_STEPS: usize = 2048;
-const RADIAL_PEAK_REACH: f64 = 8.0;
 const RADIAL_REFINES: usize = 48;
 const RADIAL_ITERATIONS: usize = 60;
 const RADIAL_TOLERANCE: f64 = 1e-7;
@@ -494,7 +499,8 @@ impl WarpModel {
             radial_peak: f64::INFINITY,
         };
         model.radial_peak = model.compute_radial_peak(half_diagonal);
-        model.auto_crop_scale = model.compute_auto_crop_scale();
+        model.auto_crop_scale =
+            model.compute_auto_crop_scale(model.has_lens_correction && !params.lens_no_zoom_out);
         model
     }
 
@@ -531,11 +537,11 @@ impl WarpModel {
         user * radial_polynomial(r, self.lens_k)
     }
 
-    fn compute_auto_crop_scale(&self) -> f32 {
+    fn compute_auto_crop_scale(&self, can_zoom_out: bool) -> f32 {
         if !self.has_lens_correction && self.k_distortion.abs() <= 1e-5 {
             return 1.0;
         }
-        auto_crop_scale(self.cx as f64, self.cy as f64, self.radial_peak, |radius| self.radial_factor(radius))
+        auto_crop_scale(self.cx as f64, self.cy as f64, self.radial_peak, can_zoom_out, |radius| self.radial_factor(radius))
     }
 
     pub fn source_point(&self, x: f64, y: f64) -> (f64, f64) {

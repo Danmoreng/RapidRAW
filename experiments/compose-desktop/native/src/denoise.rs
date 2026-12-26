@@ -33,11 +33,6 @@ mod grid;
 mod tiling;
 mod nind;
 
-fn gpu_inference<T>(result: ort::Result<T>) -> Result<T> {
-    // NIND retries with a new CPU session when its GPU run fails.
-    Ok(result?)
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum DenoiseMethod {

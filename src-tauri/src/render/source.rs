@@ -228,6 +228,10 @@ impl SourceTransform {
         }
     }
 
+    pub fn keeps(&self, size: (u32, u32)) -> bool {
+        self.warp.is_none() && self.frame.is_identity(size) && self.output_size(size) == size
+    }
+
     pub fn working_size(&self, source: (u32, u32)) -> (u32, u32) {
         fit(source, self.working_fit)
     }
@@ -447,14 +451,18 @@ impl<'a> RenderSource<'a> {
             });
         }
         let working_size = transform.working_size(source.size);
+        let mut unscaled = None;
         if working_size != source.size {
-            stage(enc, &mut current, working_size, &downscale);
+            let output = enc.texture("Source Stage", working_size, IMAGE_FORMAT);
+            downscale(enc, current.as_deref().unwrap_or(source), &output);
+            unscaled = current.replace(output);
         }
         if let Some(retouch) = &self.retouch {
             stage(enc, &mut current, working_size, &|enc, src, dst| {
-                retouch.encode(enc, src, dst)
+                retouch.encode(enc, unscaled.as_deref().unwrap_or(source), src, dst)
             });
         }
+        drop(unscaled);
         if transform.effects {
             let adjustments = self.adjustments;
             let follow = crate::effects::maps::uses_maps(adjustments)

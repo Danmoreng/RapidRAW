@@ -14,7 +14,7 @@ use std::time::Instant;
 use anyhow::{Context, Result, anyhow, ensure};
 use half::f16;
 use image::{DynamicImage, ImageFormat};
-use rawler::decoders::{Orientation, RawDecodeParams};
+use rawler::decoders::Orientation;
 use rawler::formats::bmff::Bmff;
 use rawler::formats::tiff::{IFD, Value, reader::TiffReader};
 use rawler::rawsource::RawSource;
@@ -107,24 +107,7 @@ fn cr3_orientation(ifd: &IFD) -> Option<Orientation> {
 
 fn read_legacy_raw_preview(path: &Path) -> Result<DynamicImage> {
     let bytes = fs::read(path).context("Could not read RAW thumbnail source.")?;
-    let source = RawSource::new_from_shared_vec(Arc::new(bytes));
-    let reduced = catch_unwind(AssertUnwindSafe(|| {
-        let decoder = rawler::get_decoder(&source).ok()?;
-        let params = RawDecodeParams::default();
-        let image = decoder.preview_image(&source, &params).ok()??;
-        let orientation = decoder
-            .raw_metadata(&source, &params)
-            .ok()?
-            .exif
-            .orientation
-            .and_then(Orientation::from_u16)
-            .unwrap_or(Orientation::Normal);
-        Some(apply_orientation(image, orientation))
-    }))
-    .ok()
-    .flatten();
-    reduced
-        .or_else(|| extract_embedded_preview(source.buf()))
+    extract_embedded_preview(&bytes, 0)
         .context("No embedded RAW preview.")
 }
 
@@ -182,7 +165,7 @@ pub(crate) fn develop_file(
     let early_tca = lens.profile.filter(|_| lens_ca).and_then(|profile| {
         Some(LensTca::new(profile.tca?, profile.distortion_scale))
     });
-    let (image, capture) = develop_raw_image_with_lens_tca(&bytes, false, 0.5, true, cancel, early_tca)
+    let developed = develop_raw_image_with_lens_tca(&bytes, false, 0.5, true, false, cancel, early_tca)
         .context("RapidRAW could not develop the RAW sensor data.")?;
     let as_shot = catch_unwind(AssertUnwindSafe(|| read_as_shot(&bytes)))
         .ok()
@@ -193,13 +176,13 @@ pub(crate) fn develop_file(
         compensate_highlight_preservation: true,
     });
     Ok((
-        image.into_rgb32f(),
+        developed.image.into_rgb32f(),
         SourceColor {
             white_balance: as_shot.white_balance,
             baseline,
             canon_r6m3,
             lens: lens.profile,
-            lens_tca_applied: capture.lens_tca_applied,
+            lens_tca_applied: developed.capture.lens_tca_applied,
         },
         lens,
     ))

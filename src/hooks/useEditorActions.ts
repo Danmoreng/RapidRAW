@@ -46,6 +46,7 @@ import {
   routeLookPaste,
   routeLookPatch,
 } from '../store/videoIntegration';
+import { isRawPath } from '../store/useVideoStore';
 
 export { debouncedSave, debouncedSetHistory };
 
@@ -113,6 +114,7 @@ const FRAME_KEYS = [
     'lensModel',
     'lensDistortionAmount',
     'lensDistortionEnabled',
+    'lensNoZoomOut',
   ]),
 ] as Array<keyof Adjustments>;
 
@@ -472,7 +474,7 @@ export function useEditorActions() {
 
     if (!sourceAdjustments) return;
 
-    const adjustmentsToCopy = copyableAdjustments(sourceAdjustments);
+    const adjustmentsToCopy = copyableAdjustments(sourceAdjustments, !!pathToCopyFrom && isRawPath(pathToCopyFrom));
     const copiedAdjustmentsDefaults = pathToCopyFrom
       ? await getDefaultAdjustmentsFor(pathToCopyFrom).catch(() => null)
       : null;

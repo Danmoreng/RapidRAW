@@ -69,7 +69,7 @@ impl DenoiseMethod {
     }
 }
 
-type Session = Arc<Mutex<ort::session::Session>>;
+type Session = Arc<Mutex<crate::ai::models::ModelSession>>;
 
 pub fn cache_epoch() -> u64 {
     CACHE.epoch()
@@ -139,7 +139,7 @@ fn run_denoiser(
     let mut output = match session {
         Some(session) => {
             let mut output = crate::ai::tiling::run_ai_denoise(
-                &source, session, Some(crate::ai::models::DENOISE_OUTPUT), &|| Ok(()), on_progress,
+                &source, session, &|| Ok(()), on_progress,
             ).map_err(|e| e.to_string())?;
             remove_tile_grid(&mut output);
             output

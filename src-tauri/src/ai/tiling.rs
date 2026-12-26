@@ -1,8 +1,8 @@
-use super::gpu_inference;
-use anyhow::Result;
+use crate::ai::models::{DENOISE_OUTPUT, INVALID_OUTPUT, ModelSession};
+use anyhow::{Result, ensure};
 use image::Rgb32FImage;
 use ndarray::Array4;
-use ort::session::{OutputSelector, RunOptions, Session};
+use ort::session::{OutputSelector, RunOptions};
 use ort::value::Tensor;
 use rayon::prelude::*;
 use std::sync::Mutex;
@@ -12,12 +12,14 @@ struct TileParams {
     cs: usize,
     margin: usize,
     overlap: usize,
+    output: &'static str,
 }
 
 const DENOISE_TILE: TileParams = TileParams {
     cs: 504,
     margin: 40,
     overlap: 56,
+    output: DENOISE_OUTPUT,
 };
 
 pub const UPSCALE_TILE_SIZE: usize = 544;
@@ -26,12 +28,14 @@ const UPSCALE_TILE: TileParams = TileParams {
     cs: UPSCALE_TILE_SIZE,
     margin: 16,
     overlap: 16,
+    output: "output",
 };
 
 const SHAKE_REDUCTION_TILE: TileParams = TileParams {
     cs: 384,
     margin: 16,
     overlap: 32,
+    output: "output",
 };
 
 #[inline]
@@ -97,10 +101,9 @@ fn tile_blend_weights(params: TileParams) -> Vec<f32> {
 
 fn run_tiled(
     img: &Rgb32FImage,
-    session: &Mutex<Session>,
+    session: &Mutex<ModelSession>,
     params: TileParams,
     scale: u32,
-    output: Option<&str>,
     check_cancel: &(dyn Fn() -> Result<()> + Sync),
     on_progress: &(dyn Fn(f32) -> bool + Sync),
 ) -> Result<Rgb32FImage> {
@@ -137,23 +140,19 @@ fn run_tiled(
                     }
                     let crop = extract_tile_mirror(img, x0, y0, params.cs);
                     let t_input = Tensor::from_array(crop)?;
-                    let mut sess = session.lock().unwrap();
-                    let options = output.map(|name| {
-                        RunOptions::new().map(|options| {
-                            options.with_outputs(OutputSelector::no_default().with(name))
-                        })
-                    }).transpose()?;
-                    let outputs = if let Some(options) = &options {
-                        gpu_inference(sess.run_with_options(ort::inputs![t_input], options))?
-                    } else {
-                        gpu_inference(sess.run(ort::inputs![t_input]))?
-                    };
-                    outputs[0]
-                        .try_extract_array::<f32>()?
-                        .as_standard_layout()
-                        .into_owned()
-                        .into_dimensionality::<ndarray::Ix4>()
-                        .map_err(|e| anyhow::anyhow!("Unexpected output shape: {}", e))
+                    let run_options = RunOptions::new()?
+                        .with_outputs(OutputSelector::no_default().with(params.output));
+                    session.lock().unwrap().run(|session| {
+                        let outputs =
+                            session.run_with_options(ort::inputs![&t_input], &run_options)?;
+                        let output = outputs[0].try_extract_array::<f32>()?;
+                        ensure!(output.iter().all(|v| v.is_finite()), INVALID_OUTPUT);
+                        output
+                            .as_standard_layout()
+                            .into_owned()
+                            .into_dimensionality::<ndarray::Ix4>()
+                            .map_err(|e| anyhow::anyhow!("Unexpected output shape: {}", e))
+                    })
                 })();
                 let failed = tile.is_err();
                 if sender.send(tile).is_err() || failed {
@@ -227,27 +226,26 @@ fn run_tiled(
 
 pub fn run_ai_denoise(
     rgb_img: &Rgb32FImage,
-    session: &Mutex<Session>,
-    output: Option<&str>,
+    session: &Mutex<ModelSession>,
     check_cancel: &(dyn Fn() -> Result<()> + Sync),
     on_progress: &(dyn Fn(f32) -> bool + Sync),
 ) -> Result<Rgb32FImage> {
-    run_tiled(rgb_img, session, DENOISE_TILE, 1, output, check_cancel, on_progress)
+    run_tiled(rgb_img, session, DENOISE_TILE, 1, check_cancel, on_progress)
 }
 
 pub fn run_ai_upscale(
     rgb_img: &Rgb32FImage,
-    session: &Mutex<Session>,
+    session: &Mutex<ModelSession>,
     scale: u32,
     on_progress: &(dyn Fn(f32) -> bool + Sync),
 ) -> Result<Rgb32FImage> {
-    run_tiled(rgb_img, session, UPSCALE_TILE, scale, Some("output"), &|| Ok(()), on_progress)
+    run_tiled(rgb_img, session, UPSCALE_TILE, scale, &|| Ok(()), on_progress)
 }
 
 pub fn run_ai_shake_reduction(
     rgb_img: &Rgb32FImage,
-    session: &Mutex<Session>,
+    session: &Mutex<ModelSession>,
     on_progress: &(dyn Fn(f32) -> bool + Sync),
 ) -> Result<Rgb32FImage> {
-    run_tiled(rgb_img, session, SHAKE_REDUCTION_TILE, 1, Some("output"), &|| Ok(()), on_progress)
+    run_tiled(rgb_img, session, SHAKE_REDUCTION_TILE, 1, &|| Ok(()), on_progress)
 }

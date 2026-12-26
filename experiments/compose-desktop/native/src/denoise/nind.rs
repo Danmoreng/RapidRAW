@@ -8,6 +8,7 @@ use anyhow::{Context, Result};
 use image::Rgb32FImage;
 
 use crate::{
+    ai::models::ModelSession,
     photo_models,
     raw::{ffi_result, ffi_string},
     semantic::provider::{InferenceContext, Options, Preference},
@@ -71,9 +72,9 @@ pub(super) fn filter(
     let model = directory.join(MODEL);
     let run = |context: &InferenceContext| -> Result<Rgb32FImage> {
         check_cancel()?;
-        let session = Mutex::new(context.session(&model, "nind", None)?);
+        let session = Mutex::new(ModelSession(context.session(&model, "nind", None)?));
         let result =
-            super::tiling::run_ai_denoise(image, &session, None, check_cancel, &|fraction| {
+            super::tiling::run_ai_denoise(image, &session, check_cancel, &|fraction| {
                 progress(0.06 + 0.82 * fraction);
                 true
             });

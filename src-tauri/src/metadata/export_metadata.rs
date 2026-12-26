@@ -3,7 +3,7 @@ use crate::decode::formats::is_raw_file;
 use crate::metadata::exif_processing::{
     format_creation_datetime, read_exif_from_path, read_raw_metadata_from_path, read_rrexif_sidecar,
 };
-use crate::metadata::photo_exif::{apply_exif_from_rawler, apply_gps_from_rawler, copy_full_exif_from_source};
+use crate::metadata::photo_exif::{apply_exif_from_rawler, apply_gps_from_rawler, copy_full_exif_from_source, set_iso};
 use crate::metadata::sidecar::{Gps, ImageFlag, ImageMetadata, Location};
 use crate::metadata::xmp;
 use crate::render::color_space::working_icc_profile;
@@ -357,9 +357,15 @@ fn collect_metadata_from_source(
             }
         }
         if let Some(val) = map.get("ISOSpeed").or(map.get("PhotographicSensitivity"))
-            && let Ok(iso) = val.replace('"', "").trim().parse::<u16>()
+            && let Ok(iso) = val.replace('"', "").trim().parse::<u32>()
         {
-            metadata.set_tag(ExifTag::ISO(vec![iso]));
+            let sensitivity_type = map
+                .get("SensitivityType")
+                .and_then(|value| value.replace('"', "").trim().parse::<u16>().ok());
+            let recommended = map
+                .get("RecommendedExposureIndex")
+                .and_then(|value| value.replace('"', "").trim().parse::<u32>().ok());
+            set_iso(&mut metadata, iso, sensitivity_type, recommended);
         }
     }
 
@@ -443,16 +449,19 @@ fn collect_metadata_from_source(
                     _ => {}
                 }
             }
-            if let Some(f) =
-                exif_obj.get_field(exif::Tag::PhotographicSensitivity, exif::In::PRIMARY)
+            let iso_value = |tag| {
+                exif_obj
+                    .get_field(tag, exif::In::PRIMARY)
+                    .and_then(|field| field.value.get_uint(0))
+            };
+            let sensitivity_type =
+                iso_value(exif::Tag::SensitivityType).and_then(|value| u16::try_from(value).ok());
+            let recommended = iso_value(exif::Tag::RecommendedExposureIndex);
+            if let Some(iso) = iso_value(exif::Tag::PhotographicSensitivity)
+                .or_else(|| iso_value(exif::Tag::ISOSpeed))
+                .or(recommended)
             {
-                if let Some(val) = f.value.get_uint(0) {
-                    metadata.set_tag(ExifTag::ISO(vec![val as u16]));
-                }
-            } else if let Some(f) = exif_obj.get_field(exif::Tag::ISOSpeed, exif::In::PRIMARY)
-                && let Some(val) = f.value.get_uint(0)
-            {
-                metadata.set_tag(ExifTag::ISO(vec![val as u16]));
+                set_iso(&mut metadata, iso, sensitivity_type, recommended);
             }
         }
         if let Some(f) = exif_obj.get_field(exif::Tag::FocalLengthIn35mmFilm, exif::In::PRIMARY)

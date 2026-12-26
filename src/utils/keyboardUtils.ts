@@ -403,6 +403,12 @@ export const KEYBIND_DEFINITIONS: KeybindDefinition[] = [
     section: 'editing',
   },
   {
+    action: 'toggle_mask_overlay',
+    description: 'settings.keybinds.actions.toggle_mask_overlay',
+    defaultCombo: ['KeyO'],
+    section: 'editing',
+  },
+  {
     action: 'brush_size_up',
     description: 'settings.keybinds.actions.brush_size_up',
     defaultCombo: ['ctrl', 'ArrowUp'],
@@ -450,6 +456,7 @@ export const KEYBIND_DEFINITIONS: KeybindDefinition[] = [
   videoKeybind('video_paste', ['ctrl', 'KeyV'], 'videoEditing'),
   videoKeybind('video_copy_adjustments', ['ctrl', 'alt', 'KeyC'], 'videoEditing'),
   videoKeybind('video_paste_adjustments', ['ctrl', 'alt', 'KeyV'], 'videoEditing'),
+  videoKeybind('video_paste_properties', ['ctrl', 'shift', 'KeyV'], 'videoEditing'),
   videoKeybind('video_duplicate', ['ctrl', 'KeyD'], 'videoEditing'),
   videoKeybind('video_freeze_frame', ['shift', 'KeyR'], 'videoEditing'),
   videoKeybind('video_insert', ['Comma'], 'videoEditing', 'media'),

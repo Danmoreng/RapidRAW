@@ -12,6 +12,7 @@ use ort::session::Session;
 use serde_json::json;
 
 use crate::{
+    ai::models::ModelSession,
     masks::{AutomaticMethod, MaskBitmap},
     photo_models,
     raw::{RawFrame, ffi_result, ffi_string},
@@ -31,11 +32,6 @@ mod inference;
 mod esam3;
 
 use guided_filter::fast_color_guided_filter;
-
-fn gpu_inference<T>(result: ort::Result<T>) -> Result<T> {
-    // The request owns its provider and can retry on CPU.
-    Ok(result?)
-}
 
 const MANIFEST: &str = include_str!("segmentation-models.json");
 const SAM_ENCODER: &str = "sam_vit_b_01ec64_encoder.onnx";
@@ -74,7 +70,7 @@ struct Segmenter {
     source: Option<Source>,
     sam: Option<(Mutex<Session>, Mutex<Session>)>,
     foreground: Option<Mutex<Session>>,
-    sky: Option<(Mutex<Session>, Mutex<Session>, esam3::Esam3Prompt)>,
+    sky: Option<(Mutex<ModelSession>, Mutex<ModelSession>, esam3::Esam3Prompt)>,
 }
 
 impl Segmenter {
@@ -183,7 +179,7 @@ impl Segmenter {
                     let encoder = self.foreground_context.session(&self.model_dir.join(SKY_ENCODER), "sky-encoder", None)?;
                     let decoder = self.foreground_context.session(&self.model_dir.join(SKY_DECODER), "sky-decoder", None)?;
                     let prompt = esam3::Esam3Prompt::from_bytes(&std::fs::read(self.model_dir.join(SKY_PROMPT))?)?;
-                    self.sky = Some((Mutex::new(encoder), Mutex::new(decoder), prompt));
+                    self.sky = Some((Mutex::new(ModelSession(encoder)), Mutex::new(ModelSession(decoder)), prompt));
                 }
                 let (encoder, decoder, prompt) = self.sky.as_ref().unwrap();
                 let features = esam3::run_esam3_image_encoder(&source.image, encoder)?;

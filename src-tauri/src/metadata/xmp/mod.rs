@@ -328,6 +328,31 @@ pub fn seed(metadata: &mut ImageMetadata, recorded: &Meta) {
     Fields::seed(&mut metadata.meta, recorded);
 }
 
+pub fn cleared_fields(
+    source_path: &Path,
+    sidecar_path: &Path,
+    before: &Meta,
+    meta: &Meta,
+) -> Vec<String> {
+    let was_blank = Fields::blank_names(before);
+    let mut cleared = Fields::blank_names(meta);
+    cleared.retain(|name| {
+        !was_blank.contains(name) || before.cleared.iter().any(|known| known == name)
+    });
+    if cleared.is_empty() {
+        return Vec::new();
+    }
+    let Some(recorded) = recorded_meta(source_path, sidecar_path) else {
+        return Vec::new();
+    };
+    let unrecorded = Fields::blank_names(&recorded);
+    cleared
+        .into_iter()
+        .filter(|name| !unrecorded.contains(name))
+        .map(str::to_string)
+        .collect()
+}
+
 fn seeded(source: &Path, sidecar: &Path, mut metadata: ImageMetadata) -> ImageMetadata {
     if let Some(recorded) = recorded_meta(source, sidecar) {
         seed(&mut metadata, &recorded);
@@ -412,6 +437,28 @@ fn reconcile(source_path: &Path, sidecar_path: &Path, explicit: bool) -> Reconci
         writer::enqueue(source_path, sidecar_path);
     }
     outcome
+}
+
+pub fn adopt_changes(source_path: &Path, sidecar_path: &Path) {
+    reconcile(source_path, sidecar_path, true);
+    let Some(recorded) = recorded_meta(source_path, sidecar_path).filter(|_| sidecar_path.exists())
+    else {
+        return;
+    };
+    let current = load_sidecar(sidecar_path).meta;
+    let mut seeded = current.clone();
+    Fields::seed(&mut seeded, &recorded);
+    if seeded != current
+        && let Err(e) = update_sidecar(sidecar_path, source_path, |metadata| {
+            seed(metadata, &recorded)
+        })
+    {
+        log::warn!(
+            "Failed to apply XMP changes to {}: {}",
+            sidecar_path.display(),
+            e
+        );
+    }
 }
 
 fn in_step(source: &Path, sidecar: &Path, state: &XmpState) -> Reconciled {

@@ -3,12 +3,16 @@
 pub mod as_shot_metadata;
 #[path = "../../../../src-tauri/src/decode/baseline_exposure.rs"]
 pub mod baseline_exposure;
+#[path = "../../../../src-tauri/src/decode/camera_match.rs"]
+pub mod camera_match;
 #[path = "../../../../src-tauri/src/decode/capture_metadata.rs"]
 mod capture_metadata;
 #[path = "../../../../src-tauri/src/decode/demosaic.rs"]
 pub mod demosaic;
 #[path = "../../../../src-tauri/src/decode/develop.rs"]
 pub mod develop;
+#[path = "../../../../src-tauri/src/decode/embedded_preview.rs"]
+pub mod embedded_preview;
 #[path = "../../../../src-tauri/src/decode/gpu_scope.rs"]
 mod gpu_scope;
 #[path = "../../../../src-tauri/src/decode/hot_pixels.rs"]

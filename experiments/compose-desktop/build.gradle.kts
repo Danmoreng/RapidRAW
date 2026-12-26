@@ -64,6 +64,8 @@ val buildPreview = tasks.register<Exec>("buildPreview") {
         upstream.file("src/adjustments/line_math.rs"),
         upstream.file("src/adjustments/straighten_detection.rs"),
         upstream.file("src/retouch/clone_heal.rs"),
+        upstream.file("src/merge/raster.rs"),
+        upstream.file("src/merge/focus/align.rs"),
         upstream.file("src/render/lens_warp.rs"),
         upstream.file("src/shaders/lens_warp.wgsl"),
         upstream.file("src/render/agx.rs"),

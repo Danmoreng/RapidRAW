@@ -1,5 +1,4 @@
 import { useEffect, useMemo } from 'react';
-import { invoke } from '@tauri-apps/api/core';
 import { useShallow } from 'zustand/react/shallow';
 import { useTranslation } from 'react-i18next';
 import i18n, { type TFunction } from 'i18next';
@@ -10,7 +9,6 @@ import { flagMedia, rateMedia, toggleMediaFlag } from '../components/video/media
 import { escapePoolSelection, selectedMediaPaths } from '../components/video/mediaPool/poolView';
 import { ImageFlag } from '../types/library';
 import { HistoryStep, SelectedImage } from '../types/editor';
-import { Invokes } from '../types/invokes';
 import { Mask, MaskType } from '../types/masks';
 import { OPTION_SEPARATOR, Option, Panel } from '../types/ui';
 import { Adjustments, MaskContainer } from '../utils/adjustments';
@@ -24,7 +22,7 @@ import { formatTimecode, fpsLabel, rateFromNumber, roundFps, sameRate } from '..
 import type { VideoFacts } from '../utils/exif';
 import { debouncedSetHistory, historyTimeline, useEditorStore } from './useEditorStore';
 import { useLibraryStore } from './useLibraryStore';
-import { isPanelVisible, useUIStore, type UIState } from './useUIStore';
+import { isPanelVisible, usableActivePanel, useUIStore, type UIState } from './useUIStore';
 import {
   addMediaToPool,
   addToProjectFile,
@@ -154,7 +152,7 @@ export const useVideoFacts = (path: string | null) =>
 
 export const photoEditorImage = () => (videoKind() === 'project' ? null : useEditorStore.getState().selectedImage);
 
-export type MetadataFile = Pick<SelectedImage, 'path' | 'exif' | 'width' | 'height' | 'thumbnailUrl'>;
+export type MetadataFile = Pick<SelectedImage, 'path' | 'exif' | 'metadata' | 'width' | 'height' | 'thumbnailUrl'>;
 
 export const useMetadataFile = (): { file: MetadataFile | null; editable: boolean } => {
   const image = useEditorStore((state) => state.selectedImage);
@@ -359,17 +357,14 @@ export const forgetCameraLut = (path: string) => {
 
 export const blocksPhotoAction = (action: string) => inProjectEditor() && PROJECT_BLOCKED_ACTIONS.has(action);
 
-const NO_MASK_SELECTION = {
-  activeMaskId: null,
-  activeMaskContainerId: null,
-  activeAiPatchContainerId: null,
-  activeAiSubMaskId: null,
-};
+const panelTakesShortcuts = (ui: UIState, panel: Panel) =>
+  usableActivePanel(ui) === panel && (!inProjectEditor() || isPanelVisible(ui, panel));
 
-export const shortcutEditorState = (editor: EditorState, ui: UIState): EditorState =>
-  inProjectEditor() && !isPanelVisible(ui, Panel.Masks) && !isPanelVisible(ui, Panel.Ai)
-    ? { ...editor, ...NO_MASK_SELECTION }
-    : editor;
+export const shortcutEditorState = (editor: EditorState, ui: UIState): EditorState => ({
+  ...editor,
+  ...(!panelTakesShortcuts(ui, Panel.Masks) && { activeMaskId: null, activeMaskContainerId: null }),
+  ...(!panelTakesShortcuts(ui, Panel.Ai) && { activeAiPatchContainerId: null, activeAiSubMaskId: null }),
+});
 
 export const useShortcutScope = () => {
   const kind = useVideoKind();
@@ -528,13 +523,14 @@ export const dropOnProject = (active: Pick<Active, 'id' | 'data'>, path: string)
 
 const FRAME_BOUND_MASKS: Array<Mask> = [Mask.MatchBrush];
 const FRAME_PICKED_MASKS: Array<Mask> = [Mask.Color, Mask.Luminance];
+const isFrameBound = (type: Mask) => FRAME_BOUND_MASKS.includes(type);
 
 export const useMaskTypes = (ai: Array<MaskType>, basic: Array<MaskType>, range: Array<MaskType>) => {
   const kind = useVideoKind();
   const isAdjustmentLayer = useAdjustmentLayerTarget();
   const still = useStillTarget();
   if (kind === 'none') return { ai, basic, range };
-  const shown = (types: Array<MaskType>) => types.filter((maskType) => !FRAME_BOUND_MASKS.includes(maskType.type));
+  const shown = (types: Array<MaskType>) => types.filter((maskType) => !isFrameBound(maskType.type));
   return {
     ai: still && !isAdjustmentLayer ? ai : [],
     basic: shown(basic),
@@ -542,14 +538,8 @@ export const useMaskTypes = (ai: Array<MaskType>, basic: Array<MaskType>, range:
   };
 };
 
-export const sampleMaskReference = (adjustments: Adjustments, x: number, y: number) =>
-  videoKind() === 'none'
-    ? null
-    : invoke<[number, number, number] | null>(Invokes.SampleMaskReference, {
-        jsAdjustments: { ...adjustments, masks: [] },
-        x,
-        y,
-      }).catch(() => null);
+export const useBrushModes = (modes: Array<Mask>) =>
+  useVideoKind() === 'none' ? modes : modes.filter((type) => !isFrameBound(type));
 
 export const sampleKeyColor = (adjustments: Adjustments, x: number, y: number, radius: number) =>
   samplePreviewArea(withoutCutout(adjustments), x, y, radius, false)

@@ -23,6 +23,7 @@ import Dropdown from '../../ui/Dropdown';
 import SegmentedControl from '../../ui/SegmentedControl';
 import { useSettingsStore } from '../../../store/useSettingsStore';
 import { useUIStore } from '../../../store/useUIStore';
+import { keywordValue } from '../../../utils/keywords';
 import { splitPills } from '../../../utils/libraryFilter';
 import { RULE_FIELDS, RuleCondition, conditionQuery, newCondition } from '../../../utils/smartRules';
 import { useShortcut } from '../../../hooks/useShortcuts';
@@ -106,7 +107,7 @@ const FILTER_FIELDS = RULE_FIELDS.map((field) => field.id).filter((id) => id !==
 const completionValue = (field: string, item: CompletionItem) => {
   const value =
     KEYWORD_FIELDS.has(field.toLowerCase()) && item.detail
-      ? [...item.detail.split(' › '), item.value].join('>')
+      ? keywordValue([...item.detail.split(' › '), item.value])
       : item.value;
   return /[\s()"<>=:]|^-/.test(value) ? `"${value.replace(/"/g, '')}"` : value;
 };
@@ -435,7 +436,7 @@ export function SearchInput() {
               <div
                 ref={fieldsRef}
                 role="listbox"
-                className="bg-surface/95 backdrop-blur-md rounded-lg shadow-xl p-2 w-max min-w-56 max-h-80 overflow-y-auto"
+                className="bg-surface/95 backdrop-blur-md rounded-lg shadow-xl p-1.5 w-max min-w-56 max-h-80 overflow-y-auto"
                 onMouseLeave={() => setFieldIndex(-1)}
               >
                 {FILTER_FIELDS.map((field, index) => (
@@ -446,7 +447,7 @@ export function SearchInput() {
                     onMouseEnter={() => setFieldIndex(index)}
                     onClick={() => openRule(field)}
                     className={clsx(
-                      'w-full text-left px-3 py-2 text-sm rounded-md flex items-center gap-3 justify-between',
+                      'w-full text-left px-3 py-1.5 text-sm rounded-md flex items-center gap-3 justify-between',
                       'text-text-primary transition-colors duration-150',
                       index === fieldIndex && 'bg-menu-hover',
                     )}

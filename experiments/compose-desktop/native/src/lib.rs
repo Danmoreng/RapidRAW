@@ -20,6 +20,22 @@ mod export;
 mod denoise;
 mod ai {
     pub(crate) use crate::denoise::post as denoise;
+
+    pub(crate) mod models {
+        use anyhow::Result;
+        use ort::session::Session;
+
+        pub const DENOISE_OUTPUT: &str = "output";
+        pub const INVALID_OUTPUT: &str = "The AI model returned invalid values";
+
+        pub struct ModelSession(pub Session);
+
+        impl ModelSession {
+            pub fn run<T>(&mut self, infer: impl FnOnce(&mut Session) -> Result<T>) -> Result<T> {
+                infer(&mut self.0)
+            }
+        }
+    }
 }
 mod photo_models;
 mod export_metadata;
@@ -42,6 +58,8 @@ mod lens_profile;
 #[path = "../../../../src-tauri/src/render/lens_warp.rs"]
 mod lens_warp;
 mod live_scopes;
+#[allow(dead_code)]
+mod merge;
 #[path = "../../../../src-tauri/src/adjustments/line_math.rs"]
 mod line_math;
 mod monitor;

@@ -13,5 +13,3 @@ pub mod shake_reduction;
 pub mod speech;
 pub mod tiling;
 pub mod upscale;
-
-use models::gpu_inference;

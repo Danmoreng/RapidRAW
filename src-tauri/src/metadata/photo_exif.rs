@@ -9,6 +9,8 @@ use rawler::exif::ExifGPS;
 
 use super::tiff_metadata::is_structural_tag;
 
+const MAX_COPIED_EXIF_BYTES: usize = 48 * 1024;
+
 pub(crate) fn copy_full_exif_from_source(
     metadata: &mut Metadata,
     original_path: &Path,
@@ -19,6 +21,7 @@ pub(crate) fn copy_full_exif_from_source(
     };
 
     let mut copied_any = false;
+    let mut remaining_bytes = MAX_COPIED_EXIF_BYTES;
     for ifd in source_metadata.get_ifds() {
         if ifd.get_generic_ifd_nr() != 0 {
             continue;
@@ -27,14 +30,39 @@ pub(crate) fn copy_full_exif_from_source(
             continue;
         }
         for tag in ifd.get_tags() {
-            if !tag.is_writable() || is_structural_tag(tag.as_u16()) {
+            let tag_bytes = tag.value_as_u8_vec(&source_metadata.get_endian()).len();
+            if !tag.is_writable()
+                || is_structural_tag(tag.as_u16())
+                || tag_bytes > remaining_bytes
+            {
                 continue;
             }
+            remaining_bytes -= tag_bytes;
             metadata.set_tag(tag.clone());
             copied_any = true;
         }
     }
     copied_any
+}
+
+pub(crate) fn set_iso(
+    metadata: &mut Metadata,
+    iso: u32,
+    sensitivity_type: Option<u16>,
+    recommended_exposure_index: Option<u32>,
+) {
+    metadata.set_tag(ExifTag::ISO(vec![iso.min(u16::MAX as u32) as u16]));
+    if let Some(sensitivity_type) = sensitivity_type {
+        metadata.set_tag(ExifTag::SensitivityType(vec![sensitivity_type]));
+    }
+    if iso > u16::MAX as u32 || recommended_exposure_index.is_some() {
+        metadata.set_tag(ExifTag::RecommendedExposureIndex(vec![
+            recommended_exposure_index.unwrap_or(iso),
+        ]));
+    }
+    if iso > u16::MAX as u32 {
+        metadata.set_tag(ExifTag::ISOSpeed(vec![iso]));
+    }
 }
 
 pub(crate) fn apply_exif_from_rawler(metadata: &mut Metadata, meta: &RawMetadata) {
@@ -103,9 +131,26 @@ pub(crate) fn apply_exif_from_rawler(metadata: &mut Metadata, meta: &RawMetadata
         metadata.set_tag(ExifTag::FocalLength(vec![rawler_to_ur64(fl)]));
     }
     if let Some(iso) = exif.iso_speed {
-        metadata.set_tag(ExifTag::ISO(vec![iso as u16]));
+        set_iso(
+            metadata,
+            iso,
+            exif.sensitivity_type,
+            exif.recommended_exposure_index,
+        );
     } else if let Some(iso) = exif.iso_speed_ratings {
-        metadata.set_tag(ExifTag::ISO(vec![iso]));
+        set_iso(
+            metadata,
+            iso as u32,
+            exif.sensitivity_type,
+            exif.recommended_exposure_index,
+        );
+    } else if let Some(recommended) = exif.recommended_exposure_index {
+        set_iso(
+            metadata,
+            recommended,
+            exif.sensitivity_type,
+            Some(recommended),
+        );
     }
     if let Some(ev) = exif.exposure_bias {
         metadata.set_tag(ExifTag::ExposureCompensation(vec![rawler_to_ir64(ev)]));

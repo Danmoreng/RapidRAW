@@ -97,7 +97,7 @@ struct GlobalAdjustments {
     source_peak: f32,
     grain_shift_x: f32,
     grain_shift_y: f32,
-    _pad_cg4: f32,
+    texel_scale: f32,
     color_grading_shadows: ColorGradeSettings,
     color_grading_midtones: ColorGradeSettings,
     color_grading_highlights: ColorGradeSettings,
@@ -1082,11 +1082,34 @@ fn centre_clarity_strength(centre_amount: f32, centre_pos: vec2<f32>, coords_i: 
 
 const SH_NR_FINE: f32 = 0.5;
 const SH_WIDE_SPAN: f32 = 2.0;
+const SH_MICRO_SIDE: f32 = 0.3604;
+const SH_MICRO_CORNER: f32 = 0.1299;
+const SH_MICRO_GAIN: f32 = 1.4;
+const SH_MICRO_CORE: f32 = 0.35;
+const SH_MICRO_ROOM: f32 = 1.0;
+const SH_MICRO_FLOOR: f32 = 0.1;
+const SH_EDGE_LO: f32 = 0.03;
+const SH_EDGE_HI: f32 = 0.12;
+const SH_COHERENT_LO: f32 = 0.35;
+const SH_COHERENT_HI: f32 = 0.75;
 
 fn sharpen_tap(coords: vec2<i32>, max_idx: vec2<i32>, is_raw: u32) -> f32 {
     var s = textureLoad(input_texture, vec2<u32>(clamp(coords, vec2<i32>(0), max_idx)), 0).rgb;
     if (is_raw == 0u) { s = srgb_to_linear(s); }
     return sqrt(max(get_luma(s), 0.0));
+}
+
+fn sharpen_coherence(centre: f32, sides: vec4<f32>, corners: vec4<f32>) -> f32 {
+    let tl = vec4<f32>(corners.x, sides.x, sides.y, centre);
+    let tr = vec4<f32>(sides.x, corners.y, centre, sides.z);
+    let bl = vec4<f32>(sides.y, centre, corners.z, sides.w);
+    let br = vec4<f32>(centre, sides.z, sides.w, corners.w);
+    let gx = (tr - tl + br - bl) * 0.5;
+    let gy = (bl - tl + br - tr) * 0.5;
+    let jxx = dot(gx, gx);
+    let jyy = dot(gy, gy);
+    let jxy = dot(gx, gy);
+    return sqrt((jxx - jyy) * (jxx - jyy) + 4.0 * jxy * jxy) / max(jxx + jyy, 1e-10);
 }
 
 fn sharpen_nr_sigma(luma_nr: f32) -> f32 {
@@ -1122,21 +1145,40 @@ fn apply_sharpen(
     let wide = band.x * min(l, SH_WIDE_SPAN * band.y);
 
     let max_idx = vec2<i32>(textureDimensions(input_texture)) - vec2<i32>(1);
-    var lo = l;
-    var hi = l;
-    for (var dy = -1; dy <= 1; dy = dy + 1) {
-        for (var dx = -1; dx <= 1; dx = dx + 1) {
-            let s = sharpen_tap(coords_i + vec2<i32>(dx, dy), max_idx, is_raw);
-            lo = min(lo, s);
-            hi = max(hi, s);
-        }
-    }
+    let sides = vec4<f32>(
+        sharpen_tap(coords_i + vec2<i32>(0, -1), max_idx, is_raw),
+        sharpen_tap(coords_i + vec2<i32>(-1, 0), max_idx, is_raw),
+        sharpen_tap(coords_i + vec2<i32>(1, 0), max_idx, is_raw),
+        sharpen_tap(coords_i + vec2<i32>(0, 1), max_idx, is_raw)
+    );
+    let corners = vec4<f32>(
+        sharpen_tap(coords_i + vec2<i32>(-1, -1), max_idx, is_raw),
+        sharpen_tap(coords_i + vec2<i32>(1, -1), max_idx, is_raw),
+        sharpen_tap(coords_i + vec2<i32>(-1, 1), max_idx, is_raw),
+        sharpen_tap(coords_i + vec2<i32>(1, 1), max_idx, is_raw)
+    );
+    let ring_lo = min(sides, corners);
+    let ring_hi = max(sides, corners);
+    let lo = min(l, min(min(ring_lo.x, ring_lo.y), min(ring_lo.z, ring_lo.w)));
+    let hi = max(l, max(max(ring_hi.x, ring_hi.y), max(ring_hi.z, ring_hi.w)));
 
     let t = max(threshold * 0.07, 1e-4);
-    let t_fine = max(t, SH_NR_FINE * sharpen_nr_sigma(luma_nr));
+    let nr_floor = SH_NR_FINE * sharpen_nr_sigma(luma_nr);
+    let t_fine = max(t, nr_floor);
     let detail = sharpen_core(l - l1, t_fine) + 0.5 * sharpen_core(wide, t);
+    let range = hi - lo;
+    let edge = smoothstep(SH_EDGE_LO, SH_EDGE_HI, range)
+        * smoothstep(SH_COHERENT_LO, SH_COHERENT_HI, sharpen_coherence(l, sides, corners));
+    let ring = SH_MICRO_SIDE * dot(sides, vec4<f32>(1.0)) + SH_MICRO_CORNER * dot(corners, vec4<f32>(1.0));
+    let blurred = (l + ring) / (1.0 + 4.0 * (SH_MICRO_SIDE + SH_MICRO_CORNER));
+    let texel = max(adjustments.global.texel_scale, 1.0);
+    let micro = sharpen_core(l - blurred, max(t * SH_MICRO_CORE, nr_floor))
+        * amount * SH_MICRO_GAIN * (1.0 - edge) / (texel * texel);
+    let micro_room = range * ((1.0 - edge) * SH_MICRO_ROOM + SH_MICRO_FLOOR) + 0.002;
+
     let shadow_floor = select(0.03, 0.10, is_raw == 1u);
-    let l_new = sharpen_luma(l, lo, hi, detail, amount, shadow_floor);
+    let boost = micro * micro_room / (micro_room + abs(micro));
+    let l_new = sharpen_luma(l, lo, hi, detail, amount, shadow_floor, boost);
 
     let ratio = l_new / max(l, 1e-4);
     return color * (ratio * ratio);
@@ -1285,7 +1327,6 @@ fn apply_ca_correction(coords: vec2<u32>, ca_rc: f32, ca_by: f32, is_raw: u32) -
     let red_shift = dir * dist * ca_rc;
     let blue_shift = dir * dist * ca_by;
 
-    // A linear working-to-sRGB matrix commutes with bilinear interpolation.
     let r = (WORKING_TO_SRGB * sample_ca_bilinear(current_pos - red_shift, max_coords, is_raw)).r;
     let g = (WORKING_TO_SRGB * ca_load_linear(vec2<i32>(coords), max_coords, is_raw)).g;
     let b = (WORKING_TO_SRGB * sample_ca_bilinear(current_pos - blue_shift, max_coords, is_raw)).b;

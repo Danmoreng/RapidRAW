@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::ffi::{CString, c_char, c_int};
 use std::slice;
+use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
 use half::f16;
@@ -8,7 +9,10 @@ use image::{GrayImage, RgbImage};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::clone_heal::{find_source_offset, solve_patch_correction};
+mod patch;
+
+use self::patch::solve_patch_correction;
+use crate::clone_heal::{SearchImage, find_source_offset};
 use crate::export::fit_longest_edge;
 use crate::raw::{RawFrame, ffi_result, ffi_string};
 use crate::recipe::Edit;
@@ -177,8 +181,9 @@ fn plan_stroke(
         bounds.2 as usize,
         bounds.3 as usize,
     );
+    let search = SearchImage::new(Arc::new(proxy.into()), (w, h), false);
     let (dx, dy) = find_source_offset(
-        &proxy,
+        &search,
         &mask,
         bounds,
         (0, 0, i64::from(w), i64::from(h)),

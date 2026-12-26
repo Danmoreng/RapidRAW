@@ -40,7 +40,7 @@ pub fn blend_into(out: &mut [f32], denoised: &[f16], (amount, detail): (f32, f32
 
 pub(crate) const LOW_BLOCK: usize = 16;
 
-fn restore_low_frequencies(denoised: &mut Rgb32FImage, source: &Rgb32FImage) {
+pub(crate) fn restore_low_frequencies(denoised: &mut Rgb32FImage, source: &Rgb32FImage) {
     let (w, h) = (source.width() as usize, source.height() as usize);
     restore_means(denoised, w, h, block_means(source, w, h), |_| 1.0);
 }

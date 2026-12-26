@@ -355,7 +355,7 @@ fn adjust_detail(working: vec3f, uv: vec2f, raw: bool) -> vec3f {
         let chosen = max(0.0001, 0.008 * (settings.detail_options.y / 15.0));
         let threshold = max(chosen, select(0.0, 0.5 * sigma, noise > 0.0));
         let band = sharpen_core(center - average / spatial_total, threshold);
-        level = sharpen_luma(level, lo, hi, band, sharpening, select(0.03, 0.10, raw));
+        level = sharpen_luma(level, lo, hi, band, sharpening, select(0.03, 0.10, raw), 0.0);
     }
     let gain = level / center;
     var adjusted = working;

@@ -28,6 +28,12 @@ const UPSCALE_TILE: TileParams = TileParams {
     overlap: 16,
 };
 
+const SHAKE_REDUCTION_TILE: TileParams = TileParams {
+    cs: 384,
+    margin: 16,
+    overlap: 32,
+};
+
 #[inline]
 fn mirror_coord(c: i32, size: i32) -> i32 {
     if c < 0 {
@@ -234,4 +240,12 @@ pub fn run_ai_upscale(
     on_progress: &dyn Fn(f32),
 ) -> Result<Rgb32FImage> {
     run_tiled(rgb_img, session, UPSCALE_TILE, scale, Some("output"), &|| Ok(()), on_progress)
+}
+
+pub fn run_ai_shake_reduction(
+    rgb_img: &Rgb32FImage,
+    session: &Mutex<Session>,
+    on_progress: &dyn Fn(f32),
+) -> Result<Rgb32FImage> {
+    run_tiled(rgb_img, session, SHAKE_REDUCTION_TILE, 1, Some("output"), &|| Ok(()), on_progress)
 }

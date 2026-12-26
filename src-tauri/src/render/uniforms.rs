@@ -1,16 +1,16 @@
 use crate::decode::as_shot::AsShot;
-use crate::decode::camera_match::{CameraMatch, KNOTS};
+use crate::decode::camera_match::CameraMatchSettings;
 use crate::decode::white_balance::{self, WhiteBalance};
 use crate::masks::generation::MaskDefinition;
 use crate::render::adjustment_utils::{BaseLook, base_look, is_tool_active};
-use crate::render::color_space::{
-    OutputTransform, TransferCurve, compression_uniform,
-};
 use crate::render::color_grading::grade_components;
+use crate::render::color_space::{
+    GpuMat3, OutputTransform, TransferCurve, compression_uniform, mat3_to_gpu_mat3,
+};
 use crate::render::monochrome::{FilmResponse, monochrome_response, monochrome_tone_components};
 use crate::render::options::RenderOptions;
 use bytemuck::{Pod, Zeroable};
-use glam::{Mat3, Vec2};
+use glam::Vec2;
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, Pod, Zeroable, Default)]
@@ -69,49 +69,6 @@ pub struct MonochromeSettings {
     _pad1: f32,
     _pad2: f32,
     _pad3: f32,
-}
-
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, Pod, Zeroable, Default)]
-#[repr(C)]
-pub struct CameraMatchSettings {
-    matrix: GpuMat3,
-    curve: [[f32; 4]; KNOTS / 4],
-    pub enabled: u32,
-    white_level: f32,
-    hdr_knee_scene: f32,
-    hdr_knee_linear: f32,
-}
-
-impl CameraMatchSettings {
-    fn new(camera_match: &CameraMatch, agx: bool) -> Self {
-        let knee = camera_match.hdr_knee();
-        Self {
-            matrix: mat3_to_gpu_mat3(Mat3::from_cols_array_2d(&camera_match.color(agx).matrix)),
-            curve: bytemuck::cast(camera_match.curve),
-            enabled: 1,
-            white_level: camera_match.white_level(),
-            hdr_knee_scene: knee.scene,
-            hdr_knee_linear: knee.display,
-        }
-    }
-}
-
-#[derive(Serialize, Deserialize, Debug, Clone, Copy, Pod, Zeroable)]
-#[repr(C)]
-pub struct GpuMat3 {
-    col0: [f32; 4],
-    col1: [f32; 4],
-    col2: [f32; 4],
-}
-
-impl Default for GpuMat3 {
-    fn default() -> Self {
-        Self {
-            col0: [1.0, 0.0, 0.0, 0.0],
-            col1: [0.0, 1.0, 0.0, 0.0],
-            col2: [0.0, 0.0, 1.0, 0.0],
-        }
-    }
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, Pod, Zeroable, Default)]
@@ -459,7 +416,10 @@ fn parse_monochrome_settings(
         if !toning_visible {
             return Vec2::ZERO;
         }
-        monochrome_tone_components(get(&js_toning[hue_key], 0.0), get(&js_toning[saturation_key], 0.0))
+        monochrome_tone_components(
+            get(&js_toning[hue_key], 0.0),
+            get(&js_toning[saturation_key], 0.0),
+        )
     };
     let shadow = toning("shadowHue", "shadowSaturation");
     let highlight = toning("highlightHue", "highlightSaturation");
@@ -498,14 +458,6 @@ fn convert_points_to_aligned(frontend_points: Vec<serde_json::Value>) -> [Point;
         }
     }
     aligned_points
-}
-
-fn mat3_to_gpu_mat3(m: Mat3) -> GpuMat3 {
-    GpuMat3 {
-        col0: [m.x_axis.x, m.x_axis.y, m.x_axis.z, 0.0],
-        col1: [m.y_axis.x, m.y_axis.y, m.y_axis.z, 0.0],
-        col2: [m.z_axis.x, m.z_axis.y, m.z_axis.z, 0.0],
-    }
 }
 
 fn get_global_adjustments_from_json(

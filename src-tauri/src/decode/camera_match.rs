@@ -5,9 +5,11 @@ use crate::merge::raster::{
 };
 use crate::render::agx::agx;
 use crate::render::color_space::{
-    luminance, srgb_decode, srgb_encode, srgb_to_working, working_to_srgb,
+    GpuMat3, luminance, mat3_to_gpu_mat3, srgb_decode, srgb_encode, srgb_to_working,
+    working_to_srgb,
 };
 use crate::render::hdr::{Knee, MIDDLE_GREY, basic_raw_display, scene_linear_knee};
+use bytemuck::{Pod, Zeroable};
 use glam::{Mat3, Vec3};
 use image::DynamicImage;
 use nalgebra::{SMatrix, SVector};
@@ -93,6 +95,31 @@ impl CameraMatch {
             MIDDLE_GREY,
             MAX_SCENE,
         )
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, Pod, Zeroable, Default)]
+#[repr(C)]
+pub struct CameraMatchSettings {
+    matrix: GpuMat3,
+    curve: [[f32; 4]; KNOTS / 4],
+    pub enabled: u32,
+    white_level: f32,
+    hdr_knee_scene: f32,
+    hdr_knee_linear: f32,
+}
+
+impl CameraMatchSettings {
+    pub fn new(camera_match: &CameraMatch, agx: bool) -> Self {
+        let knee = camera_match.hdr_knee();
+        Self {
+            matrix: mat3_to_gpu_mat3(Mat3::from_cols_array_2d(&camera_match.color(agx).matrix)),
+            curve: bytemuck::cast(camera_match.curve),
+            enabled: 1,
+            white_level: camera_match.white_level(),
+            hdr_knee_scene: knee.scene,
+            hdr_knee_linear: knee.display,
+        }
     }
 }
 

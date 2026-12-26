@@ -1,3 +1,4 @@
+use bytemuck::{Pod, Zeroable};
 use glam::{DMat3, DVec2, DVec3, Mat3, Vec3};
 use moxcms::{
     Chromaticity, ColorPrimaries, ColorProfile, LocalizableString, ProfileText, ToneReprCurve, XyY,
@@ -10,6 +11,32 @@ use std::sync::LazyLock;
 pub fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
     let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, Pod, Zeroable)]
+#[repr(C)]
+pub struct GpuMat3 {
+    col0: [f32; 4],
+    col1: [f32; 4],
+    col2: [f32; 4],
+}
+
+impl Default for GpuMat3 {
+    fn default() -> Self {
+        Self {
+            col0: [1.0, 0.0, 0.0, 0.0],
+            col1: [0.0, 1.0, 0.0, 0.0],
+            col2: [0.0, 0.0, 1.0, 0.0],
+        }
+    }
+}
+
+pub fn mat3_to_gpu_mat3(m: Mat3) -> GpuMat3 {
+    GpuMat3 {
+        col0: [m.x_axis.x, m.x_axis.y, m.x_axis.z, 0.0],
+        col1: [m.y_axis.x, m.y_axis.y, m.y_axis.z, 0.0],
+        col2: [m.z_axis.x, m.z_axis.y, m.z_axis.z, 0.0],
+    }
 }
 
 pub const BRADFORD: DMat3 = DMat3::from_cols_array(&[

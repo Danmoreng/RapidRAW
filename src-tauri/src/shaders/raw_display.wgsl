@@ -90,3 +90,53 @@ fn basic_raw_curve(c: vec3f) -> vec3f {
     let contrast_curve = srgb_emulated * srgb_emulated * (3.0 - 2.0 * srgb_emulated);
     return mix(srgb_emulated, contrast_curve, BASIC_CONTRAST_MIX);
 }
+
+struct CameraMatchSettings {
+    matrix: mat3x3<f32>,
+    curve: array<vec4<f32>, 4>,
+    enabled: u32,
+    white_level: f32,
+    hdr_knee_scene: f32,
+    hdr_knee_linear: f32,
+}
+
+fn agx_full_transform(color_in: vec3<f32>, headroom: f32) -> vec3<f32> {
+    return linear_to_srgb_extended(min(agx_working_linear(color_in, headroom), vec3<f32>(headroom)));
+}
+
+fn camera_is_grey(m: mat3x3<f32>) -> bool {
+    return all(m[0] == m[0].xxx) && all(m[1] == m[1].xxx) && all(m[2] == m[2].xxx);
+}
+
+fn camera_knot(index: i32) -> f32 {
+    let knot = u32(clamp(index, 0, CAMERA_LAST_KNOT));
+    return camera_curve_value(knot);
+}
+
+fn camera_tone(scene: f32) -> f32 {
+    let position = clamp(log2(max(scene, CAMERA_MIN_SCENE)) - CAMERA_FIRST_KNOT_EV, 0.0, f32(CAMERA_LAST_KNOT));
+    let index = min(i32(position), CAMERA_LAST_KNOT - 1);
+    let t = position - f32(index);
+    let s = 1.0 - t;
+    return (s * s * s * camera_knot(index - 1)
+          + (t * t * (3.0 * t - 6.0) + 4.0) * camera_knot(index)
+          + (s * s * (3.0 * s - 6.0) + 4.0) * camera_knot(index + 1)
+          + t * t * t * camera_knot(index + 2)) / 6.0;
+}
+
+fn camera_transform(scene: vec3<f32>, look: CameraMatchSettings, agx: bool, headroom: f32) -> vec3<f32> {
+    var c = scene;
+    if (!camera_is_grey(look.matrix)) {
+        c = look.matrix * scene;
+    }
+    if (agx) {
+        return agx_full_transform(c, headroom);
+    }
+    let display = vec3<f32>(camera_tone(c.r), camera_tone(c.g), camera_tone(c.b));
+    if (headroom <= 1.0) {
+        return display;
+    }
+    let knee = look.hdr_knee_scene;
+    let extended = hdr_soft_clip(c * (look.hdr_knee_linear / knee), headroom);
+    return select(linear_to_srgb_extended(extended), display, c <= vec3<f32>(knee));
+}

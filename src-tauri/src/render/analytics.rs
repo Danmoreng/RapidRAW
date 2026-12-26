@@ -1,6 +1,6 @@
 use crate::render::color_space::{OutputColorSpace, srgb_encode};
-use crate::render::scope_analysis::{ScopeFrame, analyze_waveform};
 pub use crate::render::scope_analysis::WaveformData;
+use crate::render::scope_analysis::{ScopeFrame, analyze_waveform};
 use rayon::prelude::*;
 
 pub struct HistogramData {

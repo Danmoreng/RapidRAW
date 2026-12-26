@@ -73,7 +73,10 @@ pub struct ScopeFrame<'a> {
 pub struct ScopeAnalysis {
     pub planes: WaveformData,
     /// RGB waveform channels, luma waveform, parade and vectorscope, before display normalization.
-    #[allow(dead_code, reason = "The standalone Compose sampler reports the totals.")]
+    #[allow(
+        dead_code,
+        reason = "The standalone Compose sampler reports the totals."
+    )]
     pub counts: [f64; 6],
 }
 

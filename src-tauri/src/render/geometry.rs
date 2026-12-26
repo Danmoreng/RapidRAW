@@ -1,12 +1,14 @@
 pub use crate::decode::orientation::apply_orientation;
 
+use super::lens_warp::{
+    RADIAL_PEAK_REACH, auto_crop_scale, normalize_distortion, radial_polynomial,
+};
 use crate::adjustments::guided_perspective::{
     GuideLine, compute_guided_homography, count_valid_lines,
 };
 use crate::adjustments::lens_correction::{
     GainMap, LENS_NO_ZOOM_OUT_KEY, LensProfile, lens_profile,
 };
-use super::lens_warp::{RADIAL_PEAK_REACH, auto_crop_scale, normalize_distortion, radial_polynomial};
 use image::{DynamicImage, Rgb32FImage, Rgba};
 use imageproc::geometric_transformations::{Border, Interpolation, rotate_about_center};
 use nalgebra::{Matrix3 as NaMatrix3, Vector3 as NaVector3};
@@ -541,7 +543,13 @@ impl WarpModel {
         if !self.has_lens_correction && self.k_distortion.abs() <= 1e-5 {
             return 1.0;
         }
-        auto_crop_scale(self.cx as f64, self.cy as f64, self.radial_peak, can_zoom_out, |radius| self.radial_factor(radius))
+        auto_crop_scale(
+            self.cx as f64,
+            self.cy as f64,
+            self.radial_peak,
+            can_zoom_out,
+            |radius| self.radial_factor(radius),
+        )
     }
 
     pub fn source_point(&self, x: f64, y: f64) -> (f64, f64) {

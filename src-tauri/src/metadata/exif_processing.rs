@@ -1,6 +1,6 @@
+pub use crate::decode::embedded_preview::read_exif;
 use std::collections::HashMap;
 use std::fs;
-pub use crate::decode::embedded_preview::read_exif;
 use std::path::Path;
 
 use crate::decode::formats::is_raw_file;

@@ -39,8 +39,7 @@ pub(crate) fn monochrome_response(
     let filter = Vec3::ONE.lerp(hue_to_linear_srgb(filter_hue), strength);
     let filtered = (film * filter).max(Vec3::ZERO);
     let sum = filtered.x + filtered.y + filtered.z;
-    let weights = working_to_srgb().transpose()
-        * if sum > 1e-4 { filtered / sum } else { film };
+    let weights = working_to_srgb().transpose() * if sum > 1e-4 { filtered / sum } else { film };
     (weights, mix)
 }
 

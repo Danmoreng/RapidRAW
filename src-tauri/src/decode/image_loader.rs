@@ -4,15 +4,17 @@ use crate::app::state::{AppState, LoadedImage};
 use crate::decode::as_shot;
 use crate::decode::avif::ContainerColor;
 pub use crate::decode::embedded_preview::embedded_raw_preview;
-use crate::decode::embedded_preview::{exif_orientation, is_exif_adobe_rgb, safe_embedded_preview_fallback};
+use crate::decode::embedded_preview::{
+    exif_orientation, is_exif_adobe_rgb, safe_embedded_preview_fallback,
+};
 use crate::decode::formats::{is_raw_file, is_video_file};
 use crate::decode::hdr_source::{self, GainMap, HdrTransfer};
 use crate::decode::white_balance::WhiteBalance;
 
 use crate::library::file_ops::read_file_mapped;
 use crate::library::sidecars::parse_virtual_path;
-use crate::metadata::sidecar::ImageMetadata;
 use crate::metadata::sidecar;
+use crate::metadata::sidecar::ImageMetadata;
 use crate::render::adjustment_utils::{CAMERA_MATCH_KEY, base_look};
 use crate::render::cache_utils::{DecodeFingerprint, FlightRole, clear_source_caches};
 use crate::render::color_space::{

@@ -7,12 +7,12 @@ The application manifests pin the FP32 and FP16 text and vision graphs at `daa72
 ## Speed and size
 
 | Variant | Installed assets | Photo median, WebGPU | Photo median, CPU | Query median, WebGPU | Query median, CPU | CPU peak RSS |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| FP32 | 1,788 MB | 166.6 ms | 1,443.5 ms | 8.9 ms | 15.2 ms | 3,360 MiB |
-| FP16 | 910 MB | 101.5 ms | 1,691.7 ms | 9.3 ms | 17.0 ms | 3,813 MiB |
-| Q8 | 542 MB | 186.7 ms | 1,512.4 ms | 7.4 ms | 40.8 ms | 2,631 MiB |
-| Q4 | 316 MB | 179.7 ms | 1,519.6 ms | 7.2 ms | 12.2 ms | 2,444 MiB |
-| Q4-FP16 | 287 MB | 105.9 ms | 1,881.3 ms | 13.1 ms | 13.2 ms | 2,712 MiB |
+| ------- | ---------------: | -------------------: | ----------------: | -------------------: | ----------------: | -----------: |
+| FP32    |         1,788 MB |             166.6 ms |        1,443.5 ms |               8.9 ms |           15.2 ms |    3,360 MiB |
+| FP16    |           910 MB |             101.5 ms |        1,691.7 ms |               9.3 ms |           17.0 ms |    3,813 MiB |
+| Q8      |           542 MB |             186.7 ms |        1,512.4 ms |               7.4 ms |           40.8 ms |    2,631 MiB |
+| Q4      |           316 MB |             179.7 ms |        1,519.6 ms |               7.2 ms |           12.2 ms |    2,444 MiB |
+| Q4-FP16 |           287 MB |             105.9 ms |        1,881.3 ms |              13.1 ms |           13.2 ms |    2,712 MiB |
 
 Asset sizes are decimal MB and include the approximately 32 MB of shared tokenizer and configuration files. The isolated test executable used RapidRAW's Rust/ORT inference, preprocessing and tokenizer. A fresh process loaded each of ten model/provider combinations, warmed one photo and one query, then embedded the same 60 photos and 32 German and English queries. Photo timings include decode, preprocessing and inference. Query timings cover tokenization and inference. CPU used four threads. Rankings use normalized vector dot products. SQLite latency and VRAM were outside this measurement.
 

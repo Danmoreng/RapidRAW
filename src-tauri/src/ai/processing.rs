@@ -14,13 +14,13 @@ use crate::merge::raster::percentile;
 
 #[path = "esam3.rs"]
 mod esam3;
-pub use esam3::{
-    ESAM3_FACE_SCORE_THRESHOLD, ESAM3_SKY_REFINE_EPS, ESAM3_SKY_SCORE_THRESHOLD,
-    ESAM3_TEXT_REFINE_EPS, ESAM3_TEXT_SCORE_THRESHOLD, Esam3Features, Esam3Prompt,
-    run_esam3_boxes, run_esam3_decoder, run_esam3_image_encoder,
-};
 pub(super) use esam3::ESAM3_PROMPT_TOKENS;
 use esam3::sigmoid;
+pub use esam3::{
+    ESAM3_FACE_SCORE_THRESHOLD, ESAM3_SKY_REFINE_EPS, ESAM3_SKY_SCORE_THRESHOLD,
+    ESAM3_TEXT_REFINE_EPS, ESAM3_TEXT_SCORE_THRESHOLD, Esam3Features, Esam3Prompt, run_esam3_boxes,
+    run_esam3_decoder, run_esam3_image_encoder,
+};
 
 const SAM_INPUT_SIZE: u32 = 1024;
 

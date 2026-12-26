@@ -31,9 +31,7 @@ pub(crate) fn copy_full_exif_from_source(
         }
         for tag in ifd.get_tags() {
             let tag_bytes = tag.value_as_u8_vec(&source_metadata.get_endian()).len();
-            if !tag.is_writable()
-                || is_structural_tag(tag.as_u16())
-                || tag_bytes > remaining_bytes
+            if !tag.is_writable() || is_structural_tag(tag.as_u16()) || tag_bytes > remaining_bytes
             {
                 continue;
             }

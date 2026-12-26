@@ -10,9 +10,9 @@ use rayon::prelude::*;
 use wgpu::util::DeviceExt;
 
 use crate::decode::gpu_fallback::{Load, on_gpu, scoped};
+use crate::decode::image_conversion::into_rgb32f_parallel;
 use crate::render::color_space::{GamutCompression, compression_uniform, with_shader_prelude};
 use crate::render::gpu::context::DecodeGpu;
-use crate::decode::image_conversion::into_rgb32f_parallel;
 
 #[path = "develop/cpu.rs"]
 mod cpu;

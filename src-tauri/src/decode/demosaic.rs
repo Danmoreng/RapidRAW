@@ -814,11 +814,22 @@ impl<'a> Mosaic<'a> {
             label: Some("Develop Encoder"),
         });
         let corrected = lens_tca.map(|tca| {
-            tca.encode(device, &mut encoder, kernels.lens_tca.get_or_init(|| LensTca::pipeline(device)),
-                &cam, crop_w, crop_h)
+            tca.encode(
+                device,
+                &mut encoder,
+                kernels.lens_tca.get_or_init(|| LensTca::pipeline(device)),
+                &cam,
+                crop_w,
+                crop_h,
+            )
         });
         let developed = crate::decode::develop::finish(
-            context, encoder, corrected.as_ref().unwrap_or(&cam), crop_w, crop_h, finish,
+            context,
+            encoder,
+            corrected.as_ref().unwrap_or(&cam),
+            crop_w,
+            crop_h,
+            finish,
         );
         release((cam, corrected, raw));
         developed

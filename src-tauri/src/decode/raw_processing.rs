@@ -1,14 +1,16 @@
 use crate::decode::as_shot_metadata::AsShot;
+use crate::decode::camera_match::{self, CameraMatch};
 use crate::decode::capture_metadata::Capture;
 use crate::decode::demosaic::{LensTca, Mosaic, black_levels, mosaic_domain};
 use crate::decode::develop::{self, Camera, Finish};
+use crate::decode::embedded_preview::{
+    UNCALIBRATED, adobe_rgb_to_srgb, embedded_raw_preview, is_exif_adobe_rgb, read_exif,
+};
 use crate::decode::hot_pixels::repair_hot_pixels;
 use crate::decode::orientation::apply_orientation;
 use crate::decode::white_balance::WhiteBalance;
-use crate::render::color_space::{GamutCompression, fit_gamut, gamut_limits, smoothstep, srgb_to_working};
-use crate::decode::camera_match::{self, CameraMatch};
-use crate::decode::embedded_preview::{
-    UNCALIBRATED, adobe_rgb_to_srgb, embedded_raw_preview, is_exif_adobe_rgb, read_exif,
+use crate::render::color_space::{
+    GamutCompression, fit_gamut, gamut_limits, smoothstep, srgb_to_working,
 };
 use anyhow::{Result, anyhow};
 use glam::Vec3;
@@ -267,7 +269,13 @@ pub fn develop_raw_image(
     cancel_token: Option<(Arc<AtomicUsize>, usize)>,
 ) -> Result<Developed> {
     develop_raw_image_with_lens_tca(
-        file_bytes, fast_demosaic, denoise, remove_hot_pixels, match_camera, cancel_token, None,
+        file_bytes,
+        fast_demosaic,
+        denoise,
+        remove_hot_pixels,
+        match_camera,
+        cancel_token,
+        None,
     )
     .map(|(developed, _)| developed)
 }
@@ -404,11 +412,14 @@ pub(crate) fn develop_raw_image_with_lens_tca(
             radius,
             camera: Some(camera.matrix),
         };
-        return Ok((Developed {
-            image: DynamicImage::ImageRgb32F(image),
-            capture,
-            camera_match,
-        }, lens_tca.is_some()));
+        return Ok((
+            Developed {
+                image: DynamicImage::ImageRgb32F(image),
+                capture,
+                camera_match,
+            },
+            lens_tca.is_some(),
+        ));
     }
 
     check_cancel()?;
@@ -453,11 +464,14 @@ pub(crate) fn develop_raw_image_with_lens_tca(
             crop.d.h as u32,
             &finish(Some(camera), [0.0; 3]),
         );
-        return Ok((Developed {
-            image: DynamicImage::ImageRgb32F(image),
-            capture,
-            camera_match,
-        }, lens_tca.is_some()));
+        return Ok((
+            Developed {
+                image: DynamicImage::ImageRgb32F(image),
+                capture,
+                camera_match,
+            },
+            lens_tca.is_some(),
+        ));
     }
 
     let data = match (channels, &camera_to_working) {
@@ -489,14 +503,17 @@ pub(crate) fn develop_raw_image_with_lens_tca(
     check_cancel()?;
 
     let image = rgb_pixels_to_rgb(data, crop.d.w as u32, crop.d.h as u32)?;
-    Ok((Developed {
-        image: develop::enhance(
-            apply_orientation(DynamicImage::ImageRgb32F(image), orientation),
-            denoise,
-        ),
-        capture: Capture::default(),
-        camera_match,
-    }, false))
+    Ok((
+        Developed {
+            image: develop::enhance(
+                apply_orientation(DynamicImage::ImageRgb32F(image), orientation),
+                denoise,
+            ),
+            capture: Capture::default(),
+            camera_match,
+        },
+        false,
+    ))
 }
 
 fn apply_opcodes(raw_image: &mut RawImage, stage: OpcodeStage) {

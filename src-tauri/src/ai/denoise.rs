@@ -14,7 +14,9 @@ use tauri::Manager;
 #[path = "denoise_post.rs"]
 mod post;
 pub use post::blend_into;
-pub(crate) use post::{LOW_BLOCK, add_low_frequencies, block_means, restore_low_frequencies, restore_means};
+pub(crate) use post::{
+    LOW_BLOCK, add_low_frequencies, block_means, restore_low_frequencies, restore_means,
+};
 #[path = "denoise_grid.rs"]
 mod grid;
 use grid::remove_tile_grid;
@@ -138,9 +140,9 @@ fn run_denoiser(
     let source = base.to_rgb32f();
     let mut output = match session {
         Some(session) => {
-            let mut output = crate::ai::tiling::run_ai_denoise(
-                &source, session, &|| Ok(()), on_progress,
-            ).map_err(|e| e.to_string())?;
+            let mut output =
+                crate::ai::tiling::run_ai_denoise(&source, session, &|| Ok(()), on_progress)
+                    .map_err(|e| e.to_string())?;
             remove_tile_grid(&mut output);
             output
         }

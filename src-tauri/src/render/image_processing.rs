@@ -3,11 +3,11 @@ use image::{DynamicImage, GenericImageView, Rgb32FImage, RgbImage, Rgba32FImage}
 use rayon::prelude::*;
 use std::sync::OnceLock;
 
-pub use crate::decode::image_conversion::into_rgb32f_parallel;
 use crate::decode::camera_match::CameraMatch;
+pub use crate::decode::image_conversion::into_rgb32f_parallel;
 use crate::render::agx::agx;
-use crate::render::color_space::{OutputTransform, srgb_transfer};
 pub use crate::render::color_space::smoothstep;
+use crate::render::color_space::{OutputTransform, srgb_transfer};
 
 pub fn downscale_f32_image(image: &DynamicImage, nwidth: u32, nheight: u32) -> DynamicImage {
     downscale_f32_image_if_needed(image, nwidth, nheight).unwrap_or_else(|| image.clone())

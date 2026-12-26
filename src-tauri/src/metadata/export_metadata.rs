@@ -3,7 +3,9 @@ use crate::decode::formats::is_raw_file;
 use crate::metadata::exif_processing::{
     format_creation_datetime, read_exif_from_path, read_raw_metadata_from_path, read_rrexif_sidecar,
 };
-use crate::metadata::photo_exif::{apply_exif_from_rawler, apply_gps_from_rawler, copy_full_exif_from_source, set_iso};
+use crate::metadata::photo_exif::{
+    apply_exif_from_rawler, apply_gps_from_rawler, copy_full_exif_from_source, set_iso,
+};
 use crate::metadata::sidecar::{Gps, ImageFlag, ImageMetadata, Location};
 use crate::metadata::xmp;
 use crate::render::color_space::working_icc_profile;

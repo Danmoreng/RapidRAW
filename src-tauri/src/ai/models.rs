@@ -1,4 +1,6 @@
-use crate::ai::processing::{CachedDepthMap, ESAM3_PROMPT_TOKENS, Esam3Features, Esam3Prompt, ImageEmbeddings};
+use crate::ai::processing::{
+    CachedDepthMap, ESAM3_PROMPT_TOKENS, Esam3Features, Esam3Prompt, ImageEmbeddings,
+};
 use crate::app::state::AppState;
 use crate::effects::maps::EffectMapKind;
 use crate::masks::face::FaceAnalysis;

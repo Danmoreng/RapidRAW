@@ -239,7 +239,14 @@ pub fn run_ai_upscale(
     scale: u32,
     on_progress: &(dyn Fn(f32) -> bool + Sync),
 ) -> Result<Rgb32FImage> {
-    run_tiled(rgb_img, session, UPSCALE_TILE, scale, &|| Ok(()), on_progress)
+    run_tiled(
+        rgb_img,
+        session,
+        UPSCALE_TILE,
+        scale,
+        &|| Ok(()),
+        on_progress,
+    )
 }
 
 pub fn run_ai_shake_reduction(
@@ -247,5 +254,12 @@ pub fn run_ai_shake_reduction(
     session: &Mutex<ModelSession>,
     on_progress: &(dyn Fn(f32) -> bool + Sync),
 ) -> Result<Rgb32FImage> {
-    run_tiled(rgb_img, session, SHAKE_REDUCTION_TILE, 1, &|| Ok(()), on_progress)
+    run_tiled(
+        rgb_img,
+        session,
+        SHAKE_REDUCTION_TILE,
+        1,
+        &|| Ok(()),
+        on_progress,
+    )
 }

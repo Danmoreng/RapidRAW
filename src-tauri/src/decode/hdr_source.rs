@@ -1,7 +1,7 @@
 use crate::render::geometry::apply_orientation;
+pub(crate) use crate::render::hdr::PQ_PEAK_NITS;
 use crate::render::hdr::{REFERENCE_WHITE_NITS, SDR_ROLLOFF_KNEE};
 pub use crate::render::hdr::{pq_from_nits, pq_to_relative};
-pub(crate) use crate::render::hdr::PQ_PEAK_NITS;
 use image::{DynamicImage, ImageDecoder, ImageReader, Rgb32FImage};
 use moxcms::{ColorProfile, ToneReprCurve, TransferCharacteristics};
 use rawler::Orientation;

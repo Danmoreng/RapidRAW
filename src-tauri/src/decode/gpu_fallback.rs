@@ -2,8 +2,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, Once};
 use std::time::Duration;
 
-use anyhow::Result;
 pub(crate) use crate::decode::gpu_scope::scoped;
+use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use tauri::Manager;
 

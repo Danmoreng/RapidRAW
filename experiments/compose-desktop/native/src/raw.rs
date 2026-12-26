@@ -163,9 +163,9 @@ pub(crate) fn develop_file(
         read_lens_metadata(&source)
     })).ok().and_then(Result::ok).unwrap_or_default();
     let early_tca = lens.profile.filter(|_| lens_ca).and_then(|profile| {
-        Some(LensTca::new(profile.tca?, profile.distortion_scale))
+        Some(LensTca { terms: profile.tca?, radial_scale: profile.distortion_scale })
     });
-    let developed = develop_raw_image_with_lens_tca(&bytes, false, 0.5, true, false, cancel, early_tca)
+    let (developed, lens_tca_applied) = develop_raw_image_with_lens_tca(&bytes, false, 0.5, true, false, cancel, early_tca)
         .context("RapidRAW could not develop the RAW sensor data.")?;
     let as_shot = catch_unwind(AssertUnwindSafe(|| read_as_shot(&bytes)))
         .ok()
@@ -182,7 +182,7 @@ pub(crate) fn develop_file(
             baseline,
             canon_r6m3,
             lens: lens.profile,
-            lens_tca_applied: developed.capture.lens_tca_applied,
+            lens_tca_applied,
         },
         lens,
     ))

@@ -12,9 +12,8 @@ const TILE: u32 = 16;
 
 #[derive(Clone, Copy)]
 pub(crate) struct LensTca {
-    red: [f32; 3],
-    blue: [f32; 3],
-    radial_scale: f64,
+    pub terms: [f64; 6],
+    pub radial_scale: f64,
 }
 
 #[repr(C)]
@@ -27,26 +26,14 @@ struct Parameters {
 }
 
 impl LensTca {
-    pub(crate) fn new([r, b, cr, cb, br, bb]: [f64; 6], radial_scale: f64) -> Self {
-        Self {
-            red: [r, cr, br].map(|v| v as f32),
-            blue: [b, cb, bb].map(|v| v as f32),
-            radial_scale,
-        }
-    }
-
     fn parameters(self, width: u32, height: u32) -> Parameters {
+        let [r, b, cr, cb, br, bb] = self.terms.map(|term| term as f32);
         let half_diagonal = f64::from(width).hypot(f64::from(height)) * 0.5;
         Parameters {
             size: [width, height],
             center: [(width - 1) as f32 * 0.5, (height - 1) as f32 * 0.5],
-            red: [
-                self.red[0],
-                self.red[1],
-                self.red[2],
-                (self.radial_scale / half_diagonal) as f32,
-            ],
-            blue: [self.blue[0], self.blue[1], self.blue[2], 0.0],
+            red: [r, cr, br, (self.radial_scale / half_diagonal) as f32],
+            blue: [b, cb, bb, 0.0],
         }
     }
 

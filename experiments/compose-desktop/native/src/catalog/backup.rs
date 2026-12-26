@@ -231,7 +231,7 @@ fn lut_filename(id: LutId) -> String {
 }
 
 fn reserve_destination(path: &Path) -> Result<()> {
-    let mut builder = DirBuilder::new();
+    let builder = &mut DirBuilder::new();
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;

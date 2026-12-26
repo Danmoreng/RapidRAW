@@ -269,6 +269,7 @@ pub fn develop_raw_image(
     develop_raw_image_with_lens_tca(
         file_bytes, fast_demosaic, denoise, remove_hot_pixels, match_camera, cancel_token, None,
     )
+    .map(|(developed, _)| developed)
 }
 
 pub(crate) fn develop_raw_image_with_lens_tca(
@@ -279,7 +280,7 @@ pub(crate) fn develop_raw_image_with_lens_tca(
     match_camera: bool,
     cancel_token: Option<(Arc<AtomicUsize>, usize)>,
     lens_tca: Option<LensTca>,
-) -> Result<Developed> {
+) -> Result<(Developed, bool)> {
     let check_cancel = || -> Result<()> {
         if let Some((tracker, generation)) = &cancel_token
             && tracker.load(Ordering::SeqCst) != *generation
@@ -402,13 +403,12 @@ pub(crate) fn develop_raw_image_with_lens_tca(
         let capture = Capture {
             radius,
             camera: Some(camera.matrix),
-            lens_tca_applied: lens_tca.is_some(),
         };
-        return Ok(Developed {
+        return Ok((Developed {
             image: DynamicImage::ImageRgb32F(image),
             capture,
             camera_match,
-        });
+        }, lens_tca.is_some()));
     }
 
     check_cancel()?;
@@ -446,7 +446,6 @@ pub(crate) fn develop_raw_image_with_lens_tca(
         let capture = Capture {
             radius: None,
             camera: Some(camera.matrix),
-            lens_tca_applied: lens_tca.is_some(),
         };
         let image = develop::finish_rgb(
             &data,
@@ -454,11 +453,11 @@ pub(crate) fn develop_raw_image_with_lens_tca(
             crop.d.h as u32,
             &finish(Some(camera), [0.0; 3]),
         );
-        return Ok(Developed {
+        return Ok((Developed {
             image: DynamicImage::ImageRgb32F(image),
             capture,
             camera_match,
-        });
+        }, lens_tca.is_some()));
     }
 
     let data = match (channels, &camera_to_working) {
@@ -490,14 +489,14 @@ pub(crate) fn develop_raw_image_with_lens_tca(
     check_cancel()?;
 
     let image = rgb_pixels_to_rgb(data, crop.d.w as u32, crop.d.h as u32)?;
-    Ok(Developed {
+    Ok((Developed {
         image: develop::enhance(
             apply_orientation(DynamicImage::ImageRgb32F(image), orientation),
             denoise,
         ),
         capture: Capture::default(),
         camera_match,
-    })
+    }, false))
 }
 
 fn apply_opcodes(raw_image: &mut RawImage, stage: OpcodeStage) {

@@ -41,6 +41,14 @@ pub(crate) struct SourceColor {
     pub lens_tca_applied: bool,
 }
 
+impl SourceColor {
+    pub(crate) fn baseline_for(&self, edit: &Edit) -> f32 {
+        self.camera_match.as_ref()
+            .filter(|_| edit.matches_camera())
+            .map_or(self.baseline, |look| look.color(edit.agx).exposure)
+    }
+}
+
 #[derive(Default, Clone, Copy)]
 pub(crate) struct Viewing {
     pub analysis_mask: Option<usize>,
@@ -614,8 +622,6 @@ impl Renderer {
         let [pan_x, pan_y] = viewing.pan;
         let [left, top, right, bottom] = edit.crop;
         let [draft_left, draft_top, draft_right, draft_bottom] = viewing.draft;
-        let matched = source.camera_match.filter(|_| edit.matches_camera());
-        let baseline = matched.map_or(source.baseline, |look| look.color(edit.agx).exposure);
         let profile = if edit.matches_camera() {
             u8::from(edit.agx) as f32
         } else if edit.raw_profile.is_some() && !source.canon_r6m3 {
@@ -648,7 +654,7 @@ impl Renderer {
             red,
             green,
             blue,
-            baseline,
+            source.baseline_for(&edit),
             mode as f32,
             f32::from(viewing.grid),
             u8::from(viewing.monitor) as f32,

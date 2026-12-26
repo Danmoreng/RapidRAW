@@ -97,7 +97,9 @@ Open a CR3 and choose **RapidRAW Basic** or **RapidRAW AgX** in **Basic**. Enabl
 
 The option starts off for new photos. Choosing Canon Standard or Canon Neutral replaces the match. If no usable embedded preview is available, the editor shows the selected base profile and reports the missing preview. A saved match can still be switched off. When you copy the RAW profile to another CR3, the editor uses that photo's own preview.
 
-Compose reads the `cameraMatch` and `toneMapper` selection from a RapidRAW `.rrdata` file when importing a matched CR3 without a Compose edit. It leaves the original file alone. A Compose sidecar with Match Camera enabled uses version 24 and a matched preset uses version 13. Older Compose builds cannot open these versions. Turn off Match Camera and save again before moving an edit back to an older build.
+Compose reads the `cameraMatch` and `toneMapper` selection from a RapidRAW `.rrdata` file when importing a matched CR3 without a Compose edit. It leaves the original file alone. A Compose sidecar with Match Camera enabled uses version 24 and a matched preset uses version 13. Older Compose builds cannot open these versions. One version 24 edit can prevent an older build from opening its entire catalogue folder.
+
+Use a separate catalogue and copies of your photos when testing alongside an older build. Both builds normally use the same catalogue. On Windows, set `LOCALAPPDATA` to an empty test directory for this process. On Linux, use separate `XDG_CONFIG_HOME` and `XDG_CACHE_HOME` directories. Sidecars still live beside their photos. Before returning a shared folder to the older build, turn off Match Camera on all affected photos and virtual copies in the new build and save them again. Save matched presets separately.
 
 ### Lensfun profile corrections
 

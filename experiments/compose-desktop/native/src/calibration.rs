@@ -170,6 +170,7 @@ pub fn render(
             "tint": color.white_balance.tint,
         })),
         "baseline_ev": color.map(|color| color.baseline),
+        "effective_baseline_ev": color.map(|color| color.baseline_for(&edit)),
         "camera_match": color.and_then(|color| color.camera_match),
         "canon_profiles_applicable": color.is_some_and(|color| color.canon_r6m3),
         "lut_stage": lut.map(|_| "display_srgb_creative_lut"),

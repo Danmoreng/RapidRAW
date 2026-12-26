@@ -767,7 +767,8 @@ internal class NativeViewport(
         if (viewport.image !== state.image || viewport.comparison != state.comparison || viewport.cropping ||
             viewport.pickingWhiteBalance || changedGroup) clickStart = null
         if (viewport.comparison != state.comparison || viewport.image !== state.image) draggingSplit = false
-        if ((viewport.brushRadius == null && viewport.maskDrawing == null) || viewport.maskDrawing != state.maskDrawing ||
+        if (viewport.findingHealingSource || (viewport.brushRadius == null && viewport.maskDrawing == null) ||
+            viewport.maskDrawing != state.maskDrawing ||
             viewport.photo != state.photo || viewport.image !== state.image ||
             viewport.transform != state.transform || viewport.edit != state.edit) {
             stroke = null

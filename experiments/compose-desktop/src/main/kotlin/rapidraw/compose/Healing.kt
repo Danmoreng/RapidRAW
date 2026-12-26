@@ -4,9 +4,19 @@ import com.sun.jna.Pointer
 import com.sun.jna.ptr.PointerByReference
 import java.awt.EventQueue
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.float
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 
 private const val rasterMode = 2
 
@@ -14,18 +24,66 @@ internal const val maximumBrushPoints = 4096
 
 internal fun PreviewImage.supportsHealing(): Boolean = this is DevelopedRaw || this is PreviewPixels && mode == rasterMode
 
-internal fun planHealingStroke(image: PreviewImage, points: FloatArray, radius: Float, edit: Edit): String {
+private val PreviewPixels.healingExtents get() = intArrayOf(width, height, sourceWidth, sourceHeight)
+
+internal data class BrushSource(val name: String, val frame: DenoisedPreview)
+
+internal data class PhotoPlacement(
+    val name: String, val x: Int, val y: Int, val limitX: Int, val limitY: Int, val feather: Float,
+)
+
+private fun orientedShift(x: Int, y: Int, turns: Int) = when (turns.mod(4)) {
+    1 -> -y to x
+    2 -> -x to -y
+    3 -> y to -x
+    else -> x to y
+}
+
+internal fun HealingRecipe.placement(index: Int, turns: Int): PhotoPlacement? {
+    val stroke = strokes.getOrNull(index)?.jsonObject ?: return null
+    val photo = stroke["photo"]?.jsonObject ?: return null
+    val size = photo.getValue("frame").jsonArray
+    val limits = photo.getValue("travel").jsonArray
+    val offset = stroke.getValue("offset").jsonArray
+    fun shift(i: Int) = -(offset[i].jsonPrimitive.float * size[i].jsonPrimitive.int).roundToInt()
+    val (x, y) = orientedShift(shift(0), shift(1), turns)
+    val h = turns.mod(2)
+    return PhotoPlacement(photo.getValue("name").jsonPrimitive.content, x, y,
+        limits[h].jsonPrimitive.int, limits[1 - h].jsonPrimitive.int, photo.getValue("feather").jsonPrimitive.float)
+}
+
+internal fun HealingRecipe.positioned(index: Int, turns: Int, next: PhotoPlacement): HealingRecipe {
+    val stroke = strokes.getOrNull(index)?.jsonObject ?: return this
+    val photo = stroke["photo"]?.jsonObject ?: return this
+    if (photo.getValue("name").jsonPrimitive.content != next.name) return this
+    val size = photo.getValue("frame").jsonArray
+    val (dx, dy) = orientedShift(-next.x, -next.y, -turns)
+    val offset = JsonArray(listOf(JsonPrimitive(dx.toFloat() / size[0].jsonPrimitive.int),
+        JsonPrimitive(dy.toFloat() / size[1].jsonPrimitive.int)))
+    val updated = JsonObject(stroke + ("offset" to offset) +
+        ("photo" to JsonObject(photo + ("feather" to JsonPrimitive(next.feather)))))
+    return HealingRecipe(JsonArray(strokes.toMutableList().apply { set(index, updated) }))
+}
+
+internal fun planHealingStroke(
+    image: PreviewImage, points: FloatArray, radius: Float, edit: Edit, source: BrushSource?,
+): JsonObject {
     val result = PointerByReference()
     val settings = edit.native()
     val count = (points.size / 2).toLong()
-    val code = when (image) {
+    val code = if (source != null) {
+        source.frame.withFrame { frame ->
+            nativeImages.heal_copy_displayed(frame, source.name, points, count, radius,
+                settings, settings.size.toLong(), result)
+        } ?: error("The source photo is no longer available.")
+    } else when (image) {
         is DevelopedRaw -> image.withFrame { frame ->
             nativeImages.heal_plan_displayed(frame, null, 0, null, points, count, radius,
                 settings, settings.size.toLong(), result)
         } ?: error("The developed photo is no longer available.")
         is PreviewPixels -> nativeImages.heal_plan_displayed(
             null, image.rgba, image.rgba.size.toLong(),
-            intArrayOf(image.width, image.height, image.sourceWidth, image.sourceHeight),
+            image.healingExtents,
             points, count, radius, settings, settings.size.toLong(), result,
         )
         else -> error("The photo is unavailable for healing.")
@@ -33,7 +91,7 @@ internal fun planHealingStroke(image: PreviewImage, points: FloatArray, radius: 
     checkNative(code, "Could not find a healing source.")
     val pointer = checkNotNull(result.value)
     try {
-        return pointer.getString(0, "UTF-8")
+        return Json.parseToJsonElement(pointer.getString(0, "UTF-8")).jsonObject
     } finally {
         nativeImages.heal_free_plan(pointer)
     }
@@ -75,7 +133,7 @@ internal class HealingPatch private constructor(private val pointer: Pointer) {
                         ?: error(nativeImages.image_error() ?: "Could not prepare the RAW healing patch.")
                 } ?: return null
                 is PreviewPixels ->
-                    nativeImages.heal_prepare_raster(image.rgba, image.rgba.size.toLong(), image.width, image.height, recipe.json)
+                    nativeImages.heal_prepare_raster_v2(image.rgba, image.rgba.size.toLong(), image.healingExtents, recipe.json)
                 else -> return null
             }
             return HealingPatch(pointer ?: error(nativeImages.image_error() ?: "Could not prepare the raster healing patch."))

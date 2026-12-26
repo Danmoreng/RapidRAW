@@ -6,9 +6,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import java.util.Locale
 import kotlin.math.roundToInt
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.JsonObject
 
 internal data class Crop(val left: Float = 0f, val top: Float = 0f, val right: Float = 1f, val bottom: Float = 1f) {
     val width: Float get() = right - left
@@ -281,25 +280,19 @@ internal data class Recipe(
         healing = HealingRecipe.Empty, masks = emptyList())
 }
 
-@JvmInline
-internal value class HealingRecipe(val json: String) {
-    private fun strokes(): JsonArray = runCatching { Json.parseToJsonElement(json).jsonArray }
-        .getOrElse { JsonArray(emptyList()) }
-
-    val strokeCount: Int get() = strokes().size
+internal data class HealingRecipe(val strokes: JsonArray) {
+    val json: String get() = strokes.toString()
+    val strokeCount: Int get() = strokes.size
 
     fun withoutStroke(index: Int): HealingRecipe? {
-        val strokes = strokes()
         if (index !in strokes.indices) return null
-        return HealingRecipe(JsonArray(strokes.filterIndexed { position, _ -> position != index }).toString())
+        return HealingRecipe(JsonArray(strokes.filterIndexed { position, _ -> position != index }))
     }
 
-    fun withStroke(stroke: String): HealingRecipe =
-        if (this == Empty) HealingRecipe("[$stroke]")
-        else HealingRecipe(json.dropLast(1) + "," + stroke + "]")
+    fun withStroke(stroke: JsonObject) = HealingRecipe(JsonArray(strokes + stroke))
 
     companion object {
-        val Empty = HealingRecipe("[]")
+        val Empty = HealingRecipe(JsonArray(emptyList()))
     }
 }
 

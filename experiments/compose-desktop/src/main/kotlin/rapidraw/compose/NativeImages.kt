@@ -9,6 +9,7 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 
 interface PreviewLibrary : Library {
@@ -115,9 +116,13 @@ interface PreviewLibrary : Library {
     fun raw_release(frame: Pointer)
     fun heal_plan_displayed(raw: Pointer?, rgba: ByteArray?, length: Long, extents: IntArray?,
         points: FloatArray, count: Long, radius: Float, edit: FloatArray, editLength: Long, result: PointerByReference): Int
+    fun heal_load_photo(path: String, target: Pointer?, width: Int, height: Int, edit: FloatArray,
+        editLength: Long, previewLimit: Int, preferGpu: Int, request: Pointer): Pointer?
+    fun heal_copy_displayed(source: Pointer, name: String, points: FloatArray, count: Long, radius: Float,
+        edit: FloatArray, editLength: Long, result: PointerByReference): Int
     fun heal_free_plan(plan: Pointer)
     fun heal_prepare_raw(raw: Pointer, recipe: String): Pointer?
-    fun heal_prepare_raster(rgba: ByteArray, length: Long, width: Int, height: Int, recipe: String): Pointer?
+    fun heal_prepare_raster_v2(rgba: ByteArray, length: Long, extents: IntArray, recipe: String): Pointer?
     fun heal_release_patch(patch: Pointer)
     fun sidecar_load_for_photo_v5(
         path: String, copy: Int, edit: FloatArray, editLength: Long, metadata: IntArray, tags: PointerByReference,
@@ -307,7 +312,7 @@ internal fun loadSavedRecipe(photo: PhotoId): SavedRecipe {
     try {
         val tags = tagPointer?.getString(0, "UTF-8")?.split('\n').orEmpty()
         val work = healingPointer?.getString(0, "UTF-8")?.let { Json.parseToJsonElement(it).jsonObject }
-        val healing = work?.get("healing")?.toString()?.let(::HealingRecipe) ?: HealingRecipe.Empty
+        val healing = work?.get("healing")?.jsonArray?.let(::HealingRecipe) ?: HealingRecipe.Empty
         val organization = PhotoOrganization(PhotoColorLabel.entries[metadata[2]], tags)
         val recipe = Recipe(Edit.fromNative(edit), metadata[0], PhotoFlag.entries[metadata[1]], organization, healing,
             readLocalMasks(work?.get("masks")))

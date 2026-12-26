@@ -32,16 +32,31 @@ internal class Bm3dRequest {
         nativeImages.bm3d_request_progress(it) / 1000f to cpuFallback
     } ?: (0f to false)
 
-    fun compute(path: Path, settings: Bm3dSettings, previewLimit: Int, mode: ProcessingMode, lensCa: Boolean): DenoisedPreview {
+    fun compute(path: Path, settings: Bm3dSettings, previewLimit: Int, mode: ProcessingMode, lensCa: Boolean) =
+        prepare(mode) { request, preferGpu ->
+            nativeImages.denoise_preview_v3(path.toString(), settings.method.wireCode, settings.strength,
+                previewLimit, preferGpu, request, if (lensCa) 1 else 0)
+                ?: error(nativeImages.image_error()?.takeIf { it.isNotBlank() } ?: "Could not denoise the photo.")
+        }
+
+    fun copySource(path: Path, target: PreviewImage, edit: Edit, previewLimit: Int, mode: ProcessingMode) =
+        prepare(mode) { request, preferGpu ->
+            val settings = edit.native()
+            fun load(raw: Pointer?) = nativeImages.heal_load_photo(path.toString(), raw,
+                target.sourceWidth, target.sourceHeight, settings, settings.size.toLong(), previewLimit, preferGpu, request)
+                ?: error(nativeImages.image_error() ?: "Could not load the source photo.")
+            if (target is DevelopedRaw) target.withFrame(::load) ?: error("The target photo was closed.")
+            else load(null)
+        }
+
+    private fun prepare(mode: ProcessingMode, load: (Pointer, Int) -> Pointer): DenoisedPreview {
         val request = synchronized(this) {
             check(!cancelled) { "BM3D cancelled." }
             nativeImages.bm3d_request_create().also { handle = it }
         }
         try {
             val preferGpu = if (mode == ProcessingMode.PreferGpu) 1 else 0
-            val frame = nativeImages.denoise_preview_v3(path.toString(), settings.method.wireCode, settings.strength,
-                previewLimit, preferGpu, request, if (lensCa) 1 else 0)
-                ?: error(nativeImages.image_error()?.takeIf { it.isNotBlank() } ?: "Could not denoise the photo.")
+            val frame = load(request, preferGpu)
             return DenoisedPreview(frame, nativeImages.bm3d_request_cpu_fallback(request) != 0)
         } finally {
             synchronized(this) {

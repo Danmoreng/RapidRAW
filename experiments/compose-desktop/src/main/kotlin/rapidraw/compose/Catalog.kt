@@ -345,7 +345,7 @@ private fun Recipe.wire(): JsonObject = buildJsonObject {
     put("flag", flag.ordinal)
     put("color_label", organization.color.ordinal)
     put("tags", buildJsonArray { organization.tags.forEach { add(JsonPrimitive(it)) } })
-    put("healing", Json.parseToJsonElement(healing.json))
+    put("healing", healing.strokes)
     put("masks", masks.wireMasks())
 }
 
@@ -354,7 +354,7 @@ private fun recipe(value: JsonObject): Recipe {
     val edit = Edit.fromNative(FloatArray(wire.size) { wire[it].jsonPrimitive.float })
     val organization = PhotoOrganization(PhotoColorLabel.entries[value.int("color_label")], value.strings("tags"))
     return Recipe(edit, value.int("rating"), PhotoFlag.entries[value.int("flag")], organization,
-        HealingRecipe(value.getValue("healing").toString()), readLocalMasks(value["masks"]))
+        HealingRecipe(value.getValue("healing").jsonArray), readLocalMasks(value["masks"]))
 }
 
 private fun JsonObjectBuilder.photo(id: PhotoId) {

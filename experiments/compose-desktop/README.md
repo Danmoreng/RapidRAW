@@ -91,13 +91,28 @@ Export uses the photo's applied BM3D strength on the full-resolution source befo
 
 For diagnostics, `gradle run --args=--test-pattern` opens the synthetic GPU target. Set `RAPIDRAW_COMPOSE_TRACE=1` to log texture uploads and presented frames. Set `RAPIDRAW_VULKAN_DIAGNOSTICS=1` to trace the start and completion of GPU uploads, surface acquisition, draw submission, presentation, and histogram calls. The last started operation can help locate a stalled call.
 
+### Copy an area from another photo
+
+For a tripod series, open the photo you want to keep. You can already have cropped, straightened and adjusted it.
+
+1. Choose **Healing brush → Copy from photo**. Click the second exposure in the filmstrip or use **Previous** and **Next**. The first photo remains the target. Use two CR3 files or two rendered photos (JPEG or PNG) of equal original dimensions.
+2. Turn on **Show source** to inspect the other expression at the target's crop, rotation and zoom. Use the mouse wheel to zoom and the middle button to pan. The preview uses the target's profile, Match Camera fit, color settings and local masks. The second photo's own edits are ignored and stay intact.
+3. Paint over the open eyes or face. You can paint on either view. After the stroke, the editor shows the result. Adjust **Move X (px)**, **Move Y (px)** and **Feather** to blend the edges. The available shift is up to 64 original pixels in each direction, less near an image edge. Alignment is manual.
+4. Use **Show strokes** to revisit or remove an area, or **Ctrl+Z** to undo. Choose **Done** to return to regular editing.
+
+The recipe stores the source filename and a rectangular crop of linear, half-precision pixels including a margin for alignment. Treat the sidecar and catalogue as containing photo data. Each stroke can add several megabytes. Keep strokes small because a sidecar can hold up to 32 MiB. No source path or second file is needed to reopen or export the result.
+
+The copied area includes the target's early lens color correction and BM3D or NIND settings at the time of copying. If you change those preprocessing settings, repaint to update that area. Later crop, exposure, white balance, profile and mask edits apply to the composite.
+
+An edit with copied pixels uses Compose recipe version 25. Older builds may be unable to open the affected catalogue folder. To go back, remove the copied strokes from all affected edits and virtual copies in this build and save. Other features can still require a newer recipe version.
+
 ### Match Camera
 
 Open a CR3 and choose **RapidRAW Basic** or **RapidRAW AgX** in **Basic**. Enable **Match Camera** below the RAW profile menu to bring the developed sensor image closer to the camera's embedded JPEG. You can switch between Basic and AgX with the option enabled. Each uses its own fitted exposure and color correction. Basic also uses a fitted tone curve. The JPEG serves as a reference only. The result is an approximation and can differ from Canon's processing.
 
 The option starts off for new photos. Choosing Canon Standard or Canon Neutral replaces the match. If no usable embedded preview is available, the editor shows the selected base profile and reports the missing preview. A saved match can still be switched off. When you copy the RAW profile to another CR3, the editor uses that photo's own preview.
 
-Compose reads the `cameraMatch` and `toneMapper` selection from a RapidRAW `.rrdata` file when importing a matched CR3 without a Compose edit. It leaves the original file alone. A Compose sidecar with Match Camera enabled uses version 24 and a matched preset uses version 13. Older Compose builds cannot open these versions. One version 24 edit can prevent an older build from opening its entire catalogue folder.
+Compose reads the `cameraMatch` and `toneMapper` selection from a RapidRAW `.rrdata` file when importing a matched CR3 without a Compose edit. It leaves the original file alone. A Compose sidecar with Match Camera enabled requires at least version 24 and a matched preset uses version 13. Older Compose builds cannot open these versions. One version 24 edit can prevent an older build from opening its entire catalogue folder.
 
 Use a separate catalogue and copies of your photos when testing alongside an older build. Both builds normally use the same catalogue. On Windows, set `LOCALAPPDATA` to an empty test directory for this process. On Linux, use separate `XDG_CONFIG_HOME` and `XDG_CACHE_HOME` directories. Sidecars still live beside their photos. Before returning a shared folder to the older build, turn off Match Camera on all affected photos and virtual copies in the new build and save them again. Save matched presets separately.
 

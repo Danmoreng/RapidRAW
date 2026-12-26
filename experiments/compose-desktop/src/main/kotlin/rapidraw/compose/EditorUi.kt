@@ -344,6 +344,7 @@ private fun EditorCommandBar(
                     overflow = TextOverflow.MiddleEllipsis)
                 state.pixels?.let { pixels ->
                     val status = when {
+                        state.showingBrushSource -> state.previewLabel
                         state.cameraLoading -> "Loading camera JPEG…"
                         state.comparison != Comparison.Off -> state.comparison.label
                         else -> null
@@ -1555,7 +1556,8 @@ private fun Filmstrip(
     state: EditorState, viewport: Container, height: Dp, showNames: Boolean, advanceAfterRating: Boolean,
 ) {
     val stripState = rememberLazyListState()
-    val selection = state.selected?.let { "${state.selectedIndex}:${it.id}" }
+    val revealed = state.brushPhoto ?: state.selected
+    val selection = revealed?.let { "${state.selectedIndex}:${it.id}" }
     var revealedSelection by rememberSaveable { mutableStateOf<String?>(null) }
     val photoHeight = height - 39.dp
     val colors = MaterialTheme.colorScheme
@@ -1584,7 +1586,8 @@ private fun Filmstrip(
         padding = 4.dp, spacing = 3.dp,
     ) {
         suspend fun revealSelected() {
-            val index = state.selectedIndex
+            val index = if (state.brushPhoto != null) state.photos.indexOfFirst { it.id == revealed?.id }
+                else state.selectedIndex
             if (index >= 0) {
                 val layout = stripState.layoutInfo
                 val item = layout.visibleItemsInfo.firstOrNull { it.index == index }
@@ -1602,7 +1605,7 @@ private fun Filmstrip(
                 revealSelected()
                 revealedSelection = selection
             }
-            val photoId = state.selected?.id
+            val photoId = revealed?.id
             var lastWidth: Int? = null
             snapshotFlow { stripState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == photoId }?.size }
                 .collect { width ->
@@ -1621,9 +1624,10 @@ private fun Filmstrip(
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 itemsIndexed(state.photos, key = { _, photo -> photo.id }) { index, photo ->
-                    val select = { state.select(index) }
-                    PhotoContextArea(photo, select) {
-                        FilmstripPhoto(state, photo, index == state.selectedIndex, photoHeight, showNames, select)
+                    PhotoContextArea(photo, { state.select(index) }) {
+                        FilmstripPhoto(state, photo, index == state.selectedIndex, photoHeight, showNames) {
+                            if (state.copyingPhoto) state.selectBrushPhoto(photo) else state.select(index)
+                        }
                     }
                 }
             }
@@ -1648,7 +1652,9 @@ private fun Filmstrip(
 @Composable
 private fun FilmstripStep(state: EditorState, direction: Int) {
     val enabled = !state.cropping && state.canStep(direction)
-    val label = if (direction < 0) "Previous photo" else "Next photo"
+    val label = if (state.copyingPhoto) {
+        if (direction < 0) "Previous source" else "Next source"
+    } else if (direction < 0) "Previous photo" else "Next photo"
     Box(
         Modifier.width(24.dp).fillMaxHeight().clickable(enabled = enabled, role = Role.Button) { state.step(direction) }
             .semantics { contentDescription = label },
@@ -1685,7 +1691,8 @@ private fun FilmstripPhoto(
     val interactions = remember { MutableInteractionSource() }
     val hovered by interactions.collectIsHoveredAsState()
     val focused by interactions.collectIsFocusedAsState()
-    val outline = if (selected || focused) colors.primary else colors.outlineVariant
+    val source = state.brushPhoto?.id == photo.id
+    val outline = if (selected || focused || source) colors.primary else colors.outlineVariant
     val rating = state.ratingOf(photo)
     val flag = state.flagOf(photo)
     Box(
@@ -1702,7 +1709,11 @@ private fun FilmstripPhoto(
         }
         val label = state.organizationOf(photo).color
         val hasEdits = LocalShowEditedBadges.current && photo.editable && state.hasPhotoEdits(photo)
-        if (rating > 0 || flag != PhotoFlag.None || label != PhotoColorLabel.None) {
+        if (source || (selected && state.copyingPhoto)) {
+            Text(if (source) "Source" else "Target", Modifier.align(Alignment.TopStart)
+                .background(colors.primary).padding(horizontal = 4.dp),
+                style = MaterialTheme.typography.labelSmall, color = colors.onPrimary)
+        } else if (rating > 0 || flag != PhotoFlag.None || label != PhotoColorLabel.None) {
             Row(Modifier.align(Alignment.TopEnd).background(matte.copy(alpha = 0.8f)).padding(horizontal = 3.dp),
                 horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
                 ColorLabelDot(label)

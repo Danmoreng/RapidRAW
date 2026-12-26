@@ -719,6 +719,17 @@ internal class EditorState(
     private var healingJob by mutableStateOf<Job?>(null)
     private var healingRequest = 0L
     val findingHealingSource get() = healingJob != null
+    var copyingPhoto by mutableStateOf(false)
+        private set
+    var brushPhoto by mutableStateOf<Photo?>(null)
+        private set
+    private var brushRequest by mutableStateOf<Bm3dRequest?>(null)
+    private var brushSource by mutableStateOf<BrushSource?>(null)
+    private var brushDevelopment: Pair<Bm3dSettings, Boolean>? = null
+    private var previewBrushSource by mutableStateOf(false)
+    val showingBrushSource get() = previewBrushSource && brushReady
+    val loadingBrushPhoto get() = brushRequest != null
+    val brushReady get() = brushSource != null
     val cropping: Boolean get() = cropDraft != null
     var session by mutableStateOf<EditSession?>(null)
         private set
@@ -841,6 +852,7 @@ internal class EditorState(
     }
     val hasUnsavedEdits: Boolean get() = sessions.values.any { it.current != it.saved }
     val previewLabel: String? get() = when {
+        showingBrushSource -> "Source · ${brushPhoto?.name}"
         camera -> "Camera JPEG reference"
         pixels is DevelopedRaw -> "Developed RAW"
         pixels?.mode == 4 -> "JPEG companion"
@@ -1675,8 +1687,8 @@ internal class EditorState(
         }
     }
 
-    fun canStep(delta: Int): Boolean = !cropping && cullPhotos == null &&
-        selectedIndex >= 0 && selectedIndex + delta in photos.indices
+    fun canStep(delta: Int): Boolean = if (copyingPhoto) adjacentSource(delta) != null
+        else !cropping && cullPhotos == null && selectedIndex >= 0 && selectedIndex + delta in photos.indices
 
     fun showNotice(text: String) {
         notice = text
@@ -1709,6 +1721,10 @@ internal class EditorState(
     }
 
     fun step(delta: Int) {
+        if (copyingPhoto) {
+            adjacentSource(delta)?.let(::selectBrushPhoto)
+            return
+        }
         if (!canStep(delta)) return
         if (libraryVisible) selectInGrid(selectedIndex + delta) else select(selectedIndex + delta)
     }
@@ -2383,7 +2399,10 @@ internal class EditorState(
     }
 
     private fun exitHealing() {
+        if (healingBrush) session?.finish()
         healingBrush = false
+        copyingPhoto = false
+        clearBrushSource()
         cancelHealingAnalysis()
     }
 
@@ -2394,6 +2413,92 @@ internal class EditorState(
 
     fun resizeHealingBrush(radius: Float) {
         brushRadius = radius.coerceIn(0.003f, 0.04f)
+        refreshViewport()
+    }
+
+    fun setPhotoBrush(copy: Boolean) {
+        if (!healingBrush || copy == copyingPhoto || findingHealingSource) return
+        copyingPhoto = copy
+        clearBrushSource()
+        notice = null
+        refreshViewport()
+    }
+
+    private fun clearBrushSource(keepPreview: Boolean = false) {
+        brushRequest?.cancel()
+        brushRequest = null
+        brushSource?.frame?.release()
+        brushSource = null
+        brushPhoto = null
+        brushDevelopment = null
+        if (!keepPreview) previewBrushSource = false
+    }
+
+    private fun eligibleSource(photo: Photo) = photo.available && photo.path != selected?.path &&
+        (photo.format == PhotoFormat.Raw) == (pixels is DevelopedRaw)
+
+    private fun adjacentSource(delta: Int): Photo? {
+        val path = brushPhoto?.path
+        val start = if (path == null) selectedIndex else photos.indexOfFirst { it.path == path }
+            .takeIf { it >= 0 } ?: selectedIndex
+        val indices = if (delta < 0) start - 1 downTo 0 else start + 1 until photos.size
+        for (index in indices) {
+            val photo = photos[index]
+            if (photo.path != path && eligibleSource(photo)) return photo
+        }
+        return null
+    }
+
+    fun selectBrushPhoto(photo: Photo) {
+        if (!copyingPhoto || findingHealingSource) return
+        if (photo.path == selected?.path) {
+            showBrushSource(false)
+            return
+        }
+        if (!eligibleSource(photo)) {
+            notice = "Choose an available photo of the same type as the target."
+            return
+        }
+        val target = pixels ?: return
+        val settings = edit
+        val mode = processing.mode
+        val limit = viewport.textureLimit
+        clearBrushSource(keepPreview = true)
+        val request = Bm3dRequest()
+        brushRequest = request
+        brushPhoto = photo
+        brushDevelopment = settings.bm3d to settings.usesLensCa
+        notice = null
+        io.launch(bm3dWorker) {
+            val result = runCatching { request.copySource(photo.path, target, settings, limit, mode) }
+            EventQueue.invokeLater {
+                if (closed || brushRequest !== request) {
+                    result.getOrNull()?.release()
+                    return@invokeLater
+                }
+                brushRequest = null
+                result.onSuccess {
+                    brushSource = BrushSource(photo.path.fileName.toString(), it)
+                }.onFailure {
+                    notice = it.message ?: "Could not load the source photo."
+                }
+                refreshViewport()
+            }
+        }
+        refreshViewport()
+    }
+
+    fun showBrushSource(show: Boolean) {
+        previewBrushSource = show && (brushReady || loadingBrushPhoto)
+        refreshViewport()
+    }
+
+    fun adjustPhotoStroke(index: Int, placement: PhotoPlacement) {
+        val active = session ?: return
+        if (!healingBrush || findingHealingSource || showingBrushSource) return
+        val current = active.current
+        val healing = current.healing.positioned(index, current.edit.quarterTurns, placement)
+        active.previewRecipe(current.copy(healing = healing))
         refreshViewport()
     }
 
@@ -2414,21 +2519,32 @@ internal class EditorState(
 
     fun paintHealingStroke(points: FloatArray, radius: Float, displayed: Edit) {
         if (!healingBrush || !canHeal || findingHealingSource) return
+        val source = if (copyingPhoto) brushSource ?: return else null
         val photo = selected?.id ?: return
         val image = pixels ?: return
         val active = session ?: return
         val generation = imageGeneration
         val request = ++healingRequest
+        val existing = active.current
         val task = io.launch {
-            val result = runCatching { planHealingStroke(image, points, radius, displayed) }
+            val result = runCatching {
+                val stroke = planHealingStroke(image, points, radius, displayed, source)
+                val healing = existing.healing.withStroke(stroke)
+                if (source != null) check(localWork(healing, existing.masks).length <= 30 * 1024 * 1024) {
+                    "Copied areas are too large to save. Use smaller strokes or remove an area."
+                }
+                healing
+            }
             ensureActive()
             EventQueue.invokeLater {
                 if (closed || !healingBrush || generation != imageGeneration || pixels !== image ||
                     selected?.id != photo || session !== active || request != healingRequest) return@invokeLater
                 healingJob = null
-                result.onSuccess { stroke ->
+                result.onSuccess { healing ->
                     val current = active.current
-                    active.replace(current.copy(healing = current.healing.withStroke(stroke)), "Healing brush")
+                    val label = if (source == null) "Healing brush" else "Copy from ${source.name}"
+                    active.replace(current.copy(healing = healing), label)
+                    previewBrushSource = false
                     notice = null
                 }.onFailure { notice = it.message ?: "Could not heal this stroke." }
                 refreshViewport()
@@ -3355,6 +3471,10 @@ internal class EditorState(
         val photo = selected
         val preset = presetPreview?.takeIf { it.first == photo?.id && canPreviewPreset && !photoFullscreen }?.second
         val recipe = preset?.applyTo(edit, raw = photo?.format == PhotoFormat.Raw) ?: edit
+        if (brushDevelopment != null && brushDevelopment != (recipe.bm3d to recipe.usesLensCa)) {
+            cancelHealingAnalysis()
+            clearBrushSource()
+        }
         if (cullPhotos == null && !syncLensCaDevelopment(recipe.usesLensCa)) return
         syncBm3d()
         val denoised = displayedBm3d()
@@ -3377,19 +3497,20 @@ internal class EditorState(
         val active = if (draft == null) recipe else draft.applyTo(recipe)
         val shownComparison = comparison.takeUnless { cameraLoading || draft != null || preset != null } ?: Comparison.Off
         val fitPreview = draft != null || preset?.appliesGeometry == true
+        val sourcePreview = brushSource?.frame?.takeIf { showingBrushSource }
         viewport.update(ViewportState(
             image = pixels,
-            denoised = denoised,
+            denoised = sourcePreview ?: denoised,
             photo = selected?.id,
             pattern = pattern,
             edit = active,
-            healing = session?.current?.healing ?: HealingRecipe.Empty,
+            healing = if (sourcePreview != null) HealingRecipe.Empty else session?.current?.healing ?: HealingRecipe.Empty,
             masks = localMasks,
             selectedScopeMask = selectedMask,
             maskOverlay = selectedMask?.takeIf { showMaskOverlay && !shownComparison.camera && shownComparison == Comparison.Off },
             maskDrawing = maskTool,
             brushRadius = if (maskTool == MaskKind.Brush) maskRadius else brushRadius.takeIf { healingBrush },
-            findingHealingSource = findingHealingSource,
+            findingHealingSource = findingHealingSource || copyingPhoto && !brushReady,
             grid = if (drawingPerspective) CompositionGrid.None else compositionGrid,
             clipping = clipping,
             transform = if (fitPreview) PreviewTransform() else viewTransform,

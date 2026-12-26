@@ -1,6 +1,5 @@
 package rapidraw.compose
 
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -255,7 +254,7 @@ internal fun readLocalMasks(value: JsonElement?): List<LocalMask> =
 internal fun List<LocalMask>.wireMasks() = buildJsonArray { forEach { add(it.wire()) } }
 
 internal fun localWork(healing: HealingRecipe, masks: List<LocalMask> = emptyList()) = buildJsonObject {
-    if (healing != HealingRecipe.Empty) put("healing", Json.parseToJsonElement(healing.json))
+    if (healing != HealingRecipe.Empty) put("healing", healing.strokes)
     if (masks.isNotEmpty()) put("masks", masks.wireMasks())
 }.toString()
 

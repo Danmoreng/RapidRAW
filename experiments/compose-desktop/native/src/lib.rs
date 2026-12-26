@@ -75,7 +75,6 @@ mod tiff_metadata;
 mod white_balance_picker;
 #[cfg(windows)]
 mod window_mode;
-#[path = "../../../../src-tauri/src/metadata/xmp_fields.rs"]
 mod xmp_fields;
 
 use healing::PreparedHealing;

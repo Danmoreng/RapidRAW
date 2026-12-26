@@ -18,6 +18,9 @@ mod color_edits;
 mod decode;
 mod export;
 mod denoise;
+mod ai {
+    pub(crate) use crate::denoise::post as denoise;
+}
 mod photo_models;
 mod export_metadata;
 mod frame_cache;

@@ -78,6 +78,7 @@ val buildPreview = tasks.register<Exec>("buildPreview") {
         upstream.file("src/shaders/detail.wgsl"),
         upstream.file("src/shaders/color.wgsl"),
         upstream.file("src/shaders/demosaic.wgsl"),
+        upstream.file("src/shaders/hot_pixels.wgsl"),
         upstream.file("src/metadata/photo_exif.rs"),
         upstream.file("src/metadata/xmp_fields.rs"),
         upstream.file("src/metadata/tiff_metadata.rs"),

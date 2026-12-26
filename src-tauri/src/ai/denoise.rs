@@ -12,6 +12,7 @@ use tauri::Manager;
 #[path = "denoise_post.rs"]
 mod post;
 pub use post::blend_into;
+pub(crate) use post::{LOW_BLOCK, add_low_frequencies, block_means, restore_means};
 #[path = "denoise_grid.rs"]
 mod grid;
 use grid::remove_tile_grid;

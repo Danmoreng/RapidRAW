@@ -25,7 +25,7 @@ use crate::renderer::{SourceColor, vulkan_instance};
 #[path = "../../../../src-tauri/src/ai/bm3d.rs"]
 mod bm3d;
 #[path = "../../../../src-tauri/src/ai/denoise_post.rs"]
-mod post;
+pub(crate) mod post;
 #[path = "../../../../src-tauri/src/ai/denoise_grid.rs"]
 mod grid;
 #[allow(dead_code)]

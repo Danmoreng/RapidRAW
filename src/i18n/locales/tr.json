@@ -276,6 +276,7 @@
     "albums": {
       "alreadyAtRoot": "Zaten Kökte",
       "alreadyHere": "Zaten Burada",
+      "current": "{{name}} (geçerli)",
       "deleteAlbum": "Albümü Sil",
       "deleteGroup": "Grubu Sil",
       "moveHere": "Buraya Taşı",
@@ -1874,7 +1875,9 @@
         "redo": "Yinele",
         "deleted": "{{name}} silindi",
         "merged": "{{name}}, {{target}} ile birleştirildi",
-        "removedFolder": "{{name}} kitaplıktan kaldırıldı"
+        "removedFolder": "{{name}} kitaplıktan kaldırıldı",
+        "addedToAlbum_one": "{{count}} fotoğraf eklendi: {{name}}",
+        "addedToAlbum_other": "{{count}} fotoğraf eklendi: {{name}}"
       },
       "actions": {
         "addToAlbum_one": "{{count}} fotoğrafı {{name}} albümüne ekle",
@@ -1907,7 +1910,8 @@
       "cancelJob": "İptal",
       "failed": "Bu işlem tamamlanamadı: {{err}}",
       "cantMoveFolder": "{{name}} oraya taşınamaz",
-      "photoOffline": "Bu fotoğraf çevrimdışı."
+      "alreadyInAlbum": "Zaten {{name}} albümünde",
+      "fileOffline": "Bu dosya çevrimdışı."
     },
     "duplicates": {
       "title": "Yinelenenler",
@@ -2480,6 +2484,7 @@
     },
     "keybinds": {
       "actions": {
+        "add_to_target_album": "Hedef Albüme Ekle",
         "auto_straighten": "Otomatik Düzelt",
         "brush_size_down": "Fırça Boyutunu Küçült",
         "brush_size_up": "Fırça Boyutunu Büyüt",
@@ -2884,7 +2889,7 @@
       "amount": "Miktar",
       "clearCustomTooltip": "Yapay Zekâ Anahtar Kelime Listesini Temizle",
       "customList": "Özel Yapay Zekâ Anahtar Kelime Listesi",
-      "customListDesc": "Ayarlandığında yapay zekâ anahtar kelime önerileri yerleşik liste yerine yalnızca bu anahtar kelimeleri kullanır. Yalnızca İngilizce.",
+      "customListDesc": "Yapay zekâ anahtar kelime önerileri, yerleşik listeye ek olarak bu anahtar kelimeleri de dikkate alır. Yalnızca İngilizce.",
       "noCustomTags": "Özel yapay zekâ anahtar kelimesi yok, yerleşik liste kullanılıyor",
       "removeCustomTooltip": "\"{{tag}}\" Anahtar Kelimesini Kaldır",
       "title": "Anahtar Kelimeler",

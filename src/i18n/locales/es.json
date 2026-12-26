@@ -276,6 +276,7 @@
     "albums": {
       "alreadyAtRoot": "Ya está en la raíz",
       "alreadyHere": "Ya está aquí",
+      "current": "{{name}} (actual)",
       "deleteAlbum": "Eliminar álbum",
       "deleteGroup": "Eliminar grupo",
       "moveHere": "Mover aquí",
@@ -1944,7 +1945,10 @@
         "redo": "Rehacer",
         "deleted": "{{name}} eliminado",
         "merged": "{{name}} combinado con {{target}}",
-        "removedFolder": "{{name}} quitado de la biblioteca"
+        "removedFolder": "{{name}} quitado de la biblioteca",
+        "addedToAlbum_one": "{{count}} foto añadida a {{name}}",
+        "addedToAlbum_many": "{{count}} fotos añadidas a {{name}}",
+        "addedToAlbum_other": "{{count}} fotos añadidas a {{name}}"
       },
       "actions": {
         "addToAlbum_one": "Añadir {{count}} foto a {{name}}",
@@ -1985,7 +1989,8 @@
       "cancelJob": "Cancelar",
       "failed": "No se pudo completar: {{err}}",
       "cantMoveFolder": "No se puede mover {{name}} ahí",
-      "photoOffline": "Esta foto está sin conexión."
+      "alreadyInAlbum": "Ya está en {{name}}",
+      "fileOffline": "Este archivo está sin conexión."
     },
     "duplicates": {
       "title": "Duplicados",
@@ -2576,6 +2581,7 @@
     },
     "keybinds": {
       "actions": {
+        "add_to_target_album": "Añadir al álbum de destino",
         "auto_straighten": "Enderezar automáticamente",
         "brush_size_down": "Reducir tamaño del pincel",
         "brush_size_up": "Aumentar tamaño del pincel",
@@ -2980,7 +2986,7 @@
       "amount": "Cantidad",
       "clearCustomTooltip": "Vaciar lista de palabras clave de IA",
       "customList": "Lista personalizada de palabras clave de IA",
-      "customListDesc": "Si se define, las sugerencias de palabras clave con IA solo usan estas palabras clave en lugar de la lista integrada. Solo en inglés.",
+      "customListDesc": "Las sugerencias de palabras clave con IA también tienen en cuenta estas palabras clave, además de la lista integrada. Solo en inglés.",
       "noCustomTags": "Sin palabras clave de IA personalizadas, se usa la lista integrada",
       "removeCustomTooltip": "Quitar palabra clave \"{{tag}}\"",
       "title": "Palabras clave",

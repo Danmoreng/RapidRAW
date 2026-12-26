@@ -7,12 +7,13 @@ import { KeywordNode, LibraryChangedEvent, LibraryRootInfo as LibraryRoot } from
 import { SearchCriteria, findAlbum, useLibraryStore } from './useLibraryStore';
 import { loadKeywordTree } from './useOrganizeStore';
 import { useSettingsStore } from './useSettingsStore';
+import { useUIStore } from './useUIStore';
 import { describePill } from '../utils/libraryFilter';
 
 const LIBRARY_VIEW_PREFIX = 'library:';
 const PATHS_VIEW_PREFIX = 'paths:';
 export const QUICK_ALBUM_ID = 'quick';
-const OPENED_ALBUM_ID = 'opened-files';
+export const OPENED_ALBUM_ID = 'opened-files';
 
 export type SystemView = Exclude<LibraryViewKind, 'album'> | 'quick';
 
@@ -119,7 +120,7 @@ export const keywordParentId = (
 };
 
 const resolveTargetAlbum = (id: string | null | undefined, albumTree: AlbumItem[]) =>
-  id && findAlbumItem(albumTree, id)?.type === 'album' ? id : QUICK_ALBUM_ID;
+  id && id !== OPENED_ALBUM_ID && findAlbumItem(albumTree, id)?.type === 'album' ? id : QUICK_ALBUM_ID;
 
 export const targetAlbumId = () =>
   resolveTargetAlbum(useSettingsStore.getState().appSettings?.targetAlbumId, useLibraryStore.getState().albumTree);
@@ -155,14 +156,18 @@ const coalesced = (run: () => Promise<void>): Reload => {
   };
 };
 
-const rootKey = (roots: LibraryRoot[] | null) => (roots ?? []).map((root) => root.path).join('\n');
+const rootKey = (roots: LibraryRoot[] | null) => (roots ?? []).map((root) => `${root.path}:${root.state}`).join('\n');
 
 export const loadRoots = async (refreshTrees = false) => {
   const roots = await load<LibraryRoot[]>(Invokes.LibraryRoots);
   if (!roots) return;
-  const changed = rootKey(useNavigatorStore.getState().roots) !== rootKey(roots);
+  const previous = useNavigatorStore.getState().roots;
+  const changed = rootKey(previous) !== rootKey(roots);
   useNavigatorStore.setState({ roots });
-  if (refreshTrees && changed) await useNavigatorStore.getState().actions?.refreshTrees();
+  if (!refreshTrees || !changed) return;
+  if (previous && isLibraryViewId(useLibraryStore.getState().activeAlbumId))
+    void useUIStore.getState().libraryRefreshHandler?.();
+  await useNavigatorStore.getState().actions?.refreshTrees();
 };
 
 const reloadCounts = coalesced(async () => {

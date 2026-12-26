@@ -276,6 +276,7 @@
     "albums": {
       "alreadyAtRoot": "Již v kořenovém adresáři",
       "alreadyHere": "Již zde",
+      "current": "{{name}} (aktuální)",
       "deleteAlbum": "Smazat album",
       "deleteGroup": "Smazat skupinu",
       "moveHere": "Přesunout sem",
@@ -2014,7 +2015,11 @@
         "redo": "Znovu",
         "deleted": "{{name}} smazáno",
         "merged": "{{name}} sloučeno do {{target}}",
-        "removedFolder": "{{name}} odebráno z knihovny"
+        "removedFolder": "{{name}} odebráno z knihovny",
+        "addedToAlbum_one": "{{count}} fotka přidána do {{name}}",
+        "addedToAlbum_few": "{{count}} fotky přidány do {{name}}",
+        "addedToAlbum_many": "{{count}} fotky přidáno do {{name}}",
+        "addedToAlbum_other": "{{count}} fotek přidáno do {{name}}"
       },
       "actions": {
         "addToAlbum_one": "Přidat {{count}} fotku do {{name}}",
@@ -2063,7 +2068,8 @@
       "cancelJob": "Zrušit",
       "failed": "Nepodařilo se dokončit: {{err}}",
       "cantMoveFolder": "{{name}} sem nelze přesunout",
-      "photoOffline": "Tato fotka je offline."
+      "alreadyInAlbum": "Již v albu {{name}}",
+      "fileOffline": "Tento soubor je offline."
     },
     "duplicates": {
       "title": "Duplikáty",
@@ -2672,6 +2678,7 @@
     },
     "keybinds": {
       "actions": {
+        "add_to_target_album": "Přidat do cílového alba",
         "auto_straighten": "Automatické vyrovnání",
         "brush_size_down": "Zmenšit velikost štětce",
         "brush_size_up": "Zvětšit velikost štětce",
@@ -3076,7 +3083,7 @@
       "amount": "Počet",
       "clearCustomTooltip": "Vymazat seznam klíčových slov AI",
       "customList": "Vlastní seznam klíčových slov AI",
-      "customListDesc": "Je-li nastaven, návrhy klíčových slov pomocí AI použijí jen tato klíčová slova místo vestavěného seznamu. Pouze anglicky.",
+      "customListDesc": "Návrhy klíčových slov pomocí AI berou v úvahu i tato klíčová slova, vedle vestavěného seznamu. Pouze anglicky.",
       "noCustomTags": "Žádná vlastní klíčová slova AI, použije se vestavěný seznam",
       "removeCustomTooltip": "Odebrat klíčové slovo \"{{tag}}\"",
       "title": "Klíčová slova",

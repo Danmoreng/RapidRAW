@@ -276,6 +276,7 @@
     "albums": {
       "alreadyAtRoot": "已在根目錄",
       "alreadyHere": "已在此處",
+      "current": "{{name}}（目前）",
       "deleteAlbum": "刪除相簿",
       "deleteGroup": "刪除組",
       "moveHere": "移動至此",
@@ -1865,7 +1866,8 @@
         "redo": "重做",
         "deleted": "已刪除 {{name}}",
         "merged": "已將 {{name}} 合併至 {{target}}",
-        "removedFolder": "已從圖庫中移除 {{name}}"
+        "removedFolder": "已從圖庫中移除 {{name}}",
+        "addedToAlbum_other": "已將 {{count}} 張照片新增至 {{name}}"
       },
       "actions": {
         "addToAlbum_other": "將 {{count}} 張照片新增至 {{name}}",
@@ -1890,7 +1892,8 @@
       "cancelJob": "取消",
       "failed": "無法完成：{{err}}",
       "cantMoveFolder": "無法將 {{name}} 移動到此處",
-      "photoOffline": "此照片處於離線狀態。"
+      "alreadyInAlbum": "已在 {{name}} 中",
+      "fileOffline": "此檔案處於離線狀態。"
     },
     "duplicates": {
       "title": "重複項目",
@@ -2458,6 +2461,7 @@
     },
     "keybinds": {
       "actions": {
+        "add_to_target_album": "新增至目標相簿",
         "auto_straighten": "自動拉直",
         "brush_size_down": "減小畫筆大小",
         "brush_size_up": "增大畫筆大小",
@@ -2862,7 +2866,7 @@
       "amount": "數量",
       "clearCustomTooltip": "清除 AI 關鍵字清單",
       "customList": "自訂 AI 關鍵字清單",
-      "customListDesc": "設定後，AI 關鍵字建議只會使用這些關鍵字，而非內建清單。僅支援英文。",
+      "customListDesc": "AI 關鍵字建議除內建清單外，也會考慮這些關鍵字。僅支援英文。",
       "noCustomTags": "沒有自訂 AI 關鍵字，正在使用內建清單",
       "removeCustomTooltip": "移除關鍵字 \"{{tag}}\"",
       "title": "關鍵字",

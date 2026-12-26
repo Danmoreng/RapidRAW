@@ -276,6 +276,7 @@
     "albums": {
       "alreadyAtRoot": "Already at Root",
       "alreadyHere": "Already Here",
+      "current": "{{name}} (Current)",
       "deleteAlbum": "Delete Album",
       "deleteGroup": "Delete Group",
       "moveHere": "Move Here",
@@ -1874,7 +1875,9 @@
         "redo": "Redo",
         "deleted": "Deleted {{name}}",
         "merged": "Merged {{name}} into {{target}}",
-        "removedFolder": "Removed {{name}} from the library"
+        "removedFolder": "Removed {{name}} from the library",
+        "addedToAlbum_one": "Added {{count}} photo to {{name}}",
+        "addedToAlbum_other": "Added {{count}} photos to {{name}}"
       },
       "actions": {
         "addToAlbum_one": "Add {{count}} photo to {{name}}",
@@ -1907,7 +1910,8 @@
       "cancelJob": "Cancel",
       "failed": "Couldn't finish this: {{err}}",
       "cantMoveFolder": "Can't move {{name}} there",
-      "photoOffline": "This photo is offline."
+      "alreadyInAlbum": "Already in {{name}}",
+      "fileOffline": "This file is offline."
     },
     "duplicates": {
       "title": "Duplicates",
@@ -2480,6 +2484,7 @@
     },
     "keybinds": {
       "actions": {
+        "add_to_target_album": "Add to Target Album",
         "auto_straighten": "Auto Straighten",
         "brush_size_down": "Decrease Brush Size",
         "brush_size_up": "Increase Brush Size",
@@ -2884,7 +2889,7 @@
       "amount": "Amount",
       "clearCustomTooltip": "Clear AI Keyword List",
       "customList": "Custom AI Keyword List",
-      "customListDesc": "When set, AI keyword suggestions only use these keywords instead of the built-in list. English only.",
+      "customListDesc": "AI keyword suggestions also consider these keywords, in addition to the built-in list. English only.",
       "noCustomTags": "No custom AI keywords, using the built-in list",
       "removeCustomTooltip": "Remove Keyword \"{{tag}}\"",
       "title": "Keywords",

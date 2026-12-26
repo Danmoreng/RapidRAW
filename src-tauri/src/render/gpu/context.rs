@@ -191,10 +191,7 @@ pub fn get_or_init_gpu_context(
                 .lock()
                 .unwrap_or_else(|e| e.into_inner()) = None;
         }
-        *lock_or_reset(&state.gpu_processor, "GPU processor") = None;
-        for target in PreviewTarget::ALL {
-            *lock_or_reset(state.gpu_image_cache_for(target), "GPU image cache") = None;
-        }
+        reset_render_state(state);
         GPU_DEVICE_LOST.store(false, Ordering::Release);
     }
     if let Some(context) = &*context_lock {
@@ -387,3 +384,12 @@ pub fn lock_or_reset<'a, T>(
         guard
     })
 }
+
+pub fn reset_render_state(state: &AppState) {
+    *lock_or_reset(&state.gpu_processor, "GPU processor") = None;
+    for target in PreviewTarget::ALL {
+        *lock_or_reset(state.gpu_image_cache_for(target), "GPU image cache") = None;
+    }
+}
+
+pub use crate::decode::gpu_scope::capture_errors;

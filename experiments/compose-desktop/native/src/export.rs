@@ -445,7 +445,7 @@ pub(crate) fn export(
                 .map_err(|message| anyhow!("{message}"))?;
             let mut output = encoder.new_image::<RGB16>(output_width, output_height)?;
             if let Some(meta) = metadata.as_ref() {
-                write_main_ifd(output.encoder(), Some(meta), exif, gps, Some(icc))
+                write_main_ifd(output.encoder(), Some(meta), None, exif, gps, Some(icc))
                     .map_err(|message| anyhow!("{message}"))?;
             } else {
                 output.encoder().write_tag(Tag::IccProfile, icc)?;

@@ -276,6 +276,7 @@
     "albums": {
       "alreadyAtRoot": "Al in de hoofdmap",
       "alreadyHere": "Al hier",
+      "current": "{{name}} (huidig)",
       "deleteAlbum": "Album verwijderen",
       "deleteGroup": "Groep verwijderen",
       "moveHere": "Hier naartoe verplaatsen",
@@ -1874,7 +1875,9 @@
         "redo": "Opnieuw",
         "deleted": "{{name}} verwijderd",
         "merged": "{{name}} samengevoegd met {{target}}",
-        "removedFolder": "{{name}} verwijderd uit de bibliotheek"
+        "removedFolder": "{{name}} verwijderd uit de bibliotheek",
+        "addedToAlbum_one": "{{count}} foto toegevoegd aan {{name}}",
+        "addedToAlbum_other": "{{count}} foto's toegevoegd aan {{name}}"
       },
       "actions": {
         "addToAlbum_one": "{{count}} foto toevoegen aan {{name}}",
@@ -1907,7 +1910,8 @@
       "cancelJob": "Annuleren",
       "failed": "Kon dit niet voltooien: {{err}}",
       "cantMoveFolder": "{{name}} kan daar niet naartoe worden verplaatst",
-      "photoOffline": "Deze foto is offline."
+      "alreadyInAlbum": "Al in {{name}}",
+      "fileOffline": "Dit bestand is offline."
     },
     "duplicates": {
       "title": "Duplicaten",
@@ -2480,6 +2484,7 @@
     },
     "keybinds": {
       "actions": {
+        "add_to_target_album": "Toevoegen aan doelalbum",
         "auto_straighten": "Automatisch rechtzetten",
         "brush_size_down": "Penseelgrootte verkleinen",
         "brush_size_up": "Penseelgrootte vergroten",
@@ -2884,7 +2889,7 @@
       "amount": "Hoeveelheid",
       "clearCustomTooltip": "Lijst met AI-trefwoorden wissen",
       "customList": "Eigen lijst met AI-trefwoorden",
-      "customListDesc": "Indien ingesteld gebruiken de AI-trefwoordsuggesties alleen deze trefwoorden in plaats van de ingebouwde lijst. Alleen Engels.",
+      "customListDesc": "AI-trefwoordsuggesties houden naast de ingebouwde lijst ook rekening met deze trefwoorden. Alleen Engels.",
       "noCustomTags": "Geen eigen AI-trefwoorden, de ingebouwde lijst wordt gebruikt",
       "removeCustomTooltip": "Trefwoord \"{{tag}}\" verwijderen",
       "title": "Trefwoorden",

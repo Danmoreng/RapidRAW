@@ -276,6 +276,7 @@
     "albums": {
       "alreadyAtRoot": "Déjà à la racine",
       "alreadyHere": "Déjà ici",
+      "current": "{{name}} (actuel)",
       "deleteAlbum": "Supprimer l'album",
       "deleteGroup": "Supprimer le groupe",
       "moveHere": "Déplacer ici",
@@ -1944,7 +1945,10 @@
         "redo": "Rétablir",
         "deleted": "{{name}} supprimé",
         "merged": "{{name}} fusionné avec {{target}}",
-        "removedFolder": "{{name}} retiré de la bibliothèque"
+        "removedFolder": "{{name}} retiré de la bibliothèque",
+        "addedToAlbum_one": "{{count}} photo ajoutée à {{name}}",
+        "addedToAlbum_many": "{{count}} photos ajoutées à {{name}}",
+        "addedToAlbum_other": "{{count}} photos ajoutées à {{name}}"
       },
       "actions": {
         "addToAlbum_one": "Ajouter {{count}} photo à {{name}}",
@@ -1985,7 +1989,8 @@
       "cancelJob": "Annuler",
       "failed": "Impossible de terminer : {{err}}",
       "cantMoveFolder": "Impossible de déplacer {{name}} ici",
-      "photoOffline": "Cette photo est hors ligne."
+      "alreadyInAlbum": "Déjà dans {{name}}",
+      "fileOffline": "Ce fichier est hors ligne."
     },
     "duplicates": {
       "title": "Doublons",
@@ -2576,6 +2581,7 @@
     },
     "keybinds": {
       "actions": {
+        "add_to_target_album": "Ajouter à l'album cible",
         "auto_straighten": "Redresser automatiquement",
         "brush_size_down": "Diminuer la taille du pinceau",
         "brush_size_up": "Augmenter la taille du pinceau",
@@ -2980,7 +2986,7 @@
       "amount": "Quantité",
       "clearCustomTooltip": "Effacer la liste de mots-clés IA",
       "customList": "Liste de mots-clés IA personnalisée",
-      "customListDesc": "Si renseignée, les suggestions de mots-clés IA utilisent uniquement ces mots-clés au lieu de la liste intégrée. En anglais uniquement.",
+      "customListDesc": "Les suggestions de mots-clés IA prennent aussi en compte ces mots-clés, en plus de la liste intégrée. En anglais uniquement.",
       "noCustomTags": "Aucun mot-clé IA personnalisé, liste intégrée utilisée",
       "removeCustomTooltip": "Supprimer le mot-clé \"{{tag}}\"",
       "title": "Mots-clés",

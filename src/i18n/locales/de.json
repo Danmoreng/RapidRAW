@@ -276,6 +276,7 @@
     "albums": {
       "alreadyAtRoot": "Bereits im Stammverzeichnis",
       "alreadyHere": "Bereits hier",
+      "current": "{{name}} (Aktuell)",
       "deleteAlbum": "Album löschen",
       "deleteGroup": "Gruppe löschen",
       "moveHere": "Hierher verschieben",
@@ -1874,7 +1875,9 @@
         "redo": "Wiederholen",
         "deleted": "{{name}} gelöscht",
         "merged": "{{name}} mit {{target}} zusammengeführt",
-        "removedFolder": "{{name}} aus der Bibliothek entfernt"
+        "removedFolder": "{{name}} aus der Bibliothek entfernt",
+        "addedToAlbum_one": "{{count}} Foto zu {{name}} hinzugefügt",
+        "addedToAlbum_other": "{{count}} Fotos zu {{name}} hinzugefügt"
       },
       "actions": {
         "addToAlbum_one": "{{count}} Foto zu {{name}} hinzufügen",
@@ -1907,7 +1910,8 @@
       "cancelJob": "Abbrechen",
       "failed": "Konnte nicht abgeschlossen werden: {{err}}",
       "cantMoveFolder": "{{name}} kann nicht dorthin verschoben werden",
-      "photoOffline": "Dieses Foto ist offline."
+      "alreadyInAlbum": "Bereits in {{name}}",
+      "fileOffline": "Diese Datei ist offline."
     },
     "duplicates": {
       "title": "Duplikate",
@@ -2480,6 +2484,7 @@
     },
     "keybinds": {
       "actions": {
+        "add_to_target_album": "Zum Zielalbum hinzufügen",
         "auto_straighten": "Automatisch ausrichten",
         "brush_size_down": "Pinselgröße verringern",
         "brush_size_up": "Pinselgröße erhöhen",
@@ -2884,7 +2889,7 @@
       "amount": "Betrag",
       "clearCustomTooltip": "KI-Stichwortliste leeren",
       "customList": "Eigene KI-Stichwortliste",
-      "customListDesc": "Wenn gesetzt, verwenden die KI-Stichwortvorschläge nur diese Stichwörter statt der integrierten Liste. Nur Englisch.",
+      "customListDesc": "KI-Stichwortvorschläge berücksichtigen diese Stichwörter zusätzlich zur integrierten Liste. Nur Englisch.",
       "noCustomTags": "Keine eigenen KI-Stichwörter, integrierte Liste wird verwendet",
       "removeCustomTooltip": "Stichwort \"{{tag}}\" entfernen",
       "title": "Stichwörter",

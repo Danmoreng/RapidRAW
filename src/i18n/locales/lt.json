@@ -276,6 +276,7 @@
     "albums": {
       "alreadyAtRoot": "Jau yra šakniniame aplanke",
       "alreadyHere": "Jau čia",
+      "current": "{{name}} (dabartinė)",
       "deleteAlbum": "Ištrinti albumą",
       "deleteGroup": "Ištrinti grupę",
       "moveHere": "Perkelti čia",
@@ -2014,7 +2015,11 @@
         "redo": "Pakartoti",
         "deleted": "{{name}} ištrinta",
         "merged": "{{name}} sujungta su {{target}}",
-        "removedFolder": "{{name}} pašalinta iš bibliotekos"
+        "removedFolder": "{{name}} pašalinta iš bibliotekos",
+        "addedToAlbum_one": "Pridėta {{count}} nuotrauka į {{name}}",
+        "addedToAlbum_few": "Pridėtos {{count}} nuotraukos į {{name}}",
+        "addedToAlbum_many": "Pridėta {{count}} nuotraukos į {{name}}",
+        "addedToAlbum_other": "Pridėta {{count}} nuotraukų į {{name}}"
       },
       "actions": {
         "addToAlbum_one": "Pridėti {{count}} nuotrauką į {{name}}",
@@ -2063,7 +2068,8 @@
       "cancelJob": "Atšaukti",
       "failed": "Nepavyko užbaigti: {{err}}",
       "cantMoveFolder": "{{name}} negalima perkelti čia",
-      "photoOffline": "Ši nuotrauka neprisijungusi."
+      "alreadyInAlbum": "Jau albume {{name}}",
+      "fileOffline": "Šis failas neprisijungęs."
     },
     "duplicates": {
       "title": "Dublikatai",
@@ -2672,6 +2678,7 @@
     },
     "keybinds": {
       "actions": {
+        "add_to_target_album": "Pridėti į tikslinį albumą",
         "auto_straighten": "Automatinis tiesinimas",
         "brush_size_down": "Sumažinti teptuko dydį",
         "brush_size_up": "Padidinti teptuko dydį",
@@ -3076,7 +3083,7 @@
       "amount": "Kiekis",
       "clearCustomTooltip": "Išvalyti DI raktažodžių sąrašą",
       "customList": "Pasirinktinis DI raktažodžių sąrašas",
-      "customListDesc": "Jei nurodyta, DI raktažodžių pasiūlymai naudoja tik šiuos raktažodžius vietoj integruoto sąrašo. Tik anglų kalba.",
+      "customListDesc": "DI raktažodžių pasiūlymai, be integruoto sąrašo, atsižvelgia ir į šiuos raktažodžius. Tik anglų kalba.",
       "noCustomTags": "Pasirinktinių DI raktažodžių nėra, naudojamas integruotas sąrašas",
       "removeCustomTooltip": "Pašalinti raktažodį „{{tag}}“",
       "title": "Raktažodžiai",

@@ -276,6 +276,7 @@
     "albums": {
       "alreadyAtRoot": "Redan i roten",
       "alreadyHere": "Redan här",
+      "current": "{{name}} (nuvarande)",
       "deleteAlbum": "Radera album",
       "deleteGroup": "Radera grupp",
       "moveHere": "Flytta hit",
@@ -1874,7 +1875,9 @@
         "redo": "Gör om",
         "deleted": "{{name}} borttaget",
         "merged": "{{name}} sammanslaget med {{target}}",
-        "removedFolder": "{{name}} borttaget från biblioteket"
+        "removedFolder": "{{name}} borttaget från biblioteket",
+        "addedToAlbum_one": "{{count}} foto tillagt i {{name}}",
+        "addedToAlbum_other": "{{count}} foton tillagda i {{name}}"
       },
       "actions": {
         "addToAlbum_one": "Lägg till {{count}} foto i {{name}}",
@@ -1907,7 +1910,8 @@
       "cancelJob": "Avbryt",
       "failed": "Kunde inte slutföras: {{err}}",
       "cantMoveFolder": "{{name}} kan inte flyttas dit",
-      "photoOffline": "Det här fotot är offline."
+      "alreadyInAlbum": "Redan i {{name}}",
+      "fileOffline": "Den här filen är offline."
     },
     "duplicates": {
       "title": "Dubbletter",
@@ -2480,6 +2484,7 @@
     },
     "keybinds": {
       "actions": {
+        "add_to_target_album": "Lägg till i målalbum",
         "auto_straighten": "Räta upp automatiskt",
         "brush_size_down": "Minska penselstorleken",
         "brush_size_up": "Öka penselstorleken",
@@ -2884,7 +2889,7 @@
       "amount": "Antal",
       "clearCustomTooltip": "Rensa listan med AI-nyckelord",
       "customList": "Egen lista med AI-nyckelord",
-      "customListDesc": "Om listan anges använder AI-förslagen på nyckelord endast dessa nyckelord i stället för den inbyggda listan. Endast engelska.",
+      "customListDesc": "AI-förslagen på nyckelord tar även hänsyn till dessa nyckelord, utöver den inbyggda listan. Endast engelska.",
       "noCustomTags": "Inga egna AI-nyckelord, den inbyggda listan används",
       "removeCustomTooltip": "Ta bort nyckelordet ”{{tag}}”",
       "title": "Nyckelord",

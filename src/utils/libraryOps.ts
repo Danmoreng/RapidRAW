@@ -70,6 +70,14 @@ export const isPathWithin = (path: string, folder: string) => {
   return normalized === base || normalized.startsWith(`${base}/`);
 };
 
+export const rootContaining = (roots: LibraryRoot[], path: string) =>
+  roots
+    .filter((root) => isPathWithin(path, root.path))
+    .reduce<LibraryRoot | null>(
+      (deepest, root) => (!deepest || root.path.length > deepest.path.length ? root : deepest),
+      null,
+    );
+
 export const baseName = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() ?? path;
 
 export const parentFolder = (path: string) => {
@@ -96,14 +104,20 @@ const albumName = (id: string) =>
     ? i18n.t('library.navigator.views.quick')
     : (findAlbumItem(useLibraryStore.getState().albumTree, id)?.name ?? '');
 
-export const addToAlbum = async (albumId: string, paths: string[]) => {
+export const addToAlbum = async (albumId: string, paths: string[], notify = false) => {
   const members = new Set((findAlbum(useLibraryStore.getState().albumTree, albumId)?.images ?? []).map(normalizePath));
   const added = [...new Set(paths)].filter((path) => !members.has(normalizePath(path)));
-  if (added.length === 0) return;
+  const name = albumName(albumId);
+  if (added.length === 0) {
+    if (notify && paths.length > 0)
+      toast.info(i18n.t('library.navigator.alreadyInAlbum', { name }), { toastId: 'already-in-album' });
+    return;
+  }
   await undoable(
-    i18n.t('library.navigator.actions.addToAlbum', { count: added.length, name: albumName(albumId) }),
+    i18n.t('library.navigator.actions.addToAlbum', { count: added.length, name }),
     () => invoke(Invokes.AddToAlbum, { albumId, paths: added }).then(() => refreshAlbums(albumId)),
     () => invoke(Invokes.AlbumRemove, { albumId, paths: added }).then(() => refreshAlbums(albumId)),
+    { message: notify ? i18n.t('library.navigator.undo.addedToAlbum', { count: added.length, name }) : undefined },
   );
 };
 

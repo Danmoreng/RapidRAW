@@ -276,6 +276,7 @@
     "albums": {
       "alreadyAtRoot": "すでにルートに存在します",
       "alreadyHere": "すでにここに存在します",
+      "current": "{{name}}（現在）",
       "deleteAlbum": "アルバムを削除",
       "deleteGroup": "グループを削除",
       "moveHere": "ここに移動",
@@ -1865,7 +1866,8 @@
         "redo": "やり直す",
         "deleted": "{{name}} を削除しました",
         "merged": "{{name}} を {{target}} に統合しました",
-        "removedFolder": "{{name}} をライブラリから外しました"
+        "removedFolder": "{{name}} をライブラリから外しました",
+        "addedToAlbum_other": "{{count}} 枚の写真を {{name}} に追加しました"
       },
       "actions": {
         "addToAlbum_other": "{{count}} 枚の写真を {{name}} に追加",
@@ -1890,7 +1892,8 @@
       "cancelJob": "キャンセル",
       "failed": "完了できませんでした: {{err}}",
       "cantMoveFolder": "{{name}} をここに移動できません",
-      "photoOffline": "この写真はオフラインです。"
+      "alreadyInAlbum": "すでに {{name}} にあります",
+      "fileOffline": "このファイルはオフラインです。"
     },
     "duplicates": {
       "title": "重複",
@@ -2458,6 +2461,7 @@
     },
     "keybinds": {
       "actions": {
+        "add_to_target_album": "ターゲットアルバムに追加",
         "auto_straighten": "自動角度補正",
         "brush_size_down": "ブラシサイズを縮小",
         "brush_size_up": "ブラシサイズを拡大",
@@ -2862,7 +2866,7 @@
       "amount": "適用度",
       "clearCustomTooltip": "AI キーワードリストをクリア",
       "customList": "カスタム AI キーワードリスト",
-      "customListDesc": "設定すると、AI キーワード候補は内蔵リストの代わりにこれらのキーワードのみを使用します。英語のみ対応です。",
+      "customListDesc": "AI キーワード候補では、内蔵リストに加えてこれらのキーワードも考慮されます。英語のみ対応です。",
       "noCustomTags": "カスタム AI キーワードはありません。内蔵リストを使用します",
       "removeCustomTooltip": "キーワード「{{tag}}」を削除",
       "title": "キーワード",

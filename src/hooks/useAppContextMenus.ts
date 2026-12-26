@@ -123,6 +123,7 @@ import { globalImageCache } from '../utils/ImageLRUCache';
 import { immichAlbumOf, isImmichAlbumId, isImmichPath, removeFromImmichAlbum } from '../utils/immichApi';
 import { useImmichStore } from '../store/useImmichStore';
 import {
+  OPENED_ALBUM_ID,
   QUICK_ALBUM_ID,
   albumParentId,
   createVirtualCopy,
@@ -141,6 +142,7 @@ import {
   copyFolder,
   deleteAlbums,
   isPathWithin,
+  rootContaining,
   moveAlbums,
   moveFiles,
   moveFolder,
@@ -210,7 +212,8 @@ const isEditableAlbum = (albumId: string) => {
   return album?.type === 'album' && album.kind !== 'smart';
 };
 
-const canAddTo = (albumId: string) => isImmichAlbumId(albumId) || isEditableAlbum(albumId);
+const canAddTo = (albumId: string) =>
+  isImmichAlbumId(albumId) || (isEditableAlbum(albumId) && albumId !== OPENED_ALBUM_ID);
 
 const findAlbumDuplicates = async (item: AlbumItem) => {
   try {
@@ -332,8 +335,8 @@ export function useAppContextMenus(latestProps: UseAppContextMenusProps) {
         return {
           label: item.kind === 'quick' ? t('library.navigator.views.quick') : item.name,
           icon: ResolvedIcon,
-          disabled: item.kind === 'smart',
-          onClick: () => void addToAlbum(item.id, pathsToAdd),
+          disabled: item.kind === 'smart' || item.id === OPENED_ALBUM_ID,
+          onClick: () => void addToAlbum(item.id, pathsToAdd, true),
         };
       });
     },
@@ -813,6 +816,7 @@ export function useAppContextMenus(latestProps: UseAppContextMenusProps) {
         imageList.some((image) => image.path.startsWith(`${finalSelection[0]}?vc=`));
 
       const hasAssociatedFiles = finalSelection.some((selectedPath) => {
+        if (isProjectPath(selectedPath)) return false;
         const image = imageList.find((img) => img.path === selectedPath);
         if (image?.group_id != null) return true;
 
@@ -824,7 +828,9 @@ export function useAppContextMenus(latestProps: UseAppContextMenusProps) {
         };
         const basePath = getBasePath(selectedPath);
 
-        return imageList.some((img) => img.path !== selectedPath && getBasePath(img.path) === basePath);
+        return imageList.some(
+          (img) => img.path !== selectedPath && !isProjectPath(img.path) && getBasePath(img.path) === basePath,
+        );
       });
 
       let deleteSubmenu;
@@ -1253,7 +1259,8 @@ export function useAppContextMenus(latestProps: UseAppContextMenusProps) {
               {
                 label: t('library.navigator.menu.addToTarget', { name: targetName }),
                 icon: CircleDot,
-                onClick: () => void addToAlbum(targetId, finalSelection),
+                shortcut: keysActOnSelection ? 'add_to_target_album' : undefined,
+                onClick: () => void addToAlbum(targetId, finalSelection, true),
               },
               {
                 label: t('contextMenus.thumbnail.addToAlbum'),
@@ -1366,7 +1373,7 @@ export function useAppContextMenus(latestProps: UseAppContextMenusProps) {
       const root = roots.find((entry) => samePath(entry.path, targetPath)) ?? null;
       const isRoot = !!root || rootPaths.includes(targetPath);
       const isInLibrary = isRoot || roots.some((entry) => isPathWithin(targetPath, entry.path));
-      const isUnavailable = !!root && root.state !== 'online';
+      const isUnavailable = rootContaining(roots, targetPath)?.state === 'offline';
       const copyPastedLabel = fileLabel(t, 'copyHere', copiedFilePaths);
       const movePastedLabel = fileLabel(t, 'moveHere', copiedFilePaths);
 
@@ -1394,7 +1401,7 @@ export function useAppContextMenus(latestProps: UseAppContextMenusProps) {
           },
         },
         {
-          disabled: isRoot,
+          disabled: isRoot || isUnavailable,
           icon: FileEdit,
           label: t('contextMenus.folders.renameFolder'),
           onClick: () => {
@@ -1545,6 +1552,7 @@ export function useAppContextMenus(latestProps: UseAppContextMenusProps) {
           : {
               icon: Trash2,
               isDestructive: true,
+              disabled: isUnavailable,
               label: t('contextMenus.folders.deleteFolder'),
               submenu: [
                 { label: t('contextMenus.editor.cancel'), icon: X, onClick: () => {} },
@@ -1637,7 +1645,7 @@ export function useAppContextMenus(latestProps: UseAppContextMenusProps) {
               });
             } else {
               opts.push({
-                label: isCurrentParent ? `${n.name} (Current)` : n.name,
+                label: isCurrentParent ? t('contextMenus.albums.current', { name: n.name }) : n.name,
                 icon: ResolvedIcon,
                 disabled: isCurrentParent,
                 onClick: isCurrentParent ? undefined : () => void moveAlbums(ids, n.id),
@@ -1651,7 +1659,7 @@ export function useAppContextMenus(latestProps: UseAppContextMenusProps) {
       const moveOptions = buildMoveSubmenu(albumTree);
       const isAtRoot = currentParentId === null;
       const isMoveDisabled = moveOptions.length === 0 && isAtRoot;
-      const canBeTarget = item?.type === 'album' && item.kind !== 'smart' && !isBatch;
+      const canBeTarget = item?.type === 'album' && item.kind !== 'smart' && item.id !== OPENED_ALBUM_ID && !isBatch;
       const newItemParent = !item
         ? null
         : item.type === 'group'
@@ -1714,7 +1722,7 @@ export function useAppContextMenus(latestProps: UseAppContextMenusProps) {
                 label:
                   item.type === 'group' ? t('contextMenus.albums.renameGroup') : t('contextMenus.albums.renameAlbum'),
                 icon: FileEdit,
-                disabled: isBatch,
+                disabled: isBatch || item.id === OPENED_ALBUM_ID,
                 onClick: () => setUI({ albumActionTarget: item.id, isRenameAlbumModalOpen: true }),
               },
               {

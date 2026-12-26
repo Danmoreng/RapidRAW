@@ -450,6 +450,7 @@ impl<'a> VulkanMatcher<'a> {
                 format: wgpu::TextureFormat::R32Float,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             })
         });
         let buffer = |label, size, usage| {
@@ -573,7 +574,7 @@ impl<'a> VulkanMatcher<'a> {
                 pass.dispatch_workgroups(self.patch_cols, rows, 1);
             }
             commands.copy_buffer_to_buffer(&self.output, 0, &self.readback, 0, bytes);
-            let submitted = self.queue.submit([commands.finish()]);
+            let submitted = self.queue.submit([commands.finish()]).context("Failed to submit BM3D commands.")?;
             let slice = self.readback.slice(..bytes);
             let (send, receive) = mpsc::channel();
             slice.map_async(wgpu::MapMode::Read, move |result| {
@@ -587,7 +588,7 @@ impl<'a> VulkanMatcher<'a> {
                 .recv_timeout(Duration::from_secs(2))
                 .context("BM3D GPU matches could not be read.")??;
             {
-                let mapped = slice.get_mapped_range();
+                let mapped = slice.get_mapped_range()?;
                 groups.extend_from_slice(bytemuck::cast_slice(&mapped));
             }
             self.readback.unmap();

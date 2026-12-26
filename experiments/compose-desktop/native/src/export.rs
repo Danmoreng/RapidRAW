@@ -344,6 +344,7 @@ pub(crate) fn export(
         format: wgpu::TextureFormat::Rgba32Float,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let readback = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("Export readback"),
@@ -369,7 +370,7 @@ pub(crate) fn export(
         },
         extent,
     );
-    let submit = queue.submit([commands.finish()]);
+    let submit = queue.submit([commands.finish()]).context("Failed to submit export commands.")?;
     let (send, receive) = mpsc::channel();
     readback
         .slice(..)
@@ -384,7 +385,7 @@ pub(crate) fn export(
         .recv_timeout(Duration::from_secs(5))
         .context("The export buffer did not become readable.")??;
     check_cancel()?;
-    let mapped = readback.slice(..).get_mapped_range();
+    let mapped = readback.slice(..).get_mapped_range()?;
     let (output_width, output_height) = fit_longest_edge(width, height, options.longest_edge);
     // Scale into the resampler's normalized f32 range and restore the HDR
     // headroom before applying the absolute PQ curve.

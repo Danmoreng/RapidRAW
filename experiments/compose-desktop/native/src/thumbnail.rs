@@ -257,6 +257,7 @@ impl ThumbnailRenderer {
             format: TARGET_FORMAT,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Edited thumbnail readback"),
@@ -282,7 +283,7 @@ impl ThumbnailRenderer {
             },
             extent,
         );
-        let submission = self.queue.submit([commands.finish()]);
+        let submission = self.queue.submit([commands.finish()]).context("Failed to submit thumbnail commands.")?;
         let (send, receive) = mpsc::channel();
         readback
             .slice(..)
@@ -297,7 +298,7 @@ impl ThumbnailRenderer {
             .recv_timeout(Duration::from_secs(1))
             .context("Could not read the edited thumbnail.")??;
         {
-            let mapped = readback.slice(..).get_mapped_range();
+            let mapped = readback.slice(..).get_mapped_range()?;
             for (out, input) in pixels
                 .chunks_exact_mut(row as usize)
                 .zip(mapped.chunks_exact(padded as usize))

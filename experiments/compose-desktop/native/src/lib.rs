@@ -217,7 +217,7 @@ impl Preview {
             .get_capabilities(&adapter)
             .formats
             .into_iter()
-            .find(wgpu::TextureFormat::is_srgb)
+            .find(wgpu::TextureFormat::has_srgb_suffix)
             .ok_or_else(|| anyhow!("The surface has no sRGB format."))?;
         let info = adapter.get_info();
         eprintln!(
@@ -584,11 +584,11 @@ impl Preview {
             commands.finish()
         });
         trace_vulkan(self.trace_vulkan_calls, "preview.submit", || {
-            self.queue.submit([commands]);
-        });
+            self.queue.submit([commands])
+        }).context("Failed to submit preview commands.")?;
         self.check_device()?;
         trace_vulkan(self.trace_vulkan_calls, "surface.present", || {
-            frame.present()
+            self.queue.present(frame)
         });
         self.check_device()?;
         self.frame_presented = true;

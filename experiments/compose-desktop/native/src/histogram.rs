@@ -91,7 +91,7 @@ impl Histogram {
             pass.dispatch_workgroups(GROUPS, GROUPS, 1);
         }
         commands.copy_buffer_to_buffer(&self.counts, 0, &self.readback, 0, BYTES);
-        queue.submit([commands.finish()]);
+        queue.submit([commands.finish()]).context("Failed to submit histogram commands.")?;
         let (send, receive) = mpsc::channel();
         self.readback
             .slice(..)
@@ -114,7 +114,7 @@ impl Histogram {
         self.completion = None;
         result.context("Histogram completion was disconnected.")??;
         {
-            let view = self.readback.slice(..).get_mapped_range();
+            let view = self.readback.slice(..).get_mapped_range()?;
             out.copy_from_slice(bytemuck::cast_slice(&view));
         }
         self.readback.unmap();

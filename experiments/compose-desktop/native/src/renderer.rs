@@ -1,6 +1,6 @@
 use std::{cell::{Cell, RefCell}, sync::Arc};
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 
 use crate::color_edits::{COLOR_RANGES, CURVE_SAMPLES, curves_default, mixer_default};
 use crate::decode::white_balance::{WhiteBalance, adaptation_log_gains, rgb_to_lms};
@@ -152,6 +152,7 @@ impl GpuMasks {
             format: wgpu::TextureFormat::R8Unorm,
             usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor {
             dimension: Some(wgpu::TextureViewDimension::D2Array),
@@ -181,6 +182,7 @@ fn create_lut_texture(device: &wgpu::Device, edge: u32) -> wgpu::Texture {
         format: wgpu::TextureFormat::Rgba16Float,
         usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     })
 }
 
@@ -467,6 +469,7 @@ impl Renderer {
                 | wgpu::TextureUsages::COPY_DST
                 | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let view = texture.create_view(&Default::default());
         let bindings = self.source_group(
@@ -512,6 +515,7 @@ impl Renderer {
                 format: picture.texture.format(),
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             });
             let view = texture.create_view(&Default::default());
             let bindings = self.source_group(
@@ -534,7 +538,7 @@ impl Renderer {
             picture.extent,
         );
         // Submit the GPU copy before queueing the sparse CPU patch writes.
-        queue.submit([copy.finish()]);
+        queue.submit([copy.finish()]).context("Failed to submit healing copy.")?;
         patch.upload(queue, &healed.texture)
     }
 

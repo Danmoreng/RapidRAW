@@ -126,7 +126,7 @@ impl ScopeSampler {
         }
         let bytes = Self::byte_len(size);
         commands.copy_buffer_to_buffer(&self.samples, 0, &self.readback, 0, bytes);
-        let submission = queue.submit([commands.finish()]);
+        let submission = queue.submit([commands.finish()]).context("Failed to submit scope commands.")?;
         let (send, result) = mpsc::channel();
         self.readback
             .slice(..bytes)
@@ -153,7 +153,7 @@ impl ScopeSampler {
             let view = self
                 .readback
                 .slice(..Self::byte_len(size))
-                .get_mapped_range();
+                .get_mapped_range()?;
             bytemuck::cast_slice(&view).to_vec()
         };
         self.readback.unmap();

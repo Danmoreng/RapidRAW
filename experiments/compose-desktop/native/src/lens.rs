@@ -251,7 +251,7 @@ impl LensWarp {
             normalize_distortion(&d, tca_scale, 1.0)
         });
         let crop = profile.distortion.map_or(1.0, |_| {
-            auto_crop_scale(cx, cy, |r| radial_polynomial(r * lens_scale, distortion))
+            auto_crop_scale(cx, cy, f64::INFINITY, |r| radial_polynomial(r * lens_scale, distortion))
         });
         let [r, b, cr, cb, br, bb] = profile.tca.unwrap_or([1.0, 1.0, 0.0, 0.0, 0.0, 0.0]);
         let [v1, v2, v3] = profile.vignetting.unwrap_or_default();
@@ -315,7 +315,7 @@ impl LensWarp {
         let crop = if adjustment == 0.0 {
             self.parameters[11]
         } else {
-            auto_crop_scale(cx, cy, |radius| radial_polynomial(radius * scale, terms))
+            auto_crop_scale(cx, cy, f64::INFINITY, |radius| radial_polynomial(radius * scale, terms))
         };
         Some(DistortionWarp { terms: terms.map(|term| term as f32), scale: scale as f32, crop })
     }
@@ -328,7 +328,8 @@ mod tests {
     #[test]
     fn strength_adjustments_keep_distortion_crop_and_source_coordinates_in_sync() {
         let profile = LensProfile {
-            distortion: Some([1.0, 0.0, 0.10, 0.0, 0.0]),
+            distortion: Some([1.0, 0.0, 0.10, 0.0, 0.0, 0.0, 0.0]),
+            gain_map: None,
             tca: Some([1.001, 0.999, 0.0, 0.0, 0.0, 0.0]),
             vignetting: Some([-0.25, 0.0, 0.0]),
             distortion_scale: 1.0,

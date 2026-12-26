@@ -1,20 +1,20 @@
 // Lensfun normalization and automatic border crop used by the RapidRAW warp.
-pub(crate) fn normalize_distortion(
-    c: &[f64; 5],
+pub(crate) fn normalize_distortion<const N: usize>(
+    c: &[f64; 7],
     radial_scale: f64,
     amount: f64,
-) -> ([f64; 4], f64) {
+) -> ([f64; N], f64) {
     (
-        [c[1], c[2], c[3], c[4]].map(|k| k / c[0] * amount),
+        std::array::from_fn(|i| c[i + 1] / c[0] * amount),
         radial_scale / c[0],
     )
 }
 
-pub(crate) fn radial_polynomial(r: f64, [k1, k2, k3, k4]: [f64; 4]) -> f64 {
-    1.0 + r * (k1 + r * (k2 + r * (k3 + r * k4)))
+pub(crate) fn radial_polynomial<const N: usize>(r: f64, terms: [f64; N]) -> f64 {
+    1.0 + r * terms.into_iter().rev().fold(0.0, |sum, k| k + r * sum)
 }
 
-pub(crate) fn auto_crop_scale(cx: f64, cy: f64, radial_factor: impl Fn(f64) -> f64) -> f32 {
+pub(crate) fn auto_crop_scale(cx: f64, cy: f64, radial_peak: f64, radial_factor: impl Fn(f64) -> f64) -> f32 {
     const RADIUS_STEPS: usize = 512;
     const BORDER_SAMPLES: usize = 64;
 
@@ -36,7 +36,7 @@ pub(crate) fn auto_crop_scale(cx: f64, cy: f64, radial_factor: impl Fn(f64) -> f
             let ((r0, s0), (r1, s1)) = (*reach.get(i.checked_sub(1)?)?, *reach.get(i)?);
             Some(border / (r0 + (border - s0) / (s1 - s0) * (r1 - r0)))
         })
-        .fold(1.0f64, f64::max);
+        .fold((half_diagonal / radial_peak).max(1.0), f64::max);
 
     if scale > 1.0 {
         (scale * 1.002) as f32

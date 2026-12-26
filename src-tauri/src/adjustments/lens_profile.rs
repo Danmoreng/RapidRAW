@@ -130,26 +130,27 @@ pub struct MultiName {
 }
 
 #[derive(Serialize, Deserialize, Debug, Copy, Clone, PartialEq)]
-pub struct LensProfile {
-    pub distortion: Option<[f64; 5]>,
+pub struct LensProfile<Gain = ()> {
+    pub distortion: Option<[f64; 7]>,
     pub tca: Option<[f64; 6]>,
     pub vignetting: Option<[f64; 3]>,
+    pub gain_map: Option<Gain>,
     pub distortion_scale: f64,
     pub vignetting_scale: f64,
 }
 
 #[derive(Serialize, Clone)]
 pub struct LensCorrectionInfo {
-    maker: String,
-    model: String,
-    distortion: bool,
-    tca: bool,
-    vignetting: bool,
+    pub(crate) maker: String,
+    pub(crate) model: String,
+    pub(crate) distortion: bool,
+    pub(crate) tca: bool,
+    pub(crate) vignetting: bool,
 }
 
-pub(crate) struct ResolvedLens {
+pub(crate) struct ResolvedLens<Gain> {
     pub(crate) info: LensCorrectionInfo,
-    pub(crate) profile: LensProfile,
+    pub(crate) profile: LensProfile<Gain>,
 }
 
 #[derive(Default, Clone, Serialize, Deserialize)]
@@ -252,12 +253,26 @@ pub(crate) fn distortion_terms(d: &Distortion) -> Option<[f64; 3]> {
     }
 }
 
-fn distortion_polynomial(model: &str, [t0, t1, t2]: [f64; 3]) -> [f64; 5] {
+fn distortion_polynomial(model: &str, [t0, t1, t2]: [f64; 3]) -> [f64; 7] {
     match model {
-        "poly3" => [1.0 - t0, 0.0, t0, 0.0, 0.0],
-        "poly5" => [1.0, 0.0, t0, 0.0, t1],
-        _ => [1.0 - t0 - t1 - t2, t2, t1, t0, 0.0],
+        "poly3" => [1.0 - t0, 0.0, t0, 0.0, 0.0, 0.0, 0.0],
+        "poly5" => [1.0, 0.0, t0, 0.0, t1, 0.0, 0.0],
+        _ => [1.0 - t0 - t1 - t2, t2, t1, t0, 0.0, 0.0, 0.0],
     }
+}
+
+pub(crate) fn significant_distortion(polynomial: [f64; 7]) -> Option<[f64; 7]> {
+    (polynomial[0].abs() > 1e-6 && polynomial[1..].iter().any(|c| c.abs() > 1e-9))
+        .then_some(polynomial)
+}
+
+pub(crate) fn significant_tca(terms: [f64; 6]) -> Option<[f64; 6]> {
+    let identity = [1.0, 1.0, 0.0, 0.0, 0.0, 0.0];
+    terms
+        .iter()
+        .zip(identity)
+        .any(|(t, i)| (t - i).abs() > 1e-9)
+        .then_some(terms)
 }
 
 pub(crate) fn tca_terms(t: &Tca) -> Option<[f64; 6]> {
@@ -394,7 +409,7 @@ impl Lens {
         })
     }
 
-    fn distortion_at(&self, focal: f32) -> Option<[f64; 5]> {
+    fn distortion_at(&self, focal: f32) -> Option<[f64; 7]> {
         let mut model = None;
         let samples = self
             .calibrations()
@@ -408,9 +423,7 @@ impl Lens {
             })
             .collect();
         let terms = interpolate_by_focal(samples, focal, [true; 3])?;
-        let polynomial = distortion_polynomial(model?, terms);
-        (polynomial[0].abs() > 1e-6 && polynomial[1..].iter().any(|c| c.abs() > 1e-9))
-            .then_some(polynomial)
+        significant_distortion(distortion_polynomial(model?, terms))
     }
 
     fn tca_at(&self, focal: f32) -> Option<[f64; 6]> {
@@ -426,13 +439,7 @@ impl Lens {
                 (*model.get_or_insert(t.model.as_str()) == t.model).then_some((t.focal, terms))
             })
             .collect();
-        let terms = interpolate_by_focal(samples, focal, TCA_FOCAL_SCALED)?;
-        let identity = [1.0, 1.0, 0.0, 0.0, 0.0, 0.0];
-        terms
-            .iter()
-            .zip(identity)
-            .any(|(t, i)| (t - i).abs() > 1e-9)
-            .then_some(terms)
+        significant_tca(interpolate_by_focal(samples, focal, TCA_FOCAL_SCALED)?)
     }
 
     fn vignetting_at(&self, focal: f32, aperture: f32, distance: f32) -> Option<[f64; 3]> {
@@ -477,7 +484,7 @@ impl Lens {
             .filter(|terms| terms.iter().any(|k| k.abs() > 1e-9))
     }
 
-    pub(crate) fn profile(&self, shot: &Shot, camera_crop: Option<f32>) -> LensProfile {
+    pub(crate) fn profile<Gain>(&self, shot: &Shot, camera_crop: Option<f32>) -> LensProfile<Gain> {
         let focal = shot.focal.unwrap_or_else(|| self.focal_range().0);
         let crop_ratio = camera_crop.map_or(1.0, |crop| (self.calibration_crop() / crop) as f64);
         LensProfile {
@@ -486,6 +493,7 @@ impl Lens {
             vignetting: shot.aperture.and_then(|aperture| {
                 self.vignetting_at(focal, aperture, shot.distance.unwrap_or(DEFAULT_DISTANCE))
             }),
+            gain_map: None,
             distortion_scale: self.aspect_ratio().hypot(1.0) * crop_ratio,
             vignetting_scale: crop_ratio,
         }
@@ -607,11 +615,11 @@ impl LensDatabase {
             .or_else(|| self.lens_on_camera_mount(&shot.make, &shot.model))
     }
 
-    pub(crate) fn resolve(
+    pub(crate) fn resolve<Gain>(
         &self,
         shot: &Shot,
         selection: &Option<(String, String)>,
-    ) -> Option<ResolvedLens> {
+    ) -> Option<ResolvedLens<Gain>> {
         let camera_crop = self.camera_crop(&shot.make, &shot.model);
         let lens = match selection {
             Some((maker, model)) => self.lens_by_name(maker, model),

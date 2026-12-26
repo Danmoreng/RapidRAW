@@ -1,5 +1,5 @@
-fn lens_distortion_factor(r: f32, k: vec4f) -> f32 {
-    return 1.0 + r * (k.x + r * (k.y + r * (k.z + r * k.w)));
+fn lens_distortion_factor(r: f32, k: vec4f, h: vec2f) -> f32 {
+    return 1.0 + r * (k.x + r * (k.y + r * (k.z + r * (k.w + r * (h.x + r * h.y)))));
 }
 
 fn lens_tca_factor(r: f32, k: vec3f) -> f32 {

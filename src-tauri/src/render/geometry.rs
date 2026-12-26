@@ -3,7 +3,7 @@ pub use crate::decode::orientation::apply_orientation;
 use crate::adjustments::guided_perspective::{
     GuideLine, compute_guided_homography, count_valid_lines,
 };
-use crate::adjustments::lens_correction::{LensProfile, lens_profile};
+use crate::adjustments::lens_correction::{GainMap, LensProfile, lens_profile};
 use super::lens_warp::{auto_crop_scale, normalize_distortion, radial_polynomial};
 use image::{DynamicImage, Rgb32FImage, Rgba};
 use imageproc::geometric_transformations::{Border, Interpolation, rotate_about_center};
@@ -70,7 +70,7 @@ impl Default for GeometryParams {
 }
 
 impl GeometryParams {
-    fn lens_distortion(&self) -> Option<&[f64; 5]> {
+    fn lens_distortion(&self) -> Option<&[f64; 7]> {
         self.lens
             .as_ref()
             .and_then(|l| l.distortion.as_ref())
@@ -88,6 +88,13 @@ impl GeometryParams {
         self.lens
             .as_ref()
             .and_then(|l| l.vignetting.as_ref())
+            .filter(|_| self.lens_vignette_enabled && self.lens_vignette_amount != 0.0)
+    }
+
+    fn lens_gain_map(&self) -> Option<&GainMap> {
+        self.lens
+            .as_ref()
+            .and_then(|l| l.gain_map.as_ref())
             .filter(|_| self.lens_vignette_enabled && self.lens_vignette_amount != 0.0)
     }
 }
@@ -401,6 +408,15 @@ impl WarpSampler {
             let gain = model.vignette_gain(sx - cx, sy - cy);
             pixel.iter_mut().for_each(|c| *c *= gain);
         }
+
+        if let Some(map) = &model.gain_map {
+            map.apply(
+                pixel,
+                (src_x + 0.5) / self.size.0 as f32,
+                (src_y + 0.5) / self.size.1 as f32,
+                model.vignette_amount as f32,
+            );
+        }
     }
 }
 
@@ -417,7 +433,7 @@ pub struct WarpModel {
     pub cy: f32,
     pub max_radius_sq_inv: f64,
     pub k_distortion: f64,
-    pub lens_k: [f64; 4],
+    pub lens_k: [f64; 6],
     pub lens_scale: f64,
     pub has_lens_correction: bool,
     pub auto_crop_scale: f32,
@@ -429,6 +445,7 @@ pub struct WarpModel {
     pub vignette_scale: f64,
     pub vignette_amount: f64,
     pub has_vignetting: bool,
+    pub gain_map: Option<GainMap>,
     radial_peak: f64,
 }
 
@@ -441,7 +458,7 @@ impl WarpModel {
         let radial_scale = lens.map_or(0.0, |l| l.distortion_scale) / half_diagonal;
 
         let amount = params.lens_distortion_amount as f64;
-        let (lens_k, lens_scale) = params.lens_distortion().map_or(([0.0; 4], 0.0), |c| {
+        let (lens_k, lens_scale) = params.lens_distortion().map_or(([0.0; 6], 0.0), |c| {
             normalize_distortion(c, radial_scale, amount)
         });
 
@@ -473,6 +490,7 @@ impl WarpModel {
             vignette_scale: lens.map_or(0.0, |l| l.vignetting_scale) / half_diagonal,
             vignette_amount: params.lens_vignette_amount as f64,
             has_vignetting: params.lens_vignetting().is_some(),
+            gain_map: params.lens_gain_map().cloned(),
             radial_peak: f64::INFINITY,
         };
         model.radial_peak = model.compute_radial_peak(half_diagonal);
@@ -517,7 +535,7 @@ impl WarpModel {
         if !self.has_lens_correction && self.k_distortion.abs() <= 1e-5 {
             return 1.0;
         }
-        auto_crop_scale(self.cx as f64, self.cy as f64, |radius| self.radial_factor(radius))
+        auto_crop_scale(self.cx as f64, self.cy as f64, self.radial_peak, |radius| self.radial_factor(radius))
     }
 
     pub fn source_point(&self, x: f64, y: f64) -> (f64, f64) {
@@ -889,6 +907,7 @@ pub fn is_geometry_identity(params: &GeometryParams) -> bool {
         && params.lens_distortion().is_none()
         && params.lens_tca().is_none()
         && params.lens_vignetting().is_none()
+        && params.lens_gain_map().is_none()
 }
 
 pub trait IntoCowImage<'a> {

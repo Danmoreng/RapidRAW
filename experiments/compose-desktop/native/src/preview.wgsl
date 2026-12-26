@@ -107,7 +107,7 @@ fn sample_profile_source(uv: vec2f) -> vec4f {
     var offset = uv * settings.image - 0.5 - center;
     if (flags & 1u) != 0u {
         offset /= settings.lens_red.w;
-        offset *= lens_distortion_factor(length(offset) * settings.lens_scales.y, settings.lens_distortion);
+        offset *= lens_distortion_factor(length(offset) * settings.lens_scales.y, settings.lens_distortion, vec2f(0.0));
     }
     let point = center + offset;
     let base = (point + 0.5) / settings.image;
@@ -488,7 +488,7 @@ fn mask_source_uv(uv: vec2f) -> vec2f {
         return uv;
     }
     var offset = (uv * settings.image - 0.5 - settings.image * 0.5) / settings.lens_red.w;
-    offset *= lens_distortion_factor(length(offset) * settings.lens_scales.y, settings.lens_distortion);
+    offset *= lens_distortion_factor(length(offset) * settings.lens_scales.y, settings.lens_distortion, vec2f(0.0));
     return (settings.image * 0.5 + offset + 0.5) / settings.image;
 }
 

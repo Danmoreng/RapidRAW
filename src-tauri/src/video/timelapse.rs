@@ -22,7 +22,7 @@ use crate::decode::camera_match::CameraMatch;
 use crate::decode::formats::is_raw_file;
 use crate::decode::hdr_source::{pq_from_nits, pq_to_relative};
 use crate::decode::image_loader::decode_pristine;
-use crate::decode::white_balance::{WhiteBalance, adaptation_log_gains, rgb_to_lms};
+use crate::decode::white_balance::{WhiteBalance, white_shift};
 use crate::export::geometry::resize_unclamped;
 use crate::export::tasks::estimate_export_memory;
 use crate::library::file_ops::read_file_mapped;
@@ -648,13 +648,6 @@ fn steady_whites(shots: &[FrameShot]) -> Option<Vec<WhiteBalance>> {
             })
             .collect(),
     )
-}
-
-fn white_shift(from: WhiteBalance, to: WhiteBalance) -> Mat3 {
-    let to_lms = rgb_to_lms();
-    let gains = Vec3::from_array(adaptation_log_gains(from, to).map(f32::exp));
-    let shift = to_lms.inverse() * Mat3::from_diagonal(gains) * to_lms;
-    shift / Vec3::from(working_luma()).dot(shift * Vec3::ONE)
 }
 
 fn open_output(path: &Path, size: (u32, u32), fps: FrameRate) -> Result<Muxer, String> {

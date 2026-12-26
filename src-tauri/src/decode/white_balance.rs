@@ -1,5 +1,5 @@
-use crate::render::color_space::{BRADFORD, WHITE_D65, WORKING, chromaticity_to_xyz};
-use glam::{DMat3, DVec3, Mat3};
+use crate::render::color_space::{BRADFORD, WHITE_D65, WORKING, chromaticity_to_xyz, working_luma};
+use glam::{DMat3, DVec3, Mat3, Vec3};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -258,6 +258,13 @@ pub fn adaptation_log_gains(current: WhiteBalance, target: WhiteBalance) -> [f32
 
 pub fn rgb_to_lms() -> Mat3 {
     (BRADFORD * WORKING.to_xyz()).as_mat3()
+}
+
+pub fn white_shift(from: WhiteBalance, to: WhiteBalance) -> Mat3 {
+    let to_lms = rgb_to_lms();
+    let gains = Vec3::from_array(adaptation_log_gains(from, to).map(f32::exp));
+    let shift = to_lms.inverse() * Mat3::from_diagonal(gains) * to_lms;
+    shift / Vec3::from(working_luma()).dot(shift * Vec3::ONE)
 }
 
 pub fn from_adjustments(adjustments: &Value, as_shot: WhiteBalance) -> WhiteBalance {

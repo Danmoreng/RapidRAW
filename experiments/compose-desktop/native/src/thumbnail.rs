@@ -155,7 +155,7 @@ impl ThumbnailRenderer {
             color,
             None,
         )?;
-        picture.upload(&self.queue, bytemuck::cast_slice(&rgba));
+        picture.upload(&self.queue, bytemuck::cast_slice(&rgba), None);
         self.source = Some(ThumbnailSource {
             key: key.to_owned(),
             options,
@@ -180,6 +180,7 @@ impl ThumbnailRenderer {
         let patch = self.decoding.install(|| {
             PreparedHealing::new(
                 [w, h],
+                source.original_size,
                 wgpu::TextureFormat::Rgba16Float,
                 &strokes,
                 |x, y| source.pixels[(y * w + x) as usize].map(f16::to_f32),

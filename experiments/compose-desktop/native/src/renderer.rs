@@ -6,7 +6,7 @@ use crate::color_edits::{COLOR_RANGES, CURVE_SAMPLES, curves_default, mixer_defa
 use crate::decode::camera_match::{CameraMatch, CameraMatchSettings};
 use crate::decode::white_balance::{WhiteBalance, adaptation_log_gains, rgb_to_lms};
 use crate::global_adjustments::estimate_airlight;
-use crate::healing::PreparedHealing;
+use crate::healing::{HealingStroke, PreparedHealing, apply_healing};
 use crate::lens::{CHROMATIC_ABERRATION, LensWarp};
 use crate::lens_profile::LensProfile;
 use crate::lut::{ColorLut, LutAsset, LutDomain, LutId, SharedLuts};
@@ -219,10 +219,11 @@ pub(crate) struct Picture {
     pub color: Option<SourceColor>,
     camera: Option<[CameraMatchSettings; 2]>,
     lens: Option<LensWarp>,
-    airlight: [f32; 4],
+    pub(crate) airlight: [f32; 4],
 }
 
 struct HealedPicture {
+    copies_photo: bool,
     texture: wgpu::Texture,
     view: wgpu::TextureView,
     bindings: wgpu::BindGroup,
@@ -522,6 +523,9 @@ impl Renderer {
             picture.healed = None;
             return Ok(0);
         };
+        if picture.healed.as_ref().is_some_and(|p| p.copies_photo != patch.copies_photo) {
+            picture.healed = None;
+        }
         let healed = picture.healed.get_or_insert_with(|| {
             let texture = device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("Healed photo source"),
@@ -539,10 +543,11 @@ impl Renderer {
                 device,
                 &self.pipeline.get_bind_group_layout(0),
                 &view,
-                &picture.view,
+                if patch.copies_photo { &view } else { &picture.view },
                 monitor,
             );
             HealedPicture {
+                copies_photo: patch.copies_photo,
                 texture,
                 view,
                 bindings,
@@ -841,8 +846,31 @@ impl Picture {
         &self.view
     }
 
-    pub fn upload(&mut self, queue: &wgpu::Queue, rgba: &[u8]) {
-        self.airlight = estimate_airlight(rgba, self.extent, self.texture.format(), self.color.is_some());
+    pub fn range_view(&self, original: bool) -> &wgpu::TextureView {
+        self.sampled_view(original || !self.healed.as_ref().is_some_and(|p| p.copies_photo))
+    }
+
+    pub fn upload_edited(
+        &mut self,
+        queue: &wgpu::Queue,
+        rgba: &mut [[f32; 4]],
+        strokes: &[HealingStroke],
+        check_cancel: impl FnMut() -> Result<()>,
+    ) -> Result<()> {
+        let target_airlight = strokes.iter().any(HealingStroke::copies_photo)
+            .then(|| self.estimate_airlight(bytemuck::cast_slice(rgba)));
+        apply_healing(rgba, self.extent.width, self.extent.height, strokes, check_cancel)
+            .map_err(|error| anyhow::anyhow!("Could not apply the healing strokes. {error}"))?;
+        self.upload(queue, bytemuck::cast_slice(rgba), target_airlight);
+        Ok(())
+    }
+
+    fn estimate_airlight(&self, rgba: &[u8]) -> [f32; 4] {
+        estimate_airlight(rgba, self.extent, self.texture.format(), self.color.is_some())
+    }
+
+    pub fn upload(&mut self, queue: &wgpu::Queue, rgba: &[u8], target: Option<[f32; 4]>) {
+        self.airlight = target.unwrap_or_else(|| self.estimate_airlight(rgba));
         let stride = self
             .texture
             .format()

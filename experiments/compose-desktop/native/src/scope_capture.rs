@@ -71,13 +71,6 @@ fn capture(mut source: ExportSource, request: Request<'_>) -> Result<ScopeCaptur
     let _ready_lut = edit.lut.prepare(luts.as_ref())?;
     edit.bm3d
         .apply(&mut source, false, current, |_| {}, || {})?;
-    crate::healing::apply_healing(
-        &mut source.rgba,
-        source.width,
-        source.height,
-        &work.healing,
-        current,
-    )?;
     let source_size = [source.width, source.height];
     let size = sample_size(edit, source.width, source.height);
     let instance = vulkan_instance();
@@ -106,7 +99,7 @@ fn capture(mut source: ExportSource, request: Request<'_>) -> Result<ScopeCaptur
         color,
         None,
     )?;
-    picture.upload(&queue, bytemuck::cast_slice(&source.rgba));
+    picture.upload_edited(&queue, &mut source.rgba, &work.healing, current)?;
     drop(source);
     renderer.set_local_masks(&queue, &picture, work.masks, None)?;
     renderer.update(

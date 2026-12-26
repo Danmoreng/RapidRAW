@@ -96,6 +96,7 @@ pub(crate) fn clean_tags<'a>(tags: impl IntoIterator<Item = &'a str>) -> Vec<Str
         .collect()
 }
 
+pub(crate) const MAX_RECIPE_BYTES: u64 = 32 * 1024 * 1024;
 const BASE_VERSION: u32 = 1;
 const PROFILE_VERSION: u32 = 2;
 const LENS_VERSION: u32 = 3;
@@ -119,9 +120,12 @@ const BM3D_VERSION: u32 = 20;
 const PHOTO_AI_VERSION: u32 = 21;
 const LENS_ADJUSTMENT_VERSION: u32 = 23;
 const CAMERA_MATCH_VERSION: u32 = 24;
+const PHOTO_BRUSH_VERSION: u32 = 25;
 
-pub(crate) fn catalogue_recipe_version(edit: Edit, masks: &[LocalMask]) -> u32 {
-    if edit.matches_camera() {
+pub(crate) fn catalogue_recipe_version(edit: Edit, masks: &[LocalMask], healing: &[HealingStroke]) -> u32 {
+    if healing.iter().any(HealingStroke::copies_photo) {
+        PHOTO_BRUSH_VERSION
+    } else if edit.matches_camera() {
         CAMERA_MATCH_VERSION
     } else if edit.has_lens_adjustments() {
         LENS_ADJUSTMENT_VERSION
@@ -176,7 +180,8 @@ pub(crate) fn from_compose(bytes: &[u8]) -> Result<Sidecar> {
     let mut sidecar: Sidecar =
         serde_json::from_slice(bytes).context("Compose sidecar is damaged.")?;
     ensure!(
-        (BASE_VERSION..=CAMERA_MATCH_VERSION).contains(&sidecar.version)
+        (BASE_VERSION..=PHOTO_BRUSH_VERSION).contains(&sidecar.version)
+            && (sidecar.version >= PHOTO_BRUSH_VERSION || !sidecar.healing.iter().any(HealingStroke::copies_photo))
             && (sidecar.version >= CAMERA_MATCH_VERSION || !sidecar.edit.matches_camera())
             && (sidecar.version >= LENS_ADJUSTMENT_VERSION || !sidecar.edit.has_lens_adjustments())
             && (sidecar.version >= PHOTO_AI_VERSION || (sidecar.edit.bm3d.method != crate::denoise::DenoiseMethod::Nind
@@ -369,9 +374,9 @@ fn save(
         None => base_work,
     };
     let sidecar = Sidecar {
-        version: if edit.matches_camera() || edit.has_lens_adjustments() || !edit.bm3d.is_off()
+        version: if healing.iter().any(HealingStroke::copies_photo) || edit.matches_camera() || edit.has_lens_adjustments() || !edit.bm3d.is_off()
             || edit.has_defringe() || edit.has_manual_ca() || !masks.is_empty() {
-            catalogue_recipe_version(edit, &masks)
+            catalogue_recipe_version(edit, &masks, &healing)
         } else if !edit.lut.is_default() {
             LUT_VERSION
         } else if !edit.monochrome.is_default() {
@@ -408,7 +413,8 @@ fn save(
         healing,
         masks,
     };
-    write_json(&destination, &sidecar, !create).context("Could not save the Compose sidecar.")
+    write_json(&destination, &sidecar, !create)
+        .map_err(|error| anyhow::anyhow!("Could not save the Compose sidecar. {error}"))
 }
 
 pub(crate) fn write_json(
@@ -423,6 +429,10 @@ pub(crate) fn write_json(
     let mut file = tempfile::NamedTempFile::new_in(parent)?;
     serde_json::to_writer_pretty(file.as_file_mut(), value)?;
     file.write_all(b"\n")?;
+    ensure!(
+        file.as_file().metadata()?.len() <= MAX_RECIPE_BYTES,
+        "This recipe exceeds 32 MiB. Remove a copied area or a mask before saving."
+    );
     file.as_file().sync_all()?;
     if overwrite {
         file.persist(destination)?;

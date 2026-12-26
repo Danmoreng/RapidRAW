@@ -278,6 +278,7 @@ impl DenoiseRequest {
 }
 
 pub(crate) struct DenoisedFrame {
+    pub photo_source: bool,
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<[f16; 4]>,
@@ -343,33 +344,62 @@ unsafe fn denoise_preview(
     ffi_result(ptr::null_mut(), || {
         let settings = Bm3dSettings::from_values(method as f32, strength)?;
         ensure!(!settings.is_off(), "Choose a denoising method.");
-        request.check()?;
+        let frame = request.develop(
+            Path::new(unsafe { ffi_string(path)? }), settings, lens_ca, prefer_gpu, preview_limit, None,
+        )?;
+        Ok(Box::into_raw(Box::new(frame)))
+    })
+}
+
+impl DenoiseRequest {
+    pub(crate) fn develop(
+        &self, path: &Path, settings: Bm3dSettings, lens_ca: bool, prefer_gpu: bool,
+        preview_limit: u32, target: Option<([u32; 2], Option<SourceColor>)>,
+    ) -> Result<DenoisedFrame> {
+        self.check()?;
         let mut source = load_source(
-            Path::new(unsafe { ffi_string(path)? }),
-            Some((Arc::clone(&request.cancel), 0)),
+            path,
+            Some((Arc::clone(&self.cancel), 0)),
             RawOptions { lens_ca, match_camera: false },
         )?;
-        request.check()?;
+        self.check()?;
+        if let Some((size, color)) = target {
+            ensure!(
+                size == [source.width, source.height] && color.is_some() == source.raw.is_some(),
+                "Choose a different photo with the same dimensions and type as the target."
+            );
+            if let (Some(from), Some(to)) = (source.raw, color)
+                && from.white_balance != to.white_balance
+            {
+                let shift = crate::decode::white_balance::white_shift(from.white_balance, to.white_balance);
+                source.rgba.par_iter_mut().for_each(|rgba| {
+                    let rgb = shift * glam::Vec3::new(rgba[0], rgba[1], rgba[2]);
+                    rgba[..3].copy_from_slice(&rgb.to_array());
+                });
+            }
+            source.raw = color;
+        }
         ensure!(
             preview_limit == 0 || source.width.max(source.height) <= preview_limit,
-            "This photo exceeds the GPU texture size for a full-resolution denoising preview."
+            "This photo exceeds the GPU texture size for a full-resolution preview."
         );
         settings.apply(
             &mut source,
             prefer_gpu,
-            || request.check(),
+            || self.check(),
             |fraction| {
-                request.progress.fetch_max(
+                self.progress.fetch_max(
                     (fraction.clamp(0.0, 1.0) * 1000.0) as u32,
                     Ordering::Relaxed,
                 );
             },
             || {
-                request.progress.store(0, Ordering::Relaxed);
-                request.cpu_fallback.store(true, Ordering::Release);
+                self.progress.store(0, Ordering::Relaxed);
+                self.cpu_fallback.store(true, Ordering::Release);
             },
         )?;
         let frame = DenoisedFrame {
+            photo_source: target.is_some(),
             width: source.width,
             height: source.height,
             color: source.raw,
@@ -379,10 +409,10 @@ unsafe fn denoise_preview(
                 .map(|pixel| pixel.map(f16::from_f32))
                 .collect(),
         };
-        request.check()?;
-        request.progress.store(1000, Ordering::Relaxed);
-        Ok(Box::into_raw(Box::new(frame)))
-    })
+        self.check()?;
+        self.progress.store(1000, Ordering::Relaxed);
+        Ok(frame)
+    }
 }
 
 #[unsafe(no_mangle)]

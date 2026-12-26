@@ -151,6 +151,7 @@ struct Preview {
 enum SourceSlot {
     Primary,
     Denoised,
+    BrushPhoto,
     Camera,
     Cull(usize),
 }
@@ -306,7 +307,7 @@ impl Preview {
     ) -> Result<()> {
         self.check_device()?;
         let start = Instant::now();
-        let format = if color.is_some() || matches!(slot, SourceSlot::Denoised) {
+        let format = if color.is_some() || matches!(slot, SourceSlot::Denoised | SourceSlot::BrushPhoto) {
             wgpu::TextureFormat::Rgba16Float
         } else {
             wgpu::TextureFormat::Rgba8UnormSrgb
@@ -332,12 +333,14 @@ impl Preview {
             )
         })?;
         trace_vulkan(self.trace_vulkan_calls, "preview.upload_source", || {
-            picture.upload(&self.queue, rgba);
+            let target_airlight = matches!(slot, SourceSlot::BrushPhoto)
+                .then(|| self.denoised.as_ref().unwrap_or(&self.picture).airlight);
+            picture.upload(&self.queue, rgba, target_airlight);
         });
         self.check_device()?;
         match slot {
             SourceSlot::Camera => self.camera = Some(picture),
-            SourceSlot::Denoised => self.denoised = Some(picture),
+            SourceSlot::Denoised | SourceSlot::BrushPhoto => self.denoised = Some(picture),
             SourceSlot::Cull(index) => {
                 self.cull[index] = cull_renderer.map(|renderer| CullPicture { renderer, picture });
             }
@@ -356,6 +359,7 @@ impl Preview {
             let role = match slot {
                 SourceSlot::Primary => "primary".to_owned(),
                 SourceSlot::Denoised => "BM3D".to_owned(),
+                SourceSlot::BrushPhoto => "photo brush source".to_owned(),
                 SourceSlot::Camera => "camera reference".to_owned(),
                 SourceSlot::Cull(index) => format!("comparison pane {}", index + 1),
             };
@@ -762,8 +766,8 @@ unsafe extern "C" fn preview_upload_bm3d(
                 }
                 color
             });
-            preview.upload(frame.width, frame.height, bytemuck::cast_slice(&frame.rgba),
-                color, SourceSlot::Denoised)?;
+            let slot = if frame.photo_source { SourceSlot::BrushPhoto } else { SourceSlot::Denoised };
+            preview.upload(frame.width, frame.height, bytemuck::cast_slice(&frame.rgba), color, slot)?;
         } else {
             preview.denoised = None;
         }

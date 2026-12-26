@@ -10,8 +10,10 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 mod patch;
+mod photo;
 
 use self::patch::solve_patch_correction;
+use self::photo::PhotoPatch;
 use crate::clone_heal::{SearchImage, find_source_offset};
 use crate::export::fit_longest_edge;
 use crate::raw::{RawFrame, ffi_result, ffi_string};
@@ -22,6 +24,7 @@ use crate::source_coordinates::SourceCoordinates;
 const MATCH_EDGE: u32 = 896;
 const MAX_POINTS: usize = 4096;
 const MAX_STROKE_PIXELS: usize = 1_000_000;
+const HEAL_FEATHER: f32 = 0.18;
 const TILE_EDGE: u32 = 64;
 pub(crate) const MAX_RADIUS: f32 = 0.1;
 
@@ -32,11 +35,20 @@ pub(crate) struct HealingStroke {
     // Fraction of the shorter source edge.
     radius: f32,
     offset: [f32; 2],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    photo: Option<PhotoPatch>,
 }
 
 impl HealingStroke {
+    pub(crate) fn copies_photo(&self) -> bool {
+        self.photo.is_some()
+    }
+
     pub fn validate(&self) -> Result<()> {
         validate_brush(&self.points, self.radius)?;
+        if let Some(photo) = &self.photo {
+            return photo.validate(self.offset);
+        }
         ensure!(
             self.offset.iter().all(|v| (-1.0..=1.0).contains(v)) && self.offset != [0.0; 2],
             "Invalid healing source offset."
@@ -75,14 +87,14 @@ struct Mark {
     opacity: u8,
 }
 
-fn brush_marks(points: &[[f32; 2]], radius: f32, width: u32, height: u32) -> Result<Vec<Mark>> {
+fn brush_marks(points: &[[f32; 2]], radius: f32, width: u32, height: u32, feather: f32) -> Result<Vec<Mark>> {
     let radius = (radius * width.min(height) as f32).max(1.0);
     let points: Vec<_> = points
         .iter()
         .map(|&[u, v]| [u * width as f32 - 0.5, v * height as f32 - 0.5])
         .collect();
     let mut marks = HashMap::<(u32, u32), u8>::new();
-    let fade = (radius * 0.18).max(0.75);
+    let fade = (radius * feather).max(0.75);
     // Subdivide long segments so a diagonal across the frame visits local boxes.
     let stride = radius.max(4.0);
     let mut paint_segment = |a: [f32; 2], b: [f32; 2]| -> Result<()> {
@@ -149,7 +161,7 @@ fn plan_stroke(
 ) -> Result<HealingStroke> {
     validate_brush(&points, radius)?;
     let (w, h) = fit_longest_edge(width, height, MATCH_EDGE);
-    let marks = brush_marks(&points, radius, w, h)?;
+    let marks = brush_marks(&points, radius, w, h, HEAL_FEATHER)?;
     let mut mask = GrayImage::new(w, h);
     let bounds = marks.iter().fold((w, 0, h, 0), |b, mark| {
         mask.get_pixel_mut(mark.x, mark.y)[0] = mark.opacity;
@@ -195,18 +207,24 @@ fn plan_stroke(
         points,
         radius,
         offset: [dx as f32 / w as f32, dy as f32 / h as f32],
+        photo: None,
     };
     stroke.validate()?;
     Ok(stroke)
 }
 
 fn render_stroke(
-    width: u32,
-    height: u32,
+    size: [u32; 2],
+    original_size: [u32; 2],
     read: impl Fn(u32, u32) -> [f32; 4] + Sync,
     stroke: &HealingStroke,
 ) -> Result<Vec<(Mark, [f32; 4])>> {
-    let marks = brush_marks(&stroke.points, stroke.radius, width, height)?;
+    let [width, height] = size;
+    let feather = stroke.photo.as_ref().map_or(HEAL_FEATHER, |photo| photo.feather);
+    let marks = brush_marks(&stroke.points, stroke.radius, width, height, feather)?;
+    if let Some(photo) = &stroke.photo {
+        return photo.render(size, original_size, stroke.offset, marks, read);
+    }
     let positions = marks.iter().map(|mark| (mark.y, mark.x)).collect();
     let dx = (stroke.offset[0] * width as f32).round() as i64;
     let dy = (stroke.offset[1] * height as f32).round() as i64;
@@ -246,9 +264,10 @@ pub(crate) fn apply_healing(
     mut check_cancel: impl FnMut() -> Result<()>,
 ) -> Result<()> {
     let index = |x: u32, y: u32| y as usize * width as usize + x as usize;
+    let size = [width, height];
     for stroke in strokes {
         check_cancel()?;
-        let patch = render_stroke(width, height, |x, y| rgba[index(x, y)], stroke)?;
+        let patch = render_stroke(size, size, |x, y| rgba[index(x, y)], stroke)?;
         for (mark, color) in patch {
             rgba[index(mark.x, mark.y)] = color;
         }
@@ -269,6 +288,7 @@ impl<T> Tile<T> {
 }
 
 pub(crate) struct PreparedHealing {
+    pub(crate) copies_photo: bool,
     size: [u32; 2],
     format: wgpu::TextureFormat,
     tiles: Vec<Tile<u8>>,
@@ -277,6 +297,7 @@ pub(crate) struct PreparedHealing {
 impl PreparedHealing {
     pub(crate) fn new<T: bytemuck::Pod>(
         size: [u32; 2],
+        original_size: [u32; 2],
         format: wgpu::TextureFormat,
         strokes: &[HealingStroke],
         read: impl Fn(u32, u32) -> [f32; 4] + Sync,
@@ -290,7 +311,7 @@ impl PreparedHealing {
                     .get(&(x / TILE_EDGE, y / TILE_EDGE))
                     .map_or_else(|| read(x, y), |tile| tile.pixels[tile.index(x, y)])
             };
-            for (mark, color) in render_stroke(width, height, patched_read, stroke)? {
+            for (mark, color) in render_stroke(size, original_size, patched_read, stroke)? {
                 let key = (mark.x / TILE_EDGE, mark.y / TILE_EDGE);
                 let tile = tiles.entry(key).or_insert_with(|| {
                     let (left, top) = (key.0 * TILE_EDGE, key.1 * TILE_EDGE);
@@ -322,6 +343,7 @@ impl PreparedHealing {
             })
             .collect();
         Ok(Self {
+            copies_photo: strokes.iter().any(HealingStroke::copies_photo),
             size,
             format,
             tiles,
@@ -402,6 +424,20 @@ fn raw_pixel(raw: &RawFrame, x: u32, y: u32) -> [f32; 4] {
     raw.rgba[y as usize * raw.width as usize + x as usize].map(f16::to_f32)
 }
 
+fn mapped_points(
+    coordinates: SourceCoordinates,
+    points: Vec<[f32; 2]>,
+    radius: f32,
+) -> Result<Vec<[f32; 2]>> {
+    validate_brush(&points, radius)?;
+    let points: Vec<_> = points
+        .into_iter()
+        .filter_map(|uv| coordinates.normalized_at(uv))
+        .collect();
+    ensure!(!points.is_empty(), "Paint inside the photo.");
+    Ok(points)
+}
+
 fn displayed_stroke(
     coordinates: SourceCoordinates,
     points: Vec<[f32; 2]>,
@@ -410,15 +446,10 @@ fn displayed_stroke(
     original_size: [u32; 2],
     read: impl Fn(u32, u32) -> [f32; 4] + Sync,
 ) -> Result<HealingStroke> {
-    validate_brush(&points, radius)?;
-    let points: Vec<_> = points
-        .into_iter()
-        .filter_map(|uv| coordinates.normalized_at(uv))
-        .collect();
-    ensure!(!points.is_empty(), "Paint inside the photo.");
+    let points = mapped_points(coordinates, points, radius)?;
     let [width, height] = size;
     // The full-resolution export must be able to render the stroke as well.
-    brush_marks(&points, radius, original_size[0], original_size[1])?;
+    brush_marks(&points, radius, original_size[0], original_size[1], HEAL_FEATHER)?;
     plan_stroke(width, height, read, points, radius, 0)
 }
 
@@ -539,6 +570,7 @@ unsafe extern "C" fn heal_prepare_raw(
         let strokes = parse_healing(unsafe { ffi_string(recipe)? })?;
         let patch = PreparedHealing::new(
             [raw.width, raw.height],
+            [raw.width, raw.height],
             wgpu::TextureFormat::Rgba16Float,
             &strokes,
             |x, y| raw_pixel(raw, x, y),
@@ -557,6 +589,7 @@ unsafe extern "C" fn heal_prepare_bm3d(
         let strokes = parse_healing(unsafe { ffi_string(recipe)? })?;
         let patch = PreparedHealing::new(
             [frame.width, frame.height],
+            [frame.width, frame.height],
             wgpu::TextureFormat::Rgba16Float,
             &strokes,
             |x, y| frame.rgba[(y * frame.width + x) as usize].map(f16::to_f32),
@@ -574,7 +607,19 @@ unsafe extern "C" fn heal_prepare_raster(
     height: u32,
     recipe: *const c_char,
 ) -> *mut PreparedHealing {
+    unsafe { heal_prepare_raster_v2(rgba, length, &[width, height, width, height], recipe) }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn heal_prepare_raster_v2(
+    rgba: *const [u8; 4],
+    length: usize,
+    extents: *const [u32; 4],
+    recipe: *const c_char,
+) -> *mut PreparedHealing {
     ffi_result(std::ptr::null_mut(), || {
+        let &[width, height, source_width, source_height] =
+            unsafe { extents.as_ref() }.context("Invalid raster dimensions.")?;
         let rgba = unsafe { read_raster(rgba, length, width, height) }?;
         let strokes = parse_healing(unsafe { ffi_string(recipe)? })?;
         let encode = |[r, g, b, a]: [f32; 4]| {
@@ -583,6 +628,7 @@ unsafe extern "C" fn heal_prepare_raster(
         };
         let patch = PreparedHealing::new(
             [width, height],
+            [source_width, source_height],
             wgpu::TextureFormat::Rgba8UnormSrgb,
             &strokes,
             |x, y| raster_pixel(rgba, width, x, y),

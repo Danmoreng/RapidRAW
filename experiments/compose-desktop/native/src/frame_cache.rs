@@ -201,6 +201,7 @@ unsafe extern "C" fn bm3d_read_cached(
         };
         *cpu_fallback = i32::from(fallback);
         Ok(Box::into_raw(Box::new(DenoisedFrame {
+            photo_source: false,
             width: header.width,
             height: header.height,
             rgba,

@@ -21,7 +21,6 @@ use little_exif::ifd::ExifTagGroup;
 
 use crate::denoise::{Bm3dSettings, DEFAULT_BM3D_STRENGTH, DenoiseMethod};
 use crate::export_metadata::{ExportMetadata, is_cr3};
-use crate::healing::apply_healing;
 use crate::masks::{LocalWork, parse_work};
 use crate::lut::{SharedLuts, clone_luts};
 use crate::raw::{DecodeRequest, RawOptions, develop_file, ffi_result, ffi_string};
@@ -298,14 +297,6 @@ pub(crate) fn export(
         },
         ..Default::default()
     }))?;
-    apply_healing(
-        &mut source.rgba,
-        source.width,
-        source.height,
-        &work.healing,
-        check_cancel,
-    )
-    .context("Could not apply the healing strokes.")?;
     let hdr = matches!(options.format, FileFormat::HdrPng);
     let entry_point = if hdr { "hdr_export_main" } else { options.entry_point };
     let renderer = Renderer::new(&device, wgpu::TextureFormat::Rgba32Float, entry_point, luts);
@@ -317,7 +308,7 @@ pub(crate) fn export(
         source.raw,
         None,
     )?;
-    picture.upload(&queue, bytemuck::cast_slice(&source.rgba));
+    picture.upload_edited(&queue, &mut source.rgba, &work.healing, check_cancel)?;
     drop(source);
     renderer.set_local_masks(&queue, &picture, work.masks, None)?;
     renderer.update(

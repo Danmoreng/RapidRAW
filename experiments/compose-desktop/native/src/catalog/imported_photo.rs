@@ -10,14 +10,12 @@ use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 
 use crate::sidecar::{
-    ColorLabel, Flag, Sidecar, catalogue_recipe_version, clean_tags, from_compose, from_legacy,
+    ColorLabel, Flag, MAX_RECIPE_BYTES, Sidecar, catalogue_recipe_version, clean_tags, from_compose, from_legacy,
 };
 use crate::xmp_fields::{extract_xmp_label, extract_xmp_rating, extract_xmp_tags};
 
 use super::exif::PhotoExif;
 use super::inventory::{SidecarFile, SidecarFormat, VariantKey, photo_kind, resolve_relative};
-
-const MAX_RECIPE_BYTES: u64 = 32 * 1024 * 1024;
 
 pub(super) struct FileIdentity {
     pub bytes: i64,
@@ -279,7 +277,7 @@ fn import_variant(
             .filter(|tag| tag.accepted)
             .map(|tag| tag.label.as_str()),
     );
-    recipe.version = catalogue_recipe_version(recipe.edit, &recipe.masks);
+    recipe.version = catalogue_recipe_version(recipe.edit, &recipe.masks, &recipe.healing);
     ImportedVariant {
         copy_number,
         legacy_key,

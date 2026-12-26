@@ -56,7 +56,7 @@ impl TryFrom<RecipeData> for Sidecar {
         }
         masks::validate(&data.masks)?;
         Ok(Self {
-            version: catalogue_recipe_version(edit, &data.masks),
+            version: catalogue_recipe_version(edit, &data.masks, &data.healing),
             edit,
             rating: data.rating,
             flag,

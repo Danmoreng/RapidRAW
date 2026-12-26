@@ -48,7 +48,7 @@ internal fun BasicAdjustments(state: EditorState, photoViewport: Container, deve
         }
         if (developed != null) {
             HorizontalDivider(color = divider)
-            RawProfileMenu(state, developed.hasCanonProfiles, photoViewport)
+            RawProfileMenu(state, developed, photoViewport)
         }
         HorizontalDivider(color = divider)
         WhiteBalanceAdjustments(state, canPickOnRaw = developed != null)
@@ -153,22 +153,31 @@ private fun WhiteBalanceAdjustments(state: EditorState, canPickOnRaw: Boolean) {
 }
 
 @Composable
-private fun RawProfileMenu(state: EditorState, hasCanonProfiles: Boolean, photoViewport: Container) {
+private fun RawProfileMenu(state: EditorState, developed: DevelopedRaw, photoViewport: Container) {
     val stored = state.edit.rawProfile
-    val current = if (stored.canon && !hasCanonProfiles) RawProfile.Basic else stored
+    val missingCanon = stored.canon && !developed.hasCanonProfiles
+    val current = if (missingCanon) RawProfile.Basic else stored.matchedFrom ?: stored
+    val matched = stored.matchedFrom != null
     var expanded by remember(state.selected?.id) { mutableStateOf(false) }
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         Action("${current.label} ▾", { expanded = true }, description = "RAW profile, ${current.label}",
             modifier = Modifier.fillMaxWidth())
         EditorDropdown(expanded, { expanded = false }, photoViewport, Modifier.width(maxWidth)) {
             for (option in RawProfile.entries) {
-                if (option.canon && !hasCanonProfiles) continue
+                if (option.matchedFrom != null || (option.canon && !developed.hasCanonProfiles)) continue
                 EditorDropdownItem(option.label, selected = option == current) {
-                    state.setRawProfile(option)
+                    state.setRawProfile(option.withCameraMatch(matched && developed.hasCameraMatch))
                     expanded = false
                 }
             }
         }
     }
-    if (current != stored) Detail("Saved profile requires EOS R6 Mark III")
+    if (missingCanon) Detail("Saved profile requires EOS R6 Mark III")
+    if (!current.canon) {
+        CompactCheckOption(
+            "Match Camera", matched, { state.setRawProfile(current.withCameraMatch(it)) },
+            enabled = developed.hasCameraMatch || matched,
+        )
+        if (!developed.hasCameraMatch) Detail("No usable camera preview. Showing ${current.label}.")
+    }
 }

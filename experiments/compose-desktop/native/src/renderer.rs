@@ -3,6 +3,7 @@ use std::{cell::{Cell, RefCell}, sync::Arc};
 use anyhow::{Context, Result, ensure};
 
 use crate::color_edits::{COLOR_RANGES, CURVE_SAMPLES, curves_default, mixer_default};
+use crate::decode::camera_match::{CameraMatch, CameraMatchSettings};
 use crate::decode::white_balance::{WhiteBalance, adaptation_log_gains, rgb_to_lms};
 use crate::global_adjustments::estimate_airlight;
 use crate::healing::PreparedHealing;
@@ -33,6 +34,8 @@ pub(crate) struct SourceColor {
     pub white_balance: WhiteBalance,
     pub baseline: f32,
     pub canon_r6m3: bool,
+    #[serde(default)]
+    pub camera_match: Option<CameraMatch>,
     pub lens: Option<LensProfile>,
     #[serde(default)]
     pub lens_tca_applied: bool,
@@ -65,8 +68,9 @@ pub(crate) fn photo_shader(device: &wgpu::Device) -> wgpu::ShaderModule {
     let rgb_lms = rgb_to_lms();
     let gamut = compression_uniform(&OutputTransform::srgb(true).compression);
     let source = with_shader_prelude(&format!(
-        "{}{}\nconst WB_RGB_TO_LMS = {};\nconst WB_LMS_TO_RGB = {};\nconst OUTPUT_GAMUT = vec4f({:?}, {:?}, {:?}, {:?});\nconst CURVE_SAMPLES = {}u;\nconst HDR_EXPORT_HEADROOM: f32 = {HDR_EXPORT_HEADROOM:?};\n{}{}{}{}{}{}{}{}{}{}{}",
+        "{}{}{}\nconst WB_RGB_TO_LMS = {};\nconst WB_LMS_TO_RGB = {};\nconst OUTPUT_GAMUT = vec4f({:?}, {:?}, {:?}, {:?});\nconst CURVE_SAMPLES = {}u;\nconst HDR_EXPORT_HEADROOM: f32 = {HDR_EXPORT_HEADROOM:?};\n{}{}{}{}{}{}{}{}{}{}{}",
         crate::render::agx::agx().shader_constants(),
+        crate::decode::camera_match::shader_constants(),
         crate::render::hdr::shader_constants(),
         wgsl_mat3(rgb_lms),
         wgsl_mat3(rgb_lms.inverse()),
@@ -205,6 +209,7 @@ pub(crate) struct Picture {
     bindings: wgpu::BindGroup,
     healed: Option<HealedPicture>,
     pub color: Option<SourceColor>,
+    camera: Option<[CameraMatchSettings; 2]>,
     lens: Option<LensWarp>,
     airlight: [f32; 4],
 }
@@ -228,7 +233,8 @@ const LUT_START: usize = MONOCHROME_START + crate::monochrome::Monochrome::GPU_W
 const LOCAL_START: usize = LUT_START + 8;
 const LOCAL_RANGES_START: usize = LOCAL_START + 4 + MAX_MASKS * 8;
 const CHROMATIC_CORRECTION_START: usize = LOCAL_RANGES_START + MAX_MASKS * 8;
-const PARAMETER_WORDS: usize = CHROMATIC_CORRECTION_START + 4;
+const CAMERA_START: usize = CHROMATIC_CORRECTION_START + 4;
+const PARAMETER_WORDS: usize = CAMERA_START + size_of::<CameraMatchSettings>() / size_of::<f32>();
 
 impl Renderer {
     fn parameter_buffer(device: &wgpu::Device) -> wgpu::Buffer {
@@ -486,6 +492,9 @@ impl Renderer {
             bindings,
             healed: None,
             color,
+            camera: color.and_then(|c| c.camera_match).map(|look| {
+                [false, true].map(|agx| CameraMatchSettings::new(&look, agx))
+            }),
             airlight: [0.4, 0.4, 0.4, 0.0],
             lens: color
                 .and_then(|color| color.lens)
@@ -594,6 +603,7 @@ impl Renderer {
             white_balance: WhiteBalance::reference(),
             baseline: 0.0,
             canon_r6m3: false,
+            camera_match: None,
             lens: None,
             lens_tca_applied: false,
         });
@@ -604,7 +614,11 @@ impl Renderer {
         let [pan_x, pan_y] = viewing.pan;
         let [left, top, right, bottom] = edit.crop;
         let [draft_left, draft_top, draft_right, draft_bottom] = viewing.draft;
-        let profile = if edit.raw_profile.is_some() && !source.canon_r6m3 {
+        let matched = source.camera_match.filter(|_| edit.matches_camera());
+        let baseline = matched.map_or(source.baseline, |look| look.color(edit.agx).exposure);
+        let profile = if edit.matches_camera() {
+            u8::from(edit.agx) as f32
+        } else if edit.raw_profile.is_some() && !source.canon_r6m3 {
             0.0
         } else {
             edit.profile_code()
@@ -634,7 +648,7 @@ impl Renderer {
             red,
             green,
             blue,
-            source.baseline,
+            baseline,
             mode as f32,
             f32::from(viewing.grid),
             u8::from(viewing.monitor) as f32,
@@ -748,12 +762,16 @@ impl Renderer {
             values[start + 4..start + 8].copy_from_slice(&luminance);
         }
         // Match the original RapidRAW manual CA scale: ±100 shifts by ±1% of the radius.
-        values[CHROMATIC_CORRECTION_START..].copy_from_slice(&[
+        values[CHROMATIC_CORRECTION_START..CAMERA_START].copy_from_slice(&[
             edit.chromatic_aberration_red_cyan / 10_000.0,
             edit.chromatic_aberration_blue_yellow / 10_000.0,
             edit.defringe_purple / 100.0,
             edit.defringe_green / 100.0,
         ]);
+        if edit.matches_camera() && let Some(camera) = &picture.camera {
+            let settings = &camera[usize::from(edit.agx)];
+            values[CAMERA_START..].copy_from_slice(bytemuck::cast_slice(std::slice::from_ref(settings)));
+        }
         queue.write_buffer(&self.parameters, 0, bytemuck::cast_slice(&values));
     }
 

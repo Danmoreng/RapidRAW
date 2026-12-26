@@ -24,7 +24,7 @@ use crate::export_metadata::{ExportMetadata, is_cr3};
 use crate::healing::apply_healing;
 use crate::masks::{LocalWork, parse_work};
 use crate::lut::{SharedLuts, clone_luts};
-use crate::raw::{DecodeRequest, develop_file, ffi_result, ffi_string};
+use crate::raw::{DecodeRequest, RawOptions, develop_file, ffi_result, ffi_string};
 use crate::recipe::Edit;
 use crate::render::color_space::{OutputColorSpace, srgb_decode, srgb_encode};
 use crate::render::hdr::{REFERENCE_WHITE_NITS, pq_from_nits};
@@ -38,9 +38,9 @@ pub(crate) struct ExportSource {
     pub raw: Option<SourceColor>,
 }
 
-pub(crate) fn load_source(path: &Path, cancel: Option<(DecodeRequest, usize)>, lens_ca: bool) -> Result<ExportSource> {
+pub(crate) fn load_source(path: &Path, cancel: Option<(DecodeRequest, usize)>, options: RawOptions) -> Result<ExportSource> {
     if is_cr3(path) {
-        let (decoded, color, _) = develop_file(path, cancel, lens_ca)?;
+        let (decoded, color, _) = develop_file(path, cancel, options)?;
         let (width, height) = decoded.dimensions();
         let rgba = decoded
             .as_raw()
@@ -253,7 +253,7 @@ pub(crate) fn export(
     let _ready_lut = edit.lut.prepare(luts.as_ref())?;
     let source_path = source;
     let mut source =
-        load_source(source_path, cancel.clone(), edit.uses_lens_ca()).context("Could not load the export source.")?;
+        load_source(source_path, cancel.clone(), edit.raw_options()).context("Could not load the export source.")?;
     let (width, height) = edit.output_size(source.width, source.height);
     let denoise = if edit.bm3d.is_off() {
         Bm3dSettings { method: options.denoise, strength: DEFAULT_BM3D_STRENGTH }

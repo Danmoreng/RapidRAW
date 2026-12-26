@@ -37,6 +37,7 @@ struct Parameters {
     local_layers: array<vec4f, 16>, // tone and color settings in pairs
     local_ranges: array<vec4f, 16>, // color and luminance sample UV, tolerance, enabled
     chromatic_correction: vec4f, // red/cyan and blue/yellow shifts, purple and green defringe strengths
+    camera_match: CameraMatchSettings,
 }
 
 @group(0) @binding(0) var<uniform> settings: Parameters;
@@ -406,7 +407,18 @@ fn get_luma(color: vec3f) -> f32 {
     return dot(color, LUMA_COEFF);
 }
 
+fn camera_curve_value(knot: u32) -> f32 {
+    return settings.camera_match.curve[knot / 4u][knot % 4u];
+}
+
+fn matched_display_linear(scene: vec3f, headroom: f32) -> vec3f {
+    return srgb_to_linear(camera_transform(scene, settings.camera_match, settings.flags.w == 1.0, headroom));
+}
+
 fn raw_display_linear(color: vec3f) -> vec3f {
+    if settings.camera_match.enabled == 1u {
+        return matched_display_linear(color, 1.0);
+    }
     if settings.flags.w > 0.0 {
         return agx_working_linear(color, 1.0);
     }
@@ -589,10 +601,13 @@ fn edited_pixel_at_stage(uv: vec2f, profile_input: bool, headroom: f32) -> vec4f
         let high = settings.monochrome_mix[1];
         let offsets = array(low.x, low.y, low.z, low.w, high.x, high.y, high.z, high.w);
         adjusted = monochrome_mix(adjusted, settings.monochrome_weights.xyz, offsets);
-    } else {
-        if settings.finish.w > 0.0 {
-            adjusted = mix_working_color(adjusted, settings.mixer);
-        }
+    } else if settings.finish.w > 0.0 {
+        adjusted = mix_working_color(adjusted, settings.mixer);
+    }
+    if settings.camera_match.enabled == 1u && camera_is_grey(settings.camera_match.matrix) {
+        adjusted = settings.camera_match.matrix * adjusted;
+    }
+    if settings.monochrome_weights.w == 0.0 {
         adjusted = apply_color_grading(
             adjusted, settings.grading[0], settings.grading[1], settings.grading[2], settings.grading[3],
             settings.grading_controls.x, settings.grading_controls.y,
@@ -607,7 +622,9 @@ fn edited_pixel_at_stage(uv: vec2f, profile_input: bool, headroom: f32) -> vec4f
         // use their sRGB look on the base rendition and retain the highlight gain.
         var extended = adjusted;
         if raw {
-            if settings.flags.w == 1.0 {
+            if settings.camera_match.enabled == 1u {
+                extended = matched_display_linear(adjusted, headroom);
+            } else if settings.flags.w == 1.0 {
                 extended = agx_working_linear(adjusted, headroom);
             } else {
                 let base = srgb_to_linear(basic_raw_curve(max(adjusted, vec3f(0.0))));

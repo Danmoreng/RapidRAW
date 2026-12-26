@@ -24,7 +24,7 @@ Measured on 30 November 2026 using Compose `41f1a494` and the official RapidRAW 
 - **Editor layout.** Resizable sidebars and filmstrip, with the histogram above the tools. The Basic tab groups the color and black-and-white treatment, profile, white balance, tone and presence adjustments. Sliders show colored scales and editable numbers. Crop dimensions, preset controls and mask renaming live in the sidebars. Status toasts float over the workspace, and the grid menu includes plain and subdivided thirds, golden ratio lines and golden spirals.
 - **Editing and reopening.** The disk cache reuses recent developed RAW and BM3D results across launches. Undo and Redo can switch between completed BM3D strengths retained in memory. The editor also exposes optional NIND denoising and automatic sky masks.
 - **Local catalogue and search.** Browse folders directly or use a SQLite catalogue with albums, virtual copies and batch metadata editing. Optional EmbeddingGemma 2 search runs locally and supports text queries and similar-photo search. [Model precision measurements](experiments/compose-desktop/EMBEDDING-PRECISION.md)
-- **Canon workflow and output.** EOS R6 Mark III RAW files offer experimental Canon Standard and Neutral approximations and can be compared with matching camera JPEGs. Export includes tagged SDR formats and 16-bit HDR PNG in BT.2100 PQ.
+- **Canon workflow and output.** For CR3 files, [Match Camera](experiments/compose-desktop/README.md#match-camera) uses the embedded JPEG to guide the look of the developed RAW. EOS R6 Mark III files also offer experimental Canon Standard and Neutral approximations. Export includes tagged SDR formats and 16-bit HDR PNG in BT.2100 PQ.
 
 ---
 

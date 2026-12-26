@@ -152,20 +152,28 @@ pub(crate) fn read_lens_metadata(source: &RawSource) -> rawler::Result<(bool, Le
     Ok((canon_r6m3, LensInspection::from_metadata(&metadata, measured)))
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct RawOptions {
+    pub lens_ca: bool,
+    pub match_camera: bool,
+}
+
 pub(crate) fn develop_file(
     path: &Path,
     cancel: Option<(DecodeRequest, usize)>,
-    lens_ca: bool,
+    options: RawOptions,
 ) -> Result<(image::Rgb32FImage, SourceColor, LensInspection)> {
     let bytes = fs::read(path).context("Could not read RAW source.")?;
     let (canon_r6m3, lens) = catch_unwind(AssertUnwindSafe(|| {
         let source = RawSource::new_from_slice(&bytes);
         read_lens_metadata(&source)
     })).ok().and_then(Result::ok).unwrap_or_default();
-    let early_tca = lens.profile.filter(|_| lens_ca).and_then(|profile| {
+    let early_tca = lens.profile.filter(|_| options.lens_ca).and_then(|profile| {
         Some(LensTca { terms: profile.tca?, radial_scale: profile.distortion_scale })
     });
-    let (developed, lens_tca_applied) = develop_raw_image_with_lens_tca(&bytes, false, 0.5, true, false, cancel, early_tca)
+    let (developed, lens_tca_applied) = develop_raw_image_with_lens_tca(
+        &bytes, false, 0.5, true, options.match_camera, cancel, early_tca,
+    )
         .context("RapidRAW could not develop the RAW sensor data.")?;
     let as_shot = catch_unwind(AssertUnwindSafe(|| read_as_shot(&bytes)))
         .ok()
@@ -179,6 +187,7 @@ pub(crate) fn develop_file(
         developed.image.into_rgb32f(),
         SourceColor {
             white_balance: as_shot.white_balance,
+            camera_match: developed.camera_match,
             baseline,
             canon_r6m3,
             lens: lens.profile,
@@ -190,7 +199,7 @@ pub(crate) fn develop_file(
 
 pub(crate) fn read_sensor(path: &Path, cancel: Option<(DecodeRequest, usize)>, lens_ca: bool) -> Result<RawFrame> {
     let start = Instant::now();
-    let (buffer, color, lens) = develop_file(path, cancel.clone(), lens_ca)?;
+    let (buffer, color, lens) = develop_file(path, cancel.clone(), RawOptions { lens_ca, match_camera: true })?;
     let cancelled = || {
         cancel
             .as_ref()
@@ -283,6 +292,11 @@ unsafe extern "C" fn raw_width(frame: *const RawFrame) -> c_int {
 #[unsafe(no_mangle)]
 unsafe extern "C" fn raw_height(frame: *const RawFrame) -> c_int {
     unsafe { &*frame }.height as c_int
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn raw_has_camera_match(frame: &RawFrame) -> c_int {
+    i32::from(frame.color.camera_match.is_some())
 }
 
 #[unsafe(no_mangle)]

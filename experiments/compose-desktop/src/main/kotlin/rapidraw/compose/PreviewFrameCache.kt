@@ -15,7 +15,7 @@ import java.util.concurrent.TimeUnit
 internal data class Bm3dCacheKey(val source: ImageSourceStamp, val settings: Bm3dSettings, val mode: ProcessingMode, val lensCa: Boolean)
 
 // Match the sensor development version across preview, denoise and edited thumbnails.
-internal const val RAW_DEVELOPMENT_CACHE_SUFFIX = "\nraw-development-v3"
+internal const val RAW_DEVELOPMENT_CACHE_SUFFIX = "\nraw-development-v4"
 
 private data class RawCacheKey(val stamp: ImageSourceStamp, val lensCa: Boolean)
 

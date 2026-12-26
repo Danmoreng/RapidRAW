@@ -171,13 +171,13 @@ pub(super) fn read(
     let mut next_copy = by_compose.last_key_value().map_or(0, |(last, _)| *last);
     let mut variants: Vec<_> = by_compose
         .into_iter()
-        .map(|(copy, sources)| import_variant(copy, None, sources))
+        .map(|(copy, sources)| import_variant(copy, None, sources, kind == "cr3"))
         .collect();
     for (key, sources) in by_legacy {
         next_copy = next_copy
             .checked_add(1)
             .context("Too many virtual copies.")?;
-        variants.push(import_variant(next_copy, Some(key), sources));
+        variants.push(import_variant(next_copy, Some(key), sources, kind == "cr3"));
     }
     let (parent, filename) = relative_path
         .rsplit_once('/')
@@ -197,6 +197,7 @@ fn import_variant(
     copy_number: u32,
     legacy_key: Option<String>,
     mut sources: Vec<ArchivedSidecar>,
+    raw: bool,
 ) -> ImportedVariant {
     // Compose supplies all fields when present. The upstream recipe takes precedence over XMP.
     let selected = sources
@@ -215,7 +216,7 @@ fn import_variant(
         source.selected_recipe = true;
         let parsed = match source.format {
             SidecarFormat::Compose => from_compose(&source.payload),
-            SidecarFormat::Rapidraw => from_legacy(&source.payload),
+            SidecarFormat::Rapidraw => from_legacy(&source.payload, raw),
             SidecarFormat::Xmp => unreachable!("XMP does not describe a develop recipe"),
         };
         match parsed {

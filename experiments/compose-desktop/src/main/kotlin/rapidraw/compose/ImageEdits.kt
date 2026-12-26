@@ -30,11 +30,20 @@ internal data class CropDraft(val crop: Crop, val angle: Float, val turns: Int, 
         perspective = perspective)
 }
 
-internal enum class RawProfile(val code: Float, val label: String, val canon: Boolean = false) {
+internal enum class RawProfile(
+    val code: Float, val label: String, val canon: Boolean = false, val matchedFrom: RawProfile? = null,
+) {
     Basic(0f, "RapidRAW Basic"),
     AgX(1f, "RapidRAW AgX"),
     CanonStandard(2f, "Canon Standard", canon = true),
     CanonNeutral(3f, "Canon Neutral", canon = true),
+    CameraBasic(4f, "Match Camera · Basic", matchedFrom = Basic),
+    CameraAgX(5f, "Match Camera · AgX", matchedFrom = AgX);
+
+    fun withCameraMatch(enabled: Boolean): RawProfile {
+        val base = matchedFrom ?: this
+        return if (enabled) entries.firstOrNull { it.matchedFrom == base } ?: base else base
+    }
 }
 
 internal data class CurvePoint(val x: Float, val y: Float)

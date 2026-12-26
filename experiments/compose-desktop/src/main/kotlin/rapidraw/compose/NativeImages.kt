@@ -103,6 +103,7 @@ interface PreviewLibrary : Library {
     fun raw_width(frame: Pointer): Int
     fun raw_height(frame: Pointer): Int
     fun raw_has_canon_profiles(frame: Pointer): Int
+    fun raw_has_camera_match(frame: Pointer): Int
     fun raw_lens_name(frame: Pointer): String
     fun raw_lens_info(frame: Pointer, values: FloatArray): Int
     fun raw_lens_calibration_focal(frame: Pointer): Float
@@ -186,6 +187,7 @@ internal class DevelopedRaw(
     override val width: Int = nativeImages.raw_width(frame)
     override val height: Int = nativeImages.raw_height(frame)
     val hasCanonProfiles: Boolean = nativeImages.raw_has_canon_profiles(frame) != 0
+    val hasCameraMatch: Boolean = nativeImages.raw_has_camera_match(frame) != 0
     val lens: LensInfo = run {
         val values = FloatArray(3)
         val available = nativeImages.raw_lens_info(frame, values)

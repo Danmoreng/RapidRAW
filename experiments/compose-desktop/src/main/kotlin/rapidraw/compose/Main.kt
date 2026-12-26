@@ -2493,6 +2493,7 @@ internal class EditorState(
         val developed = pixels as? DevelopedRaw ?: return
         val active = session ?: return
         if (!canAdjust || (profile.canon && !developed.hasCanonProfiles)) return
+        if (profile.matchedFrom != null && !developed.hasCameraMatch) return
         active.replace(active.current.copy(edit = edit.copy(rawProfile = profile)))
         refreshViewport()
     }

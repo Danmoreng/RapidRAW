@@ -91,6 +91,14 @@ Export uses the photo's applied BM3D strength on the full-resolution source befo
 
 For diagnostics, `gradle run --args=--test-pattern` opens the synthetic GPU target. Set `RAPIDRAW_COMPOSE_TRACE=1` to log texture uploads and presented frames. Set `RAPIDRAW_VULKAN_DIAGNOSTICS=1` to trace the start and completion of GPU uploads, surface acquisition, draw submission, presentation, and histogram calls. The last started operation can help locate a stalled call.
 
+### Match Camera
+
+Open a CR3 and choose **RapidRAW Basic** or **RapidRAW AgX** in **Basic**. Enable **Match Camera** below the RAW profile menu to bring the developed sensor image closer to the camera's embedded JPEG. You can switch between Basic and AgX with the option enabled. Each uses its own fitted exposure and color correction. Basic also uses a fitted tone curve. The JPEG serves as a reference only. The result is an approximation and can differ from Canon's processing.
+
+The option starts off for new photos. Choosing Canon Standard or Canon Neutral replaces the match. If no usable embedded preview is available, the editor shows the selected base profile and reports the missing preview. A saved match can still be switched off. When you copy the RAW profile to another CR3, the editor uses that photo's own preview.
+
+Compose reads the `cameraMatch` and `toneMapper` selection from a RapidRAW `.rrdata` file when importing a matched CR3 without a Compose edit. It leaves the original file alone. A Compose sidecar with Match Camera enabled uses version 24 and a matched preset uses version 13. Older Compose builds cannot open these versions. Turn off Match Camera and save again before moving an edit back to an older build.
+
 ### Lensfun profile corrections
 
 For supported sensor RAWs, **Optics → Lens correction → Chromatic aberration** uses the bundled Lensfun data on linear camera RGB immediately after demosaicing. The shared renderer skips that correction once the source has been corrected. The preview develops the selected variant in the background when the switch changes and caches both versions separately. Export uses the same development path.

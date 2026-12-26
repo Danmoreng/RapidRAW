@@ -7,13 +7,16 @@ use crate::lens;
 use crate::lut::ColorLut;
 use crate::monochrome::Monochrome;
 use crate::perspective::PerspectiveGuides;
+use crate::raw::RawOptions;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub(crate) enum CanonProfile {
+pub(crate) enum RawProfile {
     #[serde(rename = "canon_r6m3_standard_v1")]
     Standard,
     #[serde(rename = "canon_r6m3_neutral_v1")]
     Neutral,
+    #[serde(rename = "match_camera")]
+    MatchCamera,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -108,7 +111,7 @@ pub(crate) struct Edit {
     pub dehaze: f32,
     pub agx: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub raw_profile: Option<CanonProfile>,
+    pub raw_profile: Option<RawProfile>,
     pub blacks: f32,
     pub saturation: f32,
     pub sharpening: f32,
@@ -207,8 +210,11 @@ impl Edit {
     // Older local recipes can carry the retired fourth lens flag.
     pub(crate) const LEGACY_LENS_FLAGS: u8 = lens::ALL | 0x08;
 
-    pub(crate) fn uses_lens_ca(self) -> bool {
-        self.lens_corrections & lens::CHROMATIC_ABERRATION != 0
+    pub(crate) fn raw_options(self) -> RawOptions {
+        RawOptions {
+            lens_ca: self.lens_corrections & lens::CHROMATIC_ABERRATION != 0,
+            match_camera: self.matches_camera(),
+        }
     }
 
     const BASE_LENGTH: usize = 18;
@@ -291,10 +297,15 @@ impl Edit {
         [self.whites, self.brightness, self.vibrance, self.clarity, self.structure, self.dehaze]
     }
 
+    pub(crate) fn matches_camera(self) -> bool {
+        self.raw_profile == Some(RawProfile::MatchCamera)
+    }
+
     pub fn profile_code(self) -> f32 {
         match self.raw_profile {
-            Some(CanonProfile::Standard) => 2.0,
-            Some(CanonProfile::Neutral) => 3.0,
+            Some(RawProfile::Standard) => 2.0,
+            Some(RawProfile::Neutral) => 3.0,
+            Some(RawProfile::MatchCamera) => 4.0 + u8::from(self.agx) as f32,
             None => u8::from(self.agx) as f32,
         }
     }
@@ -380,8 +391,9 @@ impl Edit {
         );
         let raw_profile = match profile_code {
             0.0 | 1.0 => None,
-            2.0 => Some(CanonProfile::Standard),
-            3.0 => Some(CanonProfile::Neutral),
+            2.0 => Some(RawProfile::Standard),
+            3.0 => Some(RawProfile::Neutral),
+            4.0 | 5.0 => Some(RawProfile::MatchCamera),
             _ => anyhow::bail!("Unknown RAW profile."),
         };
         ensure!(
@@ -447,7 +459,7 @@ impl Edit {
             clarity,
             structure,
             dehaze,
-            agx: profile_code == 1.0,
+            agx: matches!(profile_code, 1.0 | 5.0),
             raw_profile,
             blacks: blacks.clamp(-100.0, 100.0),
             saturation: saturation.clamp(-100.0, 100.0),

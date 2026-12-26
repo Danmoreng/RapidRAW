@@ -13,7 +13,7 @@ use crate::color_edits::{curves_default, mixer_default};
 use crate::healing::HealingStroke;
 use crate::masks::{self, LocalMask, LocalWork};
 use crate::raw::{ffi_result, ffi_string};
-use crate::recipe::Edit;
+use crate::recipe::{Edit, RawProfile};
 
 #[derive(Clone, Deserialize, Serialize)]
 pub(crate) struct Sidecar {
@@ -118,8 +118,12 @@ const DEFRINGE_VERSION: u32 = 19;
 const BM3D_VERSION: u32 = 20;
 const PHOTO_AI_VERSION: u32 = 21;
 const LENS_ADJUSTMENT_VERSION: u32 = 23;
+const CAMERA_MATCH_VERSION: u32 = 24;
+
 pub(crate) fn catalogue_recipe_version(edit: Edit, masks: &[LocalMask]) -> u32 {
-    if edit.has_lens_adjustments() {
+    if edit.matches_camera() {
+        CAMERA_MATCH_VERSION
+    } else if edit.has_lens_adjustments() {
         LENS_ADJUSTMENT_VERSION
     } else if edit.bm3d.method == crate::denoise::DenoiseMethod::Nind || masks.iter().any(LocalMask::uses_sky_mask) {
         PHOTO_AI_VERSION
@@ -172,7 +176,8 @@ pub(crate) fn from_compose(bytes: &[u8]) -> Result<Sidecar> {
     let mut sidecar: Sidecar =
         serde_json::from_slice(bytes).context("Compose sidecar is damaged.")?;
     ensure!(
-        (BASE_VERSION..=LENS_ADJUSTMENT_VERSION).contains(&sidecar.version)
+        (BASE_VERSION..=CAMERA_MATCH_VERSION).contains(&sidecar.version)
+            && (sidecar.version >= CAMERA_MATCH_VERSION || !sidecar.edit.matches_camera())
             && (sidecar.version >= LENS_ADJUSTMENT_VERSION || !sidecar.edit.has_lens_adjustments())
             && (sidecar.version >= PHOTO_AI_VERSION || (sidecar.edit.bm3d.method != crate::denoise::DenoiseMethod::Nind
                 && !sidecar.masks.iter().any(LocalMask::uses_sky_mask)))
@@ -237,18 +242,21 @@ mod tests {
 fn legacy(path: &Path) -> Result<Option<Sidecar>> {
     read_optional(&sibling(path, ".rrdata"))?
         .as_deref()
-        .map(from_legacy)
+        .map(|bytes| from_legacy(bytes, crate::export_metadata::is_cr3(path)))
         .transpose()
 }
 
-pub(crate) fn from_legacy(bytes: &[u8]) -> Result<Sidecar> {
+pub(crate) fn from_legacy(bytes: &[u8], raw: bool) -> Result<Sidecar> {
     let data: Value = serde_json::from_slice(bytes).context("RapidRAW sidecar is damaged.")?;
     let floats = &data["adjustments"];
     let number = |name: &str| floats[name].as_f64().unwrap_or_default() as f32;
+    let matched = raw && floats["cameraMatch"] == true;
     // RapidRAW's exposure UI uses 0.8 input units per EV. Geometry and other
     // adjustments stay in the legacy file until their processing is shared.
     let edit = Edit {
         exposure: number("exposure") / 0.8,
+        raw_profile: matched.then_some(RawProfile::MatchCamera),
+        agx: matched && floats["toneMapper"] == "agx",
         temperature: number("temperature"),
         tint: number("tint"),
         ..Edit::default()
@@ -263,7 +271,7 @@ pub(crate) fn from_legacy(bytes: &[u8]) -> Result<Sidecar> {
         .filter_map(|tag| tag.strip_prefix("color:"))
         .find_map(|name| ColorLabel::deserialize(Value::String(name.to_owned())).ok());
     Ok(Sidecar {
-        version: BASE_VERSION,
+        version: if matched { CAMERA_MATCH_VERSION } else { BASE_VERSION },
         edit: Edit::from_values(edit.values())?,
         rating: data["rating"].as_u64().unwrap_or(0).min(5) as u8,
         flag: match data["flag"].as_str() {
@@ -361,7 +369,7 @@ fn save(
         None => base_work,
     };
     let sidecar = Sidecar {
-        version: if edit.has_lens_adjustments() || !edit.bm3d.is_off()
+        version: if edit.matches_camera() || edit.has_lens_adjustments() || !edit.bm3d.is_off()
             || edit.has_defringe() || edit.has_manual_ca() || !masks.is_empty() {
             catalogue_recipe_version(edit, &masks)
         } else if !edit.lut.is_default() {

@@ -13,8 +13,8 @@ use crate::export_metadata::{ExportMetadata, is_cr3};
 use crate::lens::{ALL, CHROMATIC_ABERRATION, DISTORTION};
 use crate::lut::LutStore;
 use crate::masks::{LocalWork, parse_work};
-use crate::raw::develop_file;
-use crate::recipe::{CanonProfile, Edit};
+use crate::raw::{RawOptions, develop_file};
+use crate::recipe::{Edit, RawProfile};
 use crate::render::color_space::OutputColorSpace;
 use crate::scope_capture::{Request, capture_path};
 
@@ -34,7 +34,9 @@ pub fn optics(source: &Path, output: &Path, stage: &str, corrections: &str) -> R
         ensure!(!output.exists(), "The output file already exists.");
         let parent = output.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
         let mut file = tempfile::NamedTempFile::new_in(parent)?;
-        let (image, color, lens) = develop_file(source, None, corrections == "ca")?;
+        let (image, color, lens) = develop_file(source, None, RawOptions {
+            lens_ca: corrections == "ca", match_camera: false,
+        })?;
         let (width, height) = image.dimensions();
         tiff::encoder::TiffEncoder::new(file.as_file_mut())?
             .write_image::<tiff::encoder::colortype::RGB32Float>(width, height, image.as_raw())?;
@@ -113,9 +115,11 @@ pub fn render(
     );
     let (agx, raw_profile) = match profile {
         "basic" => (false, None),
+        "match-camera" => (false, Some(RawProfile::MatchCamera)),
+        "match-camera-agx" => (true, Some(RawProfile::MatchCamera)),
         "agx" | "agx-profile-input" => (true, None),
-        "standard-v1" => (true, Some(CanonProfile::Standard)),
-        "neutral-v1" => (true, Some(CanonProfile::Neutral)),
+        "standard-v1" => (true, Some(RawProfile::Standard)),
+        "neutral-v1" => (true, Some(RawProfile::Neutral)),
         _ => bail!("Unknown calibration profile: {profile}"),
     };
     let mut edit = Edit {
@@ -166,6 +170,7 @@ pub fn render(
             "tint": color.white_balance.tint,
         })),
         "baseline_ev": color.map(|color| color.baseline),
+        "camera_match": color.and_then(|color| color.camera_match),
         "canon_profiles_applicable": color.is_some_and(|color| color.canon_r6m3),
         "lut_stage": lut.map(|_| "display_srgb_creative_lut"),
         "profile_input": profile_input,

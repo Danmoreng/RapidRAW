@@ -18,7 +18,7 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::export::{ExportSource, load_source};
-use crate::raw::{DecodeRequest, ffi_result, ffi_string};
+use crate::raw::{DecodeRequest, RawOptions, ffi_result, ffi_string};
 use crate::renderer::{SourceColor, vulkan_instance};
 
 #[allow(dead_code)]
@@ -347,7 +347,7 @@ unsafe fn denoise_preview(
         let mut source = load_source(
             Path::new(unsafe { ffi_string(path)? }),
             Some((Arc::clone(&request.cancel), 0)),
-            lens_ca,
+            RawOptions { lens_ca, match_camera: false },
         )?;
         request.check()?;
         ensure!(

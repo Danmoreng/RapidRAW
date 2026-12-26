@@ -19,7 +19,7 @@ use crate::{
 };
 
 // Bump this when RAW development, BM3D output or the frame encoding changes.
-const MAGIC: &[u8; 8] = b"RRFP16\0\x01";
+const MAGIC: &[u8; 8] = b"RRFP16\0\x02";
 const MAX_HEADER: usize = 16 * 1024;
 const MAX_PIXELS: usize = 512 * 1024 * 1024 / size_of::<[f16; 4]>();
 

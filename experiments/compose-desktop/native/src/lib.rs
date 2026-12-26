@@ -758,6 +758,7 @@ unsafe extern "C" fn preview_upload_bm3d(
             let color = frame.color.map(|mut color| {
                 if let Some(raw) = preview.picture.color {
                     color.lens = raw.lens;
+                    color.camera_match = raw.camera_match;
                 }
                 color
             });

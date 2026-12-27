@@ -5,7 +5,9 @@ import com.sun.jna.Platform
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.Properties
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -47,10 +49,15 @@ internal data class SemanticConfiguration(
 internal data class CatalogFilters(
     val folder: Path?, val rating: Int, val flags: FlagFilter, val label: PhotoColorLabel?, val capture: CaptureMetadata,
     val album: Long? = null,
+    val people: Set<Long> = emptySet(), val confirmedOnly: Boolean = false,
 ) {
     fun wire() = buildJsonObject {
         folder?.let { put("folder", it.toString()) }
         album?.let { put("album", it) }
+        if (people.isNotEmpty()) {
+            put("people", JsonArray(people.map(::JsonPrimitive)))
+            put("confirmed_only", confirmedOnly)
+        }
         put("minimum_rating", rating)
         when (flags) {
             FlagFilter.Picks -> put("flag", PhotoFlag.Pick.ordinal)

@@ -22,7 +22,10 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
-internal data class SeriesFace(val x: Float, val y: Float, val size: Float, val openness: Float, val closed: Boolean)
+internal data class SeriesFace(
+    val x: Float, val y: Float, val size: Float, val openness: Float, val closed: Boolean,
+    val person: Long? = null, val confirmed: Boolean = false,
+)
 
 internal class SeriesShot(
     val photo: Photo,
@@ -38,6 +41,7 @@ internal class SeriesReview(
     val photos: List<Photo>,
     val fromCatalogue: Boolean,
     val models: Path?,
+    private val people: PeopleBrowser? = null,
 ) {
     var shots by mutableStateOf<List<SeriesShot>>(emptyList())
         private set
@@ -86,7 +90,46 @@ internal class SeriesReview(
         finish()
     }
 
+    private fun alignPeople() {
+        if (people == null) return
+        val known = people.groups.filter { it.count > 1 || it.name != null }.mapTo(hashSetOf(), PersonGroup::id)
+        val complete = groups.filterValues { series ->
+            series.all { shot -> shot.faces.isNotEmpty() && shot.faces.all { it.person in known } }
+        }
+        val slots = mutableMapOf<Pair<Int, Set<Long?>>, Pair<Int, List<Long?>>>()
+        val oldGroup = group
+        val first = shots.firstOrNull { it.group == oldGroup }
+        shots = shots.map { shot ->
+            val ids = if (shot.group in complete) shot.faces.map(SeriesFace::person) else emptyList()
+            val (number, order) = slots.getOrPut(shot.group to ids.toSet()) { slots.size to ids }
+            if (shot === first) group = number
+            val aligned = if (ids == order) shot.faces else order.map { shot.faces[ids.indexOf(it)] }
+            SeriesShot(shot.photo, number, shot.score, aligned, shot.jpeg)
+        }
+    }
+
+    private suspend fun associate(shot: SeriesShot): SeriesShot {
+        val variant = shot.photo.catalogVersion?.variant ?: return shot
+        val index = people ?: return shot
+        if (shot.faces.isEmpty()) return shot
+        val candidates = index.faces(PeoplePage(variant = variant)).toMutableList()
+        val faces = shot.faces.map { eye ->
+            fun distance(face: PersonFace): Float {
+                val dx = (eye.x - checkNotNull(face.x)) / checkNotNull(face.width)
+                val dy = (eye.y - checkNotNull(face.y)) / checkNotNull(face.height) + 0.12f
+                return dx * dx + dy * dy
+            }
+            val match = candidates.minByOrNull(::distance)?.takeIf { distance(it) < 0.12f }
+            if (match == null) eye else {
+                candidates.remove(match)
+                eye.copy(person = match.person, confirmed = match.confirmed)
+            }
+        }
+        return SeriesShot(shot.photo, shot.group, shot.score, faces, shot.jpeg)
+    }
+
     private fun finish() {
+        alignPeople()
         val thresholds = groups.mapValues { (_, series) ->
             series.first().faces.indices.map { index ->
                 val openness = series.map { it.faces[index].openness }.sorted()
@@ -120,7 +163,10 @@ internal class SeriesReview(
                         request.update(1)
                         for (photo in photos) {
                             ensureActive()
-                            val result = runCatching { analyze(handle, photo, frames, request) }
+                            val result = runCatching {
+                                val (shot, provider) = analyze(handle, photo, frames, request)
+                                associate(shot) to provider
+                            }
                             ensureActive()
                             EventQueue.invokeLater {
                                 if (!running) return@invokeLater

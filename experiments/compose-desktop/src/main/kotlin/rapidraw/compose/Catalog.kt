@@ -96,6 +96,13 @@ internal class Catalog(private val directory: Path? = null) : AutoCloseable {
         nativeImages.catalog_semantic_request(pointer.value, model, input.toString(), output)
     }
 
+    fun people(op: String, fields: JsonObjectBuilder.() -> Unit = {}) = request("people") {
+        put("action", buildJsonObject {
+            put("op", op)
+            fields()
+        })
+    }
+
     fun roots(): List<CatalogRoot> = request("roots").jsonArray.map { entry ->
         val root = entry.jsonObject
         CatalogRoot(root.text("id"), root.text("label"), root.text("phase"),
@@ -138,13 +145,14 @@ internal class Catalog(private val directory: Path? = null) : AutoCloseable {
             put("fields", buildJsonObject { changes.forEach { (field, value) -> put(field.key, value) } })
         }.jsonPrimitive.int
 
-    fun metadata(offset: Int, query: String, filters: CatalogFilters): MetadataPage {
+    fun metadata(offset: Int, query: String, filters: CatalogFilters, variant: Long? = null): MetadataPage {
         val page = request("list_metadata") {
             put("offset", offset)
             put("limit", 64)
             put("filter", buildJsonObject {
                 filters.wire().forEach { (key, value) -> put(key, value) }
                 put("query", query)
+                variant?.let { put("variant", it) }
             })
         }.jsonObject
         val photos = page.getValue("items").jsonArray.map { entry ->

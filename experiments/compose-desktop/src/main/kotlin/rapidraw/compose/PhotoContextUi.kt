@@ -111,6 +111,9 @@ internal class PhotoContextUi(private val state: EditorState, private val export
                 add(ContextMenuItem("Remove virtual copy…") { open(Action.RemoveCopy, listOf(photo)) })
             }
             if (photo.available && photo.catalogVersion != null && state.libraryVisible) {
+                add(ContextMenuItem("People in this photo…") {
+                    state.showPeople(PeoplePage(variant = photo.catalogVersion.variant, filename = photo.name))
+                })
                 add(ContextMenuItem("Find similar") { state.semantic.findSimilar(photo.id) })
             }
             if (photo.available) add(ContextMenuItem("Show in file manager") { state.revealInFileManager(photo.path) })

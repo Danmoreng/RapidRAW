@@ -84,16 +84,18 @@ internal fun PhotoGrid(
     val catalogue = state.catalogue
     val catalogueScope = catalogue.scope
     val catalogueResults = state.usesCatalogueResults && !imageSearch
+    val peoplePage = catalogueScope?.peoplePage?.takeUnless { imageSearch }
+    val namedPerson = state.people.namedPerson(catalogue.query)
     val folder = state.folder?.takeIf { catalogueScope == null && state.catalogRoot != null }
     val filters = CatalogFilters(folder, state.minimumRating, state.flagFilter, state.colorFilter, state.captureFilter,
-        catalogueScope?.album)
+        catalogueScope?.album, catalogueScope?.people.orEmpty(), catalogueScope?.confirmedOnly == true)
     val similarFilters = filters.copy(folder = folder.takeIf { search.currentFolderOnly })
     val indexed = search.status?.indexed
     val vector = search.modelDirectory?.takeIf { search.runtimeReady && indexed != 0 }?.let {
         VectorSearch(it, state.processing.mode, indexed.takeUnless { search.indexing })
     }
     BoxWithConstraints(modifier.onPreviewKeyEvent {
-        if (EditorShortcuts.FindPhotos.matches(it)) {
+        if (peoplePage == null && EditorShortcuts.FindPhotos.matches(it)) {
             searchFocus.requestFocus()
             true
         } else false
@@ -117,10 +119,18 @@ internal fun PhotoGrid(
             }
             Island(Modifier.weight(1f).fillMaxHeight().padding(top = 6.dp, end = 6.dp, bottom = 6.dp),
                 padding = 7.dp, spacing = 8.dp) {
+                if (peoplePage != null) {
+                    PeoplePanel(state, peoplePage, viewport)
+                    return@Island
+                }
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Column(Modifier.weight(1f)) {
-                        val title = catalogue.activeAlbum?.name
+                        val title = catalogue.activeAlbum?.name ?: when {
+                            filters.people.size > 1 -> "Photos together"
+                            filters.people.isNotEmpty() -> state.people.groups.firstOrNull { it.id in filters.people }?.label
+                            else -> null
+                        }
                             ?: if (catalogueScope != null) "All catalogued photos" else state.folder?.name ?: "Gallery"
                         Text(title, color = colors.onSurface,
                             style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -140,11 +150,15 @@ internal fun PhotoGrid(
                     EditorIconButton(EditorIcon.Settings, "Settings", showSettings)
                 }
                 if (state.catalogExpanded) CatalogPanel(state, relinkCatalog, backupCatalog, restoreCatalog)
+                if (filters.people.isNotEmpty()) PeopleFilters(state, filters)
                 BoxWithConstraints(Modifier.fillMaxWidth()) {
                     val searchWidth = (maxWidth * 0.23f).coerceIn(135.dp, 240.dp)
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                         PhotoSearch(state, searchFocus, Modifier.width(searchWidth))
+                        LaunchedEffect(imageSearch, catalogueScope) {
+                            if (imageSearch || catalogueScope != null) searchFocus.requestFocus()
+                        }
                         if (imageSearch || catalogue.query.isNotBlank()) {
                             EditorIconButton(EditorIcon.Cancel, "Clear search", {
                                 if (imageSearch) search.reset() else state.searchPhotos("")
@@ -153,8 +167,13 @@ internal fun PhotoGrid(
                         GalleryFilters(state, viewport, Modifier.weight(1f))
                     }
                 }
-                if (imageSearch || catalogueResults && catalogue.query.isNotBlank() || search.indexing) {
+                if (!imageSearch && namedPerson == null && catalogue.query.trim().length >= 2) {
+                    PersonNameMatches(state, catalogue.query.trim())
+                }
+                if (imageSearch || catalogueResults && catalogue.query.isNotBlank() && namedPerson == null || search.indexing) {
                     SemanticControls(state, showSettings)
+                } else if (catalogueResults && namedPerson != null) {
+                    Detail("People · ${namedPerson.label}")
                 } else if (catalogue.query.isNotBlank()) {
                     Detail("Photo content is searchable in indexed catalogue folders.")
                 }
@@ -186,8 +205,8 @@ internal fun PhotoGrid(
         }
     }
     LaunchedEffect(search) { search.refresh() }
-    LaunchedEffect(catalogueResults, catalogue.query, filters, catalogue.revision, search.captureRevision, vector) {
-        if (catalogueResults) catalogue.search(filters, search.captureRevision, vector)
+    LaunchedEffect(catalogueResults, peoplePage, catalogue.query, filters, catalogue.revision, search.captureRevision, vector, namedPerson?.id) {
+        if (catalogueResults && peoplePage == null) catalogue.search(filters, search.captureRevision, vector, namedPerson?.id)
         else catalogue.deactivate()
     }
     LaunchedEffect(search.similar, similarFilters, catalogue.revision, search.captureRevision,
@@ -195,8 +214,8 @@ internal fun PhotoGrid(
         if (imageSearch) search.request(similarFilters)
     }
     LaunchedEffect(table, imageSearch, catalogueScope) {
-        if (imageSearch || catalogueScope != null) searchFocus.requestFocus()
-        else if (state.photos.isNotEmpty()) focus.requestFocus()
+        if (peoplePage != null) return@LaunchedEffect
+        if (!imageSearch && catalogueScope == null && state.photos.isNotEmpty()) focus.requestFocus()
     }
 }
 

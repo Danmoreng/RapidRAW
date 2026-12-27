@@ -29,6 +29,20 @@ The archive also includes ONNX Runtime and the native WebGPU plugin when prepare
 
 The **Compose Windows Portable** workflow builds the same archive and checks the bundled native libraries on a Windows runner.
 
+## People
+
+Open the gallery with **Ctrl+G**. Under **Sources**, expand the active catalogue, choose **People** and select **Enable People for this catalogue**. Scanning is off by default. It runs locally on catalogued photos, including new imports. For a folder outside the catalogue, choose **Review current folder for import…** and review the plan before selecting **Import into catalogue**. Import can archive existing sidecars.
+
+Open a group or right-click a catalogued photo and choose **People in this photo…**. Select a face, enter a name and press Enter or **Save name**. This confirms the chosen face, or the cover if none is selected. Other matches are suggestions. **Confirm** accepts the selection. **Separate** creates an unnamed group and **Move to** assigns a face to a named person. **Remove from index…** discards unwanted detections without removing photos. **Find more matches** shows additional candidates to accept or reject. To combine two groups, select both in **People** and choose **Merge groups…**.
+
+**Photos** shows a person's pictures. Select several groups and choose **Together** to find photos with everyone selected. Use **Confirmed only** to exclude suggestions. The gallery accepts a person's full name and offers matches for partial names. Add a month, date, rating or other gallery filter to narrow the results. **Review series** can align matching faces and separate different lineups when the assignments are complete. A question mark marks a suggested name.
+
+Recognition uses the uncropped, oriented original and shares results across edits and virtual copies. CR3 analysis prefers a large embedded preview. Small or obstructed faces can be missed, similar people can be confused and a portrait in the background can be detected. Review suggestions before relying on them.
+
+**Pause** and **Resume** control background scanning. **Delete index…** disables People for that catalogue and removes its local data. Names, decisions, 112 × 112 face crops and recognition vectors are stored in a separate SQLite file under the profile's `People` directory. Protect that directory like the photos themselves. These data stay out of sidecars, tags, exports and normal catalogue backups. A restored catalogue in another directory has its own index.
+
+For an offline Windows package, set `RAPIDRAW_PEOPLE_MODELS` to a folder containing the four files in [the model manifest](native/src/people-model.json) before running `packagePortableWindows`. Builds without these assets offer a separate download in **People**. The app verifies the pinned files before inference. No photo or face data is sent to the model host.
+
 ## Editor
 
 Use the arrow above the image or **Ctrl+G** to open the gallery. Double-click a thumbnail or a row, press Enter, or use **Editor** to open the active photo. **Open folder** adds a photo source. Use **Sources** in the gallery or editor library to switch folders and expand subfolders. The **×** beside a source removes it from the workspace. The gallery remembers its **Grid** or **List** view. In the list, click a column header to sort by filename, capture time, ISO, aperture, shutter speed, or focal length. Click it again to reverse the order. **Sort** applies that order to the gallery, library and filmstrip. **Ctrl+F** searches filenames and tags. CR3 thumbnails come from the embedded camera preview when there's no companion JPEG. Select individual photos with Ctrl-click or a range with Shift-click. **Pick**, **Reject**, and **Clear flag** apply to the selection.

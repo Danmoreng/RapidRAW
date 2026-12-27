@@ -11,7 +11,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
-internal data class CatalogueScope(val album: Long? = null)
+internal data class CatalogueScope(
+    val album: Long? = null, val people: Set<Long> = emptySet(), val confirmedOnly: Boolean = false,
+    val peoplePage: PeoplePage? = null,
+)
 
 internal data class VectorSearch(val directory: Path, val mode: ProcessingMode, val indexed: Int?)
 
@@ -124,10 +127,11 @@ internal class CatalogueBrowser(
         }
     }
 
-    fun search(filters: CatalogFilters, captureRevision: Int, vector: VectorSearch? = null) {
-        val query = Query(query.trim(), filters, revision, captureRevision)
+    fun search(filters: CatalogFilters, captureRevision: Int, vector: VectorSearch? = null, namedPerson: Long? = null) {
+        val query = if (namedPerson == null) Query(query.trim(), filters, revision, captureRevision)
+            else Query("", filters.copy(people = filters.people + namedPerson), revision, captureRevision)
         if (request != query) {
-            if (request?.filters != filters) {
+            if (request?.filters != query.filters) {
                 metadataPhotos = emptyList()
                 resetVectorSearch()
                 publishResults()

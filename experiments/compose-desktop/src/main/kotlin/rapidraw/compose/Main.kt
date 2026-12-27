@@ -714,6 +714,7 @@ internal class EditorState(
         for ((model, assets) in photoModelAssets) assets.configuredDirectory()?.let { put(model, it) }
         configureNind(this[PhotoModel.Nind])
     }
+    val people = PeopleBrowser(catalog, io, catalogue) { photoModelFolders[PhotoModel.People] }
     private var photoModelDownloadJob: Job? = null
     var photoModelDownloading by mutableStateOf<PhotoModel?>(null)
         private set
@@ -895,6 +896,7 @@ internal class EditorState(
     }
 
     init {
+        people.open()
         io.coroutineContext[Job]?.invokeOnCompletion {
             raw.close()
             readAhead.close()
@@ -1062,7 +1064,10 @@ internal class EditorState(
                 if (closed || generation != folderGeneration) return@invokeLater
                 result.onSuccess { (entries, root, warning) ->
                     catalogRoot = root
-                    if (root != null) photoSearch = ""
+                    if (root != null) {
+                        photoSearch = ""
+                        people.sync()
+                    }
                     if (semantic.visible) semantic.refresh()
                     for (photo in entries) {
                         val active = sessions[photo.id] ?: continue
@@ -1278,6 +1283,7 @@ internal class EditorState(
         }
         runCatalogTask("Verifying photos in the new folder…", { catalog.relink(root.id, path) }) { count ->
             catalogue.invalidate()
+            people.sync()
             addSource(path)
             openFolder(path)
             catalogMessage = "Relinked $count photos."
@@ -1337,6 +1343,20 @@ internal class EditorState(
         val stamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("uuuu-MM-dd HHmmss"))
         val suffix = UUID.randomUUID().toString().take(8)
         return parent.resolve("$label $stamp $suffix")
+    }
+
+    fun showPeople(page: PeoplePage = PeoplePage()) {
+        showLibrary(true)
+        semantic.reset()
+        searchPhotos("")
+        catalogue.browse(CatalogueScope(peoplePage = page))
+    }
+
+    fun showPersonPhotos(ids: Set<Long>, confirmedOnly: Boolean = false) {
+        showLibrary(true)
+        semantic.reset()
+        searchPhotos("")
+        catalogue.browse(CatalogueScope(people = ids, confirmedOnly = confirmedOnly))
     }
 
     fun searchPhotos(query: String) {
@@ -1593,7 +1613,8 @@ internal class EditorState(
     }
 
     private fun startSeries(originals: List<Photo>, fromCatalogue: Boolean, models: Path?) {
-        val review = SeriesReview(originals, fromCatalogue, models.takeIf { photoModelRuntimeReady })
+        val review = SeriesReview(originals, fromCatalogue, models.takeIf { photoModelRuntimeReady },
+            people.takeIf { it.status != null })
         seriesReview = review
         review.start(io, maskIo, previewFrames, processing)
         focusPhoto()
@@ -2291,6 +2312,7 @@ internal class EditorState(
                     if (!closed) {
                         installed?.let {
                             photoModelFolders[model] = it
+                            if (model == PhotoModel.People) people.sync()
                             if (model == PhotoModel.Nind) {
                                 configureNind(it)
                                 skippedBm3d = null
@@ -3037,6 +3059,7 @@ internal class EditorState(
         updateFilteredPhotos()
         if (lostCamera) refreshViewport()
         catalogue.invalidate()
+        people.sync()
         catalogue.refreshAlbums()
         if (libraryVisible) semantic.refresh()
         focusPhoto()
@@ -3828,6 +3851,7 @@ internal class EditorState(
     fun close() {
         closed = true
         seriesReview?.stop()
+        people.close()
         catalogue.close()
         autoSaveTimer.stop()
         exportRequest?.cancel()

@@ -77,7 +77,7 @@ internal fun SourcesPanel(
             if (showSettings != null) EditorIconButton(EditorIcon.Settings, "Settings", showSettings, enabled = !state.cropping)
         }
         if (workspace.layout.catalogueTreeOpen || query.isNotEmpty()) {
-            CompactTextField(workspace.sourceQuery, { workspace.sourceQuery = it }, "Filter folders and albums")
+            CompactTextField(workspace.sourceQuery, { workspace.sourceQuery = it }, "Folders, albums, people")
         }
         for (entry in entries) {
             val selected = entry.directory == active
@@ -97,6 +97,7 @@ internal fun SourcesPanel(
                         add(ContextMenuItem("Refresh catalogue") {
                             state.refreshCatalogRoots()
                             state.catalogue.refreshAlbums()
+                            state.people.sync()
                             state.catalogue.invalidate()
                         })
                     } else add(ContextMenuItem("Open on restart", open))
@@ -124,8 +125,11 @@ internal fun SourcesPanel(
             }
             if (expanded) {
                 Column(Modifier.fillMaxWidth().padding(start = 9.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    FolderSources(state, workspace, roots, query, compact)
-                    CatalogueSources(state, viewport, query)
+                    Column(Modifier.fillMaxWidth().weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        FolderSources(state, workspace, roots, query, compact)
+                        CatalogueSources(state, viewport, query)
+                    }
+                    PeopleSources(state, query)
                 }
             }
         }

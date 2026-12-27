@@ -31,7 +31,7 @@ internal data class CaptureMetadata(
     val focalLength: Double? = null,
 ) {
     fun accepts(photo: CaptureMetadata): Boolean =
-        (date == null || date == photo.date) &&
+        (date == null || photo.date?.startsWith(date) == true) &&
             (camera == null || camera == photo.camera) &&
             (lens == null || lens == photo.lens) && (aperture == null || aperture == photo.aperture) &&
             (exposureTime == null || exposureTime == photo.exposureTime) && (iso == null || iso == photo.iso) &&
@@ -172,7 +172,10 @@ internal fun ActiveExposureFilters(state: EditorState, viewport: Container, choi
 @Composable
 internal fun CaptureFilters(state: EditorState, viewport: Container, choices: CaptureChoices) {
     val filter = state.captureFilter
-    CaptureMenu("All dates", "Date", filter.date, choices.dates, viewport) {
+    val dates = remember(choices.dates) {
+        choices.dates.groupBy { it.take(7) }.flatMap { (month, days) -> listOf(month) + days }
+    }
+    CaptureMenu("All dates", "Date", filter.date, dates, viewport) {
         state.filterByCapture(filter.copy(date = it))
     }
     CaptureMenu("All cameras", "Camera", filter.camera, choices.cameras, viewport) {

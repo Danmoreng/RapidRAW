@@ -63,6 +63,9 @@ internal fun SeriesPanel(state: EditorState, review: SeriesReview, modifier: Mod
     val groups = review.groups
     val current = review.ranked
     val chosen = review.chosen.size
+    val names = remember(state.people.groups) {
+        state.people.groups.filter { it.name != null }.associate { it.id to it.label }
+    }
     val ready = !review.running && state.canChangePhotoEdits
     Island(modifier, padding = 10.dp, spacing = 7.dp) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
@@ -110,7 +113,9 @@ internal fun SeriesPanel(state: EditorState, review: SeriesReview, modifier: Mod
                 SeriesRow {
                     Action("Full frame", { focus = null }, selected = focus == null)
                     faces.forEachIndexed { index, face ->
-                        Action("Face ${index + 1}", { focus = SeriesFocus(face.x, face.y, index) },
+                        val samePerson = face.person?.takeIf { person -> current.all { it.faces[index].person == person } }
+                        val label = names[samePerson]?.let { if (current.all { shot -> shot.faces[index].confirmed }) it else "$it?" }
+                        Action(label ?: "Face ${index + 1}", { focus = SeriesFocus(face.x, face.y, index) },
                             selected = focus?.slot == index)
                     }
                     if (focus != null) {
@@ -156,9 +161,11 @@ internal fun SeriesPanel(state: EditorState, review: SeriesReview, modifier: Mod
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 FlagBadge(state.flagOf(photo))
+                                val blinking = shot.faces.filter { it.closed }.mapNotNull { names[it.person] }
                                 val label = when {
                                     review.models == null -> "Focus and exposure"
                                     shot.faces.isEmpty() -> "No face detected"
+                                    blinking.isNotEmpty() && blinking.size == shot.blinks -> "Possible blink · ${blinking.joinToString()}"
                                     shot.blinks == 1 -> "1 possible blink"
                                     shot.blinks > 1 -> "${shot.blinks} possible blinks"
                                     else -> "No blink detected"

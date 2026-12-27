@@ -48,9 +48,15 @@ pub(crate) struct EsamSessions {
 }
 
 impl EsamSessions {
-    pub(crate) fn open(context: &InferenceContext, directory: &Path, name: &str, prompt: &str) -> Result<Self> {
+    pub(crate) fn open(
+        context: &InferenceContext,
+        directory: &Path,
+        name: &str,
+        prompt: &str,
+    ) -> Result<Self> {
         let session = |file: &str, kind: &str| {
-            context.session(&directory.join(file), &format!("{name}-{kind}"), None)
+            context
+                .session(&directory.join(file), &format!("{name}-{kind}"), None)
                 .map(|session| Mutex::new(ModelSession(session)))
         };
         Ok(Self {
@@ -191,18 +197,31 @@ impl Segmenter {
                     &source.image,
                     self.foreground.as_ref().unwrap(),
                     |run| Ok(run?),
-                ).map(Some)
+                )
+                .map(Some)
             }
             AutomaticMethod::Sky => {
-                let source = self.source.as_ref().context("Missing photo for automatic masking.")?;
+                let source = self
+                    .source
+                    .as_ref()
+                    .context("Missing photo for automatic masking.")?;
                 if self.sky.is_none() {
-                    self.sky = Some(EsamSessions::open(&self.foreground_context, &self.model_dir, "sky", SKY_PROMPT)?);
+                    self.sky = Some(EsamSessions::open(
+                        &self.foreground_context,
+                        &self.model_dir,
+                        "sky",
+                        SKY_PROMPT,
+                    )?);
                 }
                 let sky = self.sky.as_ref().unwrap();
                 let features = esam3::run_esam3_image_encoder(&source.image, &sky.encoder)?;
                 esam3::run_esam3_decoder(
-                    &sky.decoder, &features, &sky.prompt, &source.image,
-                    esam3::ESAM3_SKY_SCORE_THRESHOLD, esam3::ESAM3_SKY_REFINE_EPS,
+                    &sky.decoder,
+                    &features,
+                    &sky.prompt,
+                    &source.image,
+                    esam3::ESAM3_SKY_SCORE_THRESHOLD,
+                    esam3::ESAM3_SKY_REFINE_EPS,
                 )
             }
         }

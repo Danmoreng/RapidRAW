@@ -36,6 +36,7 @@ internal suspend fun downloadEmbeddingModel(
 
 internal suspend fun downloadPinnedModel(
     name: String, pinnedManifest: String, verify: (String) -> Int, progress: (ModelDownloadProgress) -> Unit,
+    reuseFrom: Path? = null,
 ): Path {
     val manifest = Json.parseToJsonElement(pinnedManifest).jsonObject
     val repository = manifest.getValue("repository").jsonPrimitive.content
@@ -64,8 +65,13 @@ internal suspend fun downloadPinnedModel(
                 Files.createDirectories(destination.parent)
                 if (!validAsset(destination, file)) {
                     val partial = destination.resolveSibling(destination.fileName.toString() + ".part")
-                    val url = URI.create("https://huggingface.co/$repository/resolve/$revision/${file.relative}?download=true")
-                    fetchModelAsset(client, url, partial, file) { progress(ModelDownloadProgress(completed + it, total)) }
+                    val shared = reuseFrom?.resolve(file.relative)
+                    if (shared != null && validAsset(shared, file)) {
+                        Files.copy(shared, partial, StandardCopyOption.REPLACE_EXISTING)
+                    } else {
+                        val url = URI.create("https://huggingface.co/$repository/resolve/$revision/${file.relative}?download=true")
+                        fetchModelAsset(client, url, partial, file) { progress(ModelDownloadProgress(completed + it, total)) }
+                    }
                     if (!validAsset(partial, file)) {
                         Files.deleteIfExists(partial)
                         error("Checksum failed for ${file.relative}. Resume the download to retry that file.")

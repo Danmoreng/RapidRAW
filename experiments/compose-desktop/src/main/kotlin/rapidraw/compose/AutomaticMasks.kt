@@ -50,9 +50,14 @@ internal class PhotoModelAssets(private val model: PhotoModel) {
     }
 
     suspend fun download(progress: (ModelDownloadProgress) -> Unit): Path {
+        val shared = when (model) {
+            PhotoModel.Sky -> PhotoModel.Faces
+            PhotoModel.Faces -> PhotoModel.Sky
+            else -> null
+        }?.let { PhotoModelAssets(it).configuredDirectory() }
         val folder = downloadPinnedModel(model.folder, manifestText, { directory ->
             model.code?.let { nativeImages.photo_model_verify(it, directory) } ?: nativeImages.segmentation_verify(directory)
-        }, progress)
+        }, progress, shared)
         writeProperties(preferences, Properties().apply { setProperty("directory", folder.toString()) }, "RapidRAW ${model.label} models")
         return folder
     }

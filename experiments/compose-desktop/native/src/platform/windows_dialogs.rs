@@ -3,9 +3,10 @@ use std::ptr;
 
 use anyhow::{Result, ensure};
 use windows::Win32::Foundation::{ERROR_CANCELLED, HWND};
+use windows::Win32::Storage::FileSystem::GetDriveTypeW;
 use windows::Win32::System::Com::{
-    CLSCTX_ALL, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoCreateInstance,
-    CoInitializeEx, CoTaskMemFree, CoUninitialize,
+    CLSCTX_ALL, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
+    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize,
 };
 use windows::Win32::UI::Shell::{
     Common::COMDLG_FILTERSPEC, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR,
@@ -55,7 +56,13 @@ pub(super) fn recycle(path: &std::path::Path) -> Result<()> {
         ..Default::default()
     };
     unsafe {
-        SHQueryRecycleBinW(PCWSTR(wide(&name[..3]).as_ptr()), &mut info)?;
+        const DRIVE_FIXED: u32 = 3;
+        let root = wide(&name[..3]);
+        ensure!(
+            GetDriveTypeW(PCWSTR(root.as_ptr())) == DRIVE_FIXED,
+            "Only local fixed drives with a Recycle Bin are supported."
+        );
+        SHQueryRecycleBinW(PCWSTR(root.as_ptr()), &mut info)?;
         let item: IShellItem = SHCreateItemFromParsingName(PCWSTR(wide(&name).as_ptr()), None)?;
         let operation: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
         operation.SetOperationFlags(

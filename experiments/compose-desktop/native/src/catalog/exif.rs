@@ -53,6 +53,7 @@ impl Catalog {
             let sql = format!(
                 "SELECT DISTINCT e.{column} FROM asset_exif e
                  JOIN asset a ON a.id = e.asset_id
+                 JOIN variant original ON original.asset_id = a.id AND original.copy_number = 0 AND original.deleted_at IS NULL
                  JOIN library_root r ON r.id = a.root_id AND r.phase = 'ready'
                  JOIN root_binding b ON b.root_id = a.root_id AND b.installation = ?1 AND b.platform = ?2
                  WHERE e.{column} IS NOT NULL ORDER BY e.{column}"

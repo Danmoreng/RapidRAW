@@ -165,7 +165,9 @@ impl Catalog {
 
 fn root_assets(conn: &Connection, root: &str) -> Result<Vec<RootAsset>> {
     let mut query = conn.prepare(
-        "SELECT id, relative_path, fingerprint FROM asset WHERE root_id = ?1 ORDER BY id",
+        "SELECT a.id, a.relative_path, a.fingerprint FROM asset a
+         JOIN variant original ON original.asset_id = a.id AND original.copy_number = 0 AND original.deleted_at IS NULL
+         WHERE a.root_id = ?1 ORDER BY a.id",
     )?;
     let rows = query.query_map([root], |row| {
         Ok(RootAsset {

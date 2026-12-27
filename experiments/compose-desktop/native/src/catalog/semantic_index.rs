@@ -355,7 +355,9 @@ impl Catalog {
                    OR v.flag > 0 OR v.color_label > 0
                    OR EXISTS(SELECT 1 FROM assigned_tag t WHERE t.variant_id = v.id AND t.accepted = 1)
                    OR NOT EXISTS (
-                     SELECT 1 FROM asset raw WHERE raw.root_id = a.root_id AND raw.parent_path = a.parent_path
+                     SELECT 1 FROM asset raw
+                     JOIN variant source ON source.asset_id = raw.id AND source.copy_number = 0 AND source.deleted_at IS NULL
+                     WHERE raw.root_id = a.root_id AND raw.parent_path = a.parent_path
                        AND raw.kind = 'cr3' AND substr(raw.filename, 1, length(raw.filename) - 4) =
                          substr(a.filename, 1, length(a.filename) - CASE WHEN substr(a.filename_folded, -5) = '.jpeg' THEN 5 ELSE 4 END)
                    ))

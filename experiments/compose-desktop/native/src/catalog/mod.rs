@@ -315,8 +315,7 @@ impl Catalog {
                 expected,
             } => serde_json::to_value(self.remove_copy(Path::new(&path), copy, expected)?)?,
             Request::TrashPhoto { path, expected } => {
-                self.trash_photo(Path::new(&path), expected)?;
-                Value::Null
+                serde_json::to_value(self.trash_photo(Path::new(&path), expected)?)?
             }
             Request::ListFolder {
                 path,

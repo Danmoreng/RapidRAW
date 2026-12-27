@@ -2986,8 +2986,9 @@ internal class EditorState(
                         check(PreviewFrameCache.stillCurrent(file.stamp)) {
                             "${file.photo.name} changed or is no longer available."
                         }
-                        catalog.trash(file.photo.path, versions[file.photo.id])
+                        val warning = catalog.trash(file.photo.path, versions[file.photo.id])
                         moved.add(file.photo.path)
+                        if (warning != null) error(warning)
                     }
                 }
                 EventQueue.invokeLater {
@@ -3031,7 +3032,7 @@ internal class EditorState(
         if (lostCamera) refreshViewport()
         catalogue.invalidate()
         catalogue.refreshAlbums()
-        if (semantic.visible) semantic.refresh()
+        if (libraryVisible) semantic.refresh()
         focusPhoto()
     }
 

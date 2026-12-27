@@ -365,10 +365,18 @@ impl Catalog {
         Ok(true)
     }
 
-    pub(super) fn trash_photo(&self, path: &Path, expected: Option<RecipeVersion>) -> Result<()> {
-        ensure!(inventory::photo_kind(path).is_some(), "Unsupported photo type.");
+    pub(super) fn trash_photo(
+        &self,
+        path: &Path,
+        expected: Option<RecipeVersion>,
+    ) -> Result<Option<String>> {
+        ensure!(
+            inventory::photo_kind(path).is_some(),
+            "Unsupported photo type."
+        );
         let Some(location) = self.writable_location(path, expected)? else {
-            return crate::platform::trash_photo(path);
+            crate::platform::trash_photo(path)?;
+            return Ok(None);
         };
         let mut conn = self.connection()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -387,8 +395,10 @@ impl Catalog {
             params![asset, self.installation, PLATFORM],
         )?;
         crate::platform::trash_photo(path)?;
-        tx.commit().context("Moved to trash, but the catalogue needs a refresh.")?;
-        Ok(())
+        Ok(tx
+            .commit()
+            .err()
+            .map(|error| format!("Refresh the catalogue. {error}")))
     }
 
     fn writable_location(

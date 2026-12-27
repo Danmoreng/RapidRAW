@@ -36,7 +36,9 @@ impl Catalog {
         require_binding(&conn, location, &self.installation)?;
         let mut query = conn.prepare(
             "SELECT c.relative_path, count(*) OVER () FROM sidecar_conflict c
-             JOIN asset a ON c.asset_id = a.id WHERE a.root_id = ?1 AND a.parent_path = ?2
+             JOIN asset a ON c.asset_id = a.id
+             JOIN variant original ON original.asset_id = a.id AND original.copy_number = 0 AND original.deleted_at IS NULL
+             WHERE a.root_id = ?1 AND a.parent_path = ?2
              ORDER BY c.id DESC LIMIT 5",
         )?;
         let mut rows = query.query(params![location.root, location.relative])?;

@@ -69,6 +69,8 @@ internal class PreviewFrameCache(size: RawCacheSize) : AutoCloseable {
 
     fun hasOverview(path: Path) = overviews.anyKey { it.stamp.source == path }
 
+    fun canPreloadAlongside(image: DevelopedRaw) = rawMemory.fits(2L * image.sourceWidth * image.sourceHeight * 8)
+
     fun prepareOverview(image: DevelopedRaw) {
         val key = RawCacheKey(image.sourceStamp, image.lensCaRequested)
         if (maxOf(image.width, image.height) <= 2048 || key in overviews) return
@@ -78,10 +80,10 @@ internal class PreviewFrameCache(size: RawCacheSize) : AutoCloseable {
         reduced.dispose()
     }
 
-    fun preload(stamp: ImageSourceStamp, request: RawRequest, generation: Long, lensCa: Boolean, rank: Int = 1) {
+    fun preload(stamp: ImageSourceStamp, request: RawRequest, generation: Long, lensCa: Boolean, rank: Int? = null) {
         val key = RawCacheKey(stamp, lensCa)
-        if (key in overviews) return
-        val image = develop(stamp, request, generation, lensCa, ahead = rank)
+        if (key in overviews && (rank != 1 || key in rawMemory)) return
+        val image = develop(stamp, request, generation, lensCa, ahead = rank ?: 1)
         try {
             prepareOverview(image)
         } finally {
@@ -322,12 +324,14 @@ private class FrameMemory<K, V : Any>(
     @Synchronized operator fun get(key: K): V? = entries[key]
     @Synchronized operator fun contains(key: K): Boolean = entries.containsKey(key)
     @Synchronized fun anyKey(matches: (K) -> Boolean) = entries.keys.any(matches)
+    @Synchronized fun fits(size: Long) = size <= limit
 
     @Synchronized fun acquire(key: K): V? = entries[key]?.takeIf(retain)
 
     @Synchronized fun remember(key: K, frame: V, ahead: Int = 0) {
         val weight = size(frame)
-        if (closed || weight * maxOf(1, ahead) > limit || !retain(frame)) return
+        val slots = if (ahead > 1) ahead + 1 else 1
+        if (closed || weight * slots > limit || !retain(frame)) return
         entries.put(key, frame)?.let {
             bytes -= size(it)
             release(it)

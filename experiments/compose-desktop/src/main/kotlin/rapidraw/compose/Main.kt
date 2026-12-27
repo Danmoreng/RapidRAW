@@ -1936,14 +1936,13 @@ internal class EditorState(
                 val initial = recipe?.getOrNull() ?: SavedRecipe(Recipe(), false)
                 val saved = existingRecipe ?: initial.recipe
                 val savedEdit = saved.edit
-                loading?.takeIf { it.first == savedEdit.usesLensCa }?.second?.join()
-                ensureActive()
                 val quick = if (photo.format == PhotoFormat.Raw && !savedEdit.bm3d.enabled &&
                     saved.healing == HealingRecipe.Empty && previewFrames.hasOverview(photo.path)) {
                     runCatching { ImageSourceStamp.read(photo.path) }.getOrNull()?.let {
                         previewFrames.overview(it, savedEdit.usesLensCa)
                     }
                 } else null
+                val preloadNow = quick != null && previewFrames.canPreloadAlongside(quick)
                 if (quick != null) {
                     EventQueue.invokeLater {
                         if (closed || generation != imageGeneration) {
@@ -1954,10 +1953,11 @@ internal class EditorState(
                         overview = quick
                         message = null
                         refreshViewport()
-                        preloadNeighbours(null)
+                        if (preloadNow) preloadNeighbours(null)
                     }
                     withTimeoutOrNull(180) { detail.await() }
                 }
+                loading?.takeIf { it.first == savedEdit.usesLensCa }?.second?.join()
                 ensureActive()
                 val loaded = loadPhotoPreview(photo, generation, lensCa = savedEdit.usesLensCa)
                 developed = loaded.image
@@ -1988,7 +1988,7 @@ internal class EditorState(
                     }
                     message = loaded.warning
                     refreshViewport()
-                    if (quick == null && loaded.image is DevelopedRaw) preloadNeighbours(loaded.image)
+                    if (!preloadNow && loaded.image is DevelopedRaw) preloadNeighbours(loaded.image)
                 }
                 developed = null
                 restoredBm3d = null

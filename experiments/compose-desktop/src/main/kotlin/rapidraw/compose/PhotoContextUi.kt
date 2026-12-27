@@ -276,7 +276,8 @@ private fun TrashConfirmation(state: EditorState, photos: List<Photo>, close: ()
             .onFailure { problem = it.message ?: "Could not check the selected files." }
     }
     val busy = state.movingToTrash
-    val companions = plan.orEmpty().count { it.companionOf != null }
+    val companions = plan.orEmpty().count { it.companionOf != null && !it.protectedCompanion }
+    val kept = plan.orEmpty().filter { it.protectedCompanion }
     val count = photos.size + if (includeJpegs) companions else 0
     AlertDialog(
         onDismissRequest = { if (!busy) close() },
@@ -289,8 +290,11 @@ private fun TrashConfirmation(state: EditorState, photos: List<Photo>, close: ()
                     includeJpegs, { includeJpegs = it }, enabled = !busy,
                 )
                 Column(Modifier.heightIn(max = 200.dp).verticalScroll(rememberScrollState())) {
+                    if (kept.isNotEmpty()) {
+                        Detail("Kept because their edits could not be verified · " + kept.joinToString { it.photo.name })
+                    }
                     for (file in plan.orEmpty()) {
-                        if (includeJpegs || file.companionOf == null) {
+                        if (file.included(includeJpegs)) {
                             Text(file.photo.path.toString(), style = MaterialTheme.typography.bodySmall)
                         }
                     }

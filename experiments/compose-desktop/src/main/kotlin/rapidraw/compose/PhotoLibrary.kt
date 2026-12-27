@@ -101,6 +101,7 @@ internal data class Photo(
         }
 
     val editable: Boolean get() = available && recipeError == null
+    val unreadableEdits: Boolean get() = recipeError != null || storedFromSidecar && storedEdit == null
 
     fun withSavedRecipe(saved: SavedRecipe?): Photo = copy(
         storedRating = saved?.recipe?.rating ?: 0,

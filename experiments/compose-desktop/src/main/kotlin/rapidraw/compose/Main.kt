@@ -1615,7 +1615,7 @@ internal class EditorState(
         if (group.none { flagOf(it) == PhotoFlag.Pick }) return emptySet()
         val candidates = group.mapTo(hashSetOf(), Photo::id)
         val copies = folderPhotos.asSequence().filter { it.id.copy != 0 }.map { it.path }.toSet()
-        return photos.filter { it.id in candidates && it.path !in copies && it.editable &&
+        return photos.filter { it.id in candidates && it.path !in copies && it.editable && !it.unreadableEdits &&
             flagOf(it) != PhotoFlag.Pick && ratingOf(it) == 0 && !hasPhotoEdits(it)
         }.mapTo(linkedSetOf(), Photo::id)
     }
@@ -2927,7 +2927,10 @@ internal class EditorState(
         }
     }
 
-    data class TrashFile(val photo: Photo, val stamp: ImageSourceStamp, val companionOf: Path? = null)
+    data class TrashFile(val photo: Photo, val stamp: ImageSourceStamp, val companionOf: Path? = null) {
+        val protectedCompanion get() = companionOf != null && (!photo.available || photo.unreadableEdits)
+        fun included(includeJpegs: Boolean) = companionOf == null || includeJpegs && !protectedCompanion
+    }
 
     suspend fun prepareTrash(targets: List<Photo>): List<TrashFile> {
         val shown = previewStamp ?: overview?.sourceStamp
@@ -2947,15 +2950,16 @@ internal class EditorState(
                     add(TrashFile(photo, stamp))
                     if (photo.format != PhotoFormat.Raw) continue
                     val jpeg = photo.raster ?: (known[photo.id] ?: folders.getOrPut(path.parent) {
-                        scanPhotos(path.parent).associateBy(Photo::id)
+                        runCatching { scanPhotos(path.parent).associateBy(Photo::id) }.getOrDefault(emptyMap())
                     }[photo.id])?.raster ?: continue
                     if (!chosen.add(jpeg) || !Files.isRegularFile(jpeg, LinkOption.NOFOLLOW_LINKS)) continue
+                    val jpegStamp = runCatching { ImageSourceStamp.read(jpeg) }.getOrNull() ?: continue
                     val id = PhotoId(jpeg)
                     val companion = known[id] ?: run {
-                        val saved = catalog.load(id) ?: loadSavedRecipe(id)
-                        Photo(id, PhotoFormat.Jpeg, jpeg, catalogVersion = saved.version).withSavedRecipe(saved)
+                        val saved = runCatching { catalog.load(id) ?: loadSavedRecipe(id) }.getOrNull()
+                        Photo(id, PhotoFormat.Jpeg, jpeg, catalogVersion = saved?.version).withSavedRecipe(saved)
                     }
-                    add(TrashFile(companion, ImageSourceStamp.read(jpeg), path))
+                    add(TrashFile(companion, jpegStamp, path))
                 }
             }
         }
@@ -2963,7 +2967,7 @@ internal class EditorState(
 
     fun moveToTrash(plan: List<TrashFile>, includeJpegs: Boolean, done: () -> Unit) {
         if (movingToTrash || plan.isEmpty() || !canChangePhotoEdits || exportProgress != null || afterFlush != null) return
-        val targets = plan.filter { includeJpegs || it.companionOf == null }
+        val targets = plan.filter { it.included(includeJpegs) }
         if (targets.any { it.photo.id.copy != 0 || it.photo.path != it.stamp.source }) return
         movingToTrash = true
         readAhead.select(null)

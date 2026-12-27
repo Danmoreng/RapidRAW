@@ -64,7 +64,7 @@ internal fun SeriesPanel(state: EditorState, review: SeriesReview, modifier: Mod
     val current = review.ranked
     val chosen = review.chosen.size
     val names = remember(state.people.groups) {
-        state.people.groups.filter { it.name != null }.associate { it.id to it.label }
+        state.people.groups.filter { it.name != null }.associateBy(PersonGroup::id)
     }
     val ready = !review.running && state.canChangePhotoEdits
     Island(modifier, padding = 10.dp, spacing = 7.dp) {
@@ -114,7 +114,7 @@ internal fun SeriesPanel(state: EditorState, review: SeriesReview, modifier: Mod
                     Action("Full frame", { focus = null }, selected = focus == null)
                     faces.forEachIndexed { index, face ->
                         val samePerson = face.person?.takeIf { person -> current.all { it.faces[index].person == person } }
-                        val label = names[samePerson]?.let { if (current.all { shot -> shot.faces[index].confirmed }) it else "$it?" }
+                        val label = names[samePerson]?.matchLabel(current.all { shot -> shot.faces[index].confirmed })
                         Action(label ?: "Face ${index + 1}", { focus = SeriesFocus(face.x, face.y, index) },
                             selected = focus?.slot == index)
                     }
@@ -161,7 +161,7 @@ internal fun SeriesPanel(state: EditorState, review: SeriesReview, modifier: Mod
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 FlagBadge(state.flagOf(photo))
-                                val blinking = shot.faces.filter { it.closed }.mapNotNull { names[it.person] }
+                                val blinking = shot.faces.filter { it.closed }.mapNotNull { names[it.person]?.matchLabel(it.confirmed) }
                                 val label = when {
                                     review.models == null -> "Focus and exposure"
                                     shot.faces.isEmpty() -> "No face detected"

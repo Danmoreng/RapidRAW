@@ -69,6 +69,7 @@ internal data class CatalogImport(
 
 internal data class CatalogFolder(val root: String, val photos: List<Photo>, val notice: String?)
 internal data class CatalogueAlbum(val id: Long, val name: String, val photos: Int)
+internal const val metadataPageSize = 64
 internal data class MetadataPage(val photos: List<Photo>, val nextOffset: Int?)
 
 internal class Catalog(private val directory: Path? = null) : AutoCloseable {
@@ -148,7 +149,7 @@ internal class Catalog(private val directory: Path? = null) : AutoCloseable {
     fun metadata(offset: Int, query: String, filters: CatalogFilters, variant: Long? = null): MetadataPage {
         val page = request("list_metadata") {
             put("offset", offset)
-            put("limit", 64)
+            put("limit", metadataPageSize)
             put("filter", buildJsonObject {
                 filters.wire().forEach { (key, value) -> put(key, value) }
                 put("query", query)

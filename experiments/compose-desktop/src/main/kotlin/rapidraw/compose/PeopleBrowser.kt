@@ -6,6 +6,7 @@ import androidx.compose.runtime.setValue
 import java.awt.EventQueue
 import java.nio.file.Path
 import java.util.Base64
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -32,10 +33,18 @@ import kotlinx.serialization.json.put
 internal data class PeoplePage(
     val person: Long? = null, val anchor: Long? = null, val variant: Long? = null, val filename: String? = null,
     val suggestions: Boolean = false,
-)
+) {
+    val inPhoto get() = variant != null && person == null
+    fun parent() = when {
+        suggestions -> copy(suggestions = false)
+        person != null -> PeoplePage(variant = variant, filename = filename)
+        else -> PeoplePage()
+    }
+}
 
 internal data class PersonGroup(val id: Long, val name: String?, val count: Int, val confirmed: Int, val cover: Long) {
     val label: String get() = name ?: "Person $id"
+    fun matchLabel(confirmed: Boolean) = if (confirmed || name == null) label else "$label?"
 }
 
 internal enum class FaceDecision { Confirm, Separate, Remove }
@@ -66,6 +75,7 @@ internal class PeopleBrowser(
     private val models: () -> Path?,
 ) {
     private val dispatcher = Dispatchers.IO.limitedParallelism(1)
+    private val preferredPhoto = AtomicReference<Long?>()
     private var scan: Job? = null
     private var opening: Job? = null
     private var epoch = 0
@@ -90,20 +100,27 @@ internal class PeopleBrowser(
             item.getValue("confirmed").jsonPrimitive.int, item.id("cover"))
     }
 
-    private fun publish(next: PeopleStatus?, updated: List<PersonGroup>, refreshPhotos: Boolean = true) {
+    private fun publish(next: PeopleStatus?, updated: List<PersonGroup>) {
+        val previous = groups
         status = next
         groups = updated
         revision++
         val scope = catalogue.scope
         if (scope != null) {
-            val person = scope.peoplePage?.person
-            if (person != null && updated.none { it.id == person } ||
-                scope.people.any { id -> updated.none { it.id == id } }) {
+            val page = scope.peoplePage
+            if (page?.person != null && updated.none { it.id == page.person }) {
+                catalogue.browse(CatalogueScope(peoplePage = page.copy(suggestions = false).parent()))
+                return
+            }
+            if (scope.people.any { id -> updated.none { it.id == id } }) {
                 catalogue.browse(CatalogueScope(peoplePage = PeoplePage()))
                 return
             }
         }
-        if (refreshPhotos && (scope?.people?.isNotEmpty() == true || namedPerson(catalogue.query) != null)) catalogue.invalidate()
+        val selected = scope?.people.orEmpty() + listOfNotNull(namedPerson(catalogue.query)?.id)
+        if (selected.any { id -> previous.find { it.id == id } != updated.find { it.id == id } }) {
+            if (indexing) catalogue.peopleChanged() else catalogue.invalidate()
+        }
     }
 
     fun namedPerson(query: String): PersonGroup? {
@@ -164,6 +181,10 @@ internal class PeopleBrowser(
         null
     }
 
+    fun prioritize(variant: Long) {
+        preferredPhoto.set(variant)
+    }
+
     private fun start() {
         val state = status ?: return
         if (state.paused || state.pending == 0 || indexing || closed) return
@@ -176,16 +197,18 @@ internal class PeopleBrowser(
                 var last = System.nanoTime()
                 do {
                     ensureActive()
+                    val variant = preferredPhoto.getAndSet(null)
                     val more = catalog.people("step") {
                         put("models", directory.toString())
                         put("runtime", runtime.toString())
+                        variant?.let { put("variant", it) }
                     }.jsonPrimitive.boolean
-                    if (!more || System.nanoTime() - last > 1_000_000_000L) {
+                    if (!more || variant != null || System.nanoTime() - last > 1_000_000_000L) {
                         val next = catalog.people("status").peopleStatus()
                         val updated = readGroups()
                         last = System.nanoTime()
                         EventQueue.invokeLater {
-                            if (!closed && current == epoch) publish(next, updated, refreshPhotos = !more)
+                            if (!closed && current == epoch) publish(next, updated)
                         }
                     }
                     yield()
@@ -202,7 +225,7 @@ internal class PeopleBrowser(
 
     private fun readFaces(page: PeoplePage): List<PersonFace> {
         val op = when {
-            page.variant != null -> "photo"
+            page.inPhoto -> "photo"
             page.suggestions -> "suggestions"
             else -> "members"
         }
@@ -215,7 +238,11 @@ internal class PeopleBrowser(
                 item.getValue("file").jsonPrimitive.content, item.id("variant"), item["x"]?.jsonPrimitive?.floatOrNull,
                 item["y"]?.jsonPrimitive?.floatOrNull, item["width"]?.jsonPrimitive?.floatOrNull, item["height"]?.jsonPrimitive?.floatOrNull)
         }
-        return if (page.anchor == null) faces else faces.sortedByDescending { it.id == page.anchor }
+        return when {
+            page.inPhoto -> faces.sortedBy(PersonFace::x)
+            page.anchor != null -> faces.sortedByDescending { it.id == page.anchor }
+            else -> faces
+        }
     }
 
     suspend fun faces(page: PeoplePage) = workers.async(dispatcher) { readFaces(page) }.await()

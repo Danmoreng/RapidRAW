@@ -13,7 +13,7 @@ import kotlinx.coroutines.launch
 
 internal data class CatalogueScope(
     val album: Long? = null, val people: Set<Long> = emptySet(), val confirmedOnly: Boolean = false,
-    val peoplePage: PeoplePage? = null,
+    val peoplePage: PeoplePage? = null, val folder: Path? = null,
 )
 
 internal data class VectorSearch(val directory: Path, val mode: ProcessingMode, val indexed: Int?)
@@ -38,6 +38,8 @@ internal class CatalogueBrowser(
     var marked by mutableStateOf(emptySet<PhotoId>())
         private set
     var nextOffset by mutableStateOf<Int?>(null)
+        private set
+    var matchesPending by mutableStateOf(false)
         private set
     var loading by mutableStateOf(false)
         private set
@@ -85,6 +87,13 @@ internal class CatalogueBrowser(
 
     fun invalidate() {
         revision++
+    }
+
+    fun peopleChanged() {
+        val filters = request?.filters ?: return
+        if (filters.people.isEmpty() || filters.confirmedOnly) return
+        if (loading || marked.isNotEmpty() || metadataPhotos.size > metadataPageSize) matchesPending = true
+        else invalidate()
     }
 
     fun refreshAlbums() = updateAlbums()
@@ -164,6 +173,7 @@ internal class CatalogueBrowser(
     }
 
     fun loadMore() {
+        if (matchesPending) return
         val query = request ?: return
         val offset = nextOffset ?: return
         if (!loading) fetch(query, offset)
@@ -174,7 +184,10 @@ internal class CatalogueBrowser(
         val expected = ++generation
         loading = true
         searchError = null
-        if (offset == 0) nextOffset = null
+        if (offset == 0) {
+            nextOffset = null
+            matchesPending = false
+        }
         queryJob = workers.launch {
             if (offset == 0) delay(180)
             val result = runCatching { catalog.metadata(offset, query.text, query.filters) }
@@ -241,6 +254,7 @@ internal class CatalogueBrowser(
         loading = false
         searchError = null
         nextOffset = null
+        matchesPending = false
         metadataPhotos = emptyList()
         resetVectorSearch()
         publishResults()

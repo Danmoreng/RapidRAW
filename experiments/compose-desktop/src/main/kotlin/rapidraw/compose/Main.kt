@@ -1152,6 +1152,7 @@ internal class EditorState(
         catalogExpanded = show
         if (show) {
             showLibrary(true)
+            if (catalogue.scope?.peoplePage != null) catalogue.browse(CatalogueScope())
             refreshCatalogRoots()
         }
     }
@@ -1347,8 +1348,10 @@ internal class EditorState(
 
     fun showPeople(page: PeoplePage = PeoplePage()) {
         showLibrary(true)
+        showCatalog(false)
         semantic.reset()
         searchPhotos("")
+        page.variant?.takeIf { page.inPhoto }?.let(people::prioritize)
         catalogue.browse(CatalogueScope(peoplePage = page))
     }
 
@@ -1357,6 +1360,12 @@ internal class EditorState(
         semantic.reset()
         searchPhotos("")
         catalogue.browse(CatalogueScope(people = ids, confirmedOnly = confirmedOnly))
+    }
+
+    fun filterPeople(ids: Set<Long>, confirmedOnly: Boolean) {
+        val source = catalogue.scope ?: CatalogueScope(folder = folder.takeIf { catalogRoot != null })
+        catalogue.browse(if (ids.isEmpty() && source.folder != null) null
+            else source.copy(people = ids, confirmedOnly = confirmedOnly && ids.isNotEmpty()))
     }
 
     fun searchPhotos(query: String) {

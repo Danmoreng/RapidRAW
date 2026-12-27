@@ -84,7 +84,8 @@ internal fun PersonNameMatches(state: EditorState, query: String) {
         for (person in matches) {
             Action("People · ${person.label}", {
                 val scope = state.catalogue.scope
-                state.showPersonPhotos(scope?.people.orEmpty() + person.id, scope?.confirmedOnly == true)
+                state.searchPhotos("")
+                state.filterPeople(scope?.people.orEmpty() + person.id, scope?.confirmedOnly == true)
             })
         }
     }
@@ -96,11 +97,11 @@ internal fun PeopleFilters(state: EditorState, filters: CatalogFilters) {
     FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Action("← People", { state.showPeople() })
         groups.forEach { group ->
-            Action("${group.label}  ×", { state.showPersonPhotos(filters.people - group.id, filters.confirmedOnly) },
+            Action("${group.label}  ×", { state.filterPeople(filters.people - group.id, filters.confirmedOnly) },
                 selected = true, description = "Remove ${group.label} from the filter")
         }
         CompactCheckOption("Confirmed only", filters.confirmedOnly, {
-            state.showPersonPhotos(filters.people, it)
+            state.filterPeople(filters.people, it)
         }, modifier = Modifier)
         if (groups.size == 1) Action("Review matches", { state.showPeople(PeoplePage(person = groups.single().id)) })
     }
@@ -113,19 +114,20 @@ internal fun ColumnScope.PeoplePanel(state: EditorState, page: PeoplePage, viewp
     val group = people.groups.firstOrNull { it.id == page.person }
     val overview = page.variant == null && page.person == null
     val title = when {
-        page.filename != null -> "Faces in ${page.filename}"
+        page.inPhoto -> "Faces in ${page.filename}"
         page.suggestions -> "Possible matches · ${group?.label.orEmpty()}"
         group != null -> group.label
         else -> "People"
     }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Action("←", {
-            when {
-                overview -> state.showPersonPhotos(emptySet())
-                page.suggestions -> state.showPeople(page.copy(suggestions = false))
-                else -> state.showPeople()
-            }
-        }, description = if (overview) "All catalogued photos" else "Back to people")
+        val backToPhoto = page.person != null && page.variant != null && !page.suggestions
+        Action(if (backToPhoto) "← Faces in photo" else "←", {
+            if (overview) state.showPersonPhotos(emptySet()) else state.showPeople(page.parent())
+        }, description = when {
+            overview -> "All catalogued photos"
+            backToPhoto -> "Back to ${page.filename}"
+            else -> "Back to people"
+        })
         Text(title, Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleLarge,
             maxLines = 1, overflow = TextOverflow.Ellipsis)
         if (group != null) Action("Show photos · ${group.count}", { state.showPersonPhotos(setOf(group.id)) }, primary = true)
@@ -191,7 +193,7 @@ internal fun ColumnScope.PeoplePanel(state: EditorState, page: PeoplePage, viewp
     key(page) {
         when {
             overview -> PeopleOverview(state)
-            page.variant != null || group != null -> FaceReview(state, page, group, viewport)
+            page.inPhoto || group != null -> FaceReview(state, page, group, viewport)
             else -> Detail("This group no longer contains any faces.")
         }
     }
@@ -292,7 +294,8 @@ private fun ColumnScope.FaceReview(state: EditorState, page: PeoplePage, group: 
     if (group != null && !page.suggestions) {
         var name by remember(group.name) { mutableStateOf(group.name.orEmpty()) }
         val anchor = marked.singleOrNull()?.id ?: group.cover
-        val canSave = enabled && name.isNotBlank() && name.trim() != group.name && name.length <= 96
+        val canSave = enabled && name.isNotBlank() && name.trim() != group.name && name.length <= 96 &&
+            (group.name != null || marked.size <= 1)
         val save = { people.name(group, anchor, name) }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             CompactTextField(name, { name = it }, "Name", Modifier.width(220.dp).onPreviewKeyEvent {
@@ -304,9 +307,11 @@ private fun ColumnScope.FaceReview(state: EditorState, page: PeoplePage, group: 
             Action(if (group.name == null) "Save name" else "Rename", save, enabled = canSave, primary = true)
             if (group.name != null) {
                 Action("Remove name", { people.name(group, anchor, "") }, enabled = enabled)
-                Action("Find more matches", { state.showPeople(page.copy(suggestions = true)) }, enabled = enabled)
+                Action("Find more matches", { state.showPeople(page.copy(suggestions = true)) }, enabled = enabled && group.confirmed > 0)
             }
         }
+        if (group.name != null && group.confirmed == 0) Detail("No confirmed face for this name. New matches are paused.")
+        if (group.name == null && marked.size > 1 && name.isNotBlank()) Detail("Select a single face to name this person.")
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             val pending = faces.filterNot { it.confirmed }
             Action("Select unconfirmed · ${pending.size}", { selected = pending.mapTo(linkedSetOf(), PersonFace::id) },
@@ -341,17 +346,17 @@ private fun ColumnScope.FaceReview(state: EditorState, page: PeoplePage, group: 
         })
         return
     }
-    val labels = if (page.variant != null) people.groups.associateBy(PersonGroup::id) else emptyMap()
+    val labels = if (page.inPhoto) people.groups.associateBy(PersonGroup::id) else emptyMap()
     FaceGrid(faces, PersonFace::id) { face ->
         val person = labels[face.person]
         val toggle = { selected = selected.toggle(face.id) }
-        val view = { state.showPeople(PeoplePage(person = face.person, anchor = face.id)) }
-        val title = person?.label ?: face.file
+        val view = { state.showPeople(page.copy(person = face.person, anchor = face.id)) }
+        val title = person?.matchLabel(face.confirmed) ?: face.file
         FaceCard(people, face.id, title, face.id in selected, if (person != null) view else if (page.suggestions) {
             { people.original(face.variant, state::openCataloguePhoto) }
         } else toggle) {
             when {
-                page.variant != null -> Action(if (person?.name != null) "Review" else "Name person", view)
+                page.inPhoto -> Action(if (person?.name != null) "Review" else "Name person", view)
                 page.suggestions && group != null -> {
                     Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                         Action("Add", { people.move(face, group.id) }, enabled = enabled, primary = true)

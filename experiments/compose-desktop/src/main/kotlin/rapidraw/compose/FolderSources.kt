@@ -140,7 +140,7 @@ internal fun SourcesPanel(
 @Composable
 private fun FolderSources(state: EditorState, workspace: WorkspaceUi, sources: List<Path>, query: String, compact: Boolean) {
     if (sources.isEmpty()) return
-    val current = state.folder.takeIf { state.catalogue.scope == null && !state.semantic.visible }
+    val current = state.catalogue.scope?.folder ?: state.folder.takeIf { state.catalogue.scope == null && !state.semantic.visible }
     val children = remember { mutableStateMapOf<Path, List<Path>>() }
     var refresh by remember { mutableIntStateOf(0) }
     val pinned = workspace.layout.pinnedFolders.filter { saved -> sources.any(saved::startsWith) }

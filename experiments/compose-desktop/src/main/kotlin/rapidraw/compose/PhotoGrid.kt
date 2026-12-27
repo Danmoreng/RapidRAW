@@ -86,10 +86,10 @@ internal fun PhotoGrid(
     val catalogueResults = state.usesCatalogueResults && !imageSearch
     val peoplePage = catalogueScope?.peoplePage?.takeUnless { imageSearch }
     val namedPerson = state.people.namedPerson(catalogue.query)
-    val folder = state.folder?.takeIf { catalogueScope == null && state.catalogRoot != null }
+    val folder = catalogueScope?.folder ?: state.folder?.takeIf { catalogueScope == null && state.catalogRoot != null }
     val filters = CatalogFilters(folder, state.minimumRating, state.flagFilter, state.colorFilter, state.captureFilter,
         catalogueScope?.album, catalogueScope?.people.orEmpty(), catalogueScope?.confirmedOnly == true)
-    val similarFilters = filters.copy(folder = folder.takeIf { search.currentFolderOnly })
+    val similarFilters = filters.copy(folder = folder.takeIf { search.currentFolderOnly || catalogueScope?.folder != null })
     val indexed = search.status?.indexed
     val vector = search.modelDirectory?.takeIf { search.runtimeReady && indexed != 0 }?.let {
         VectorSearch(it, state.processing.mode, indexed.takeUnless { search.indexing })
@@ -126,7 +126,7 @@ internal fun PhotoGrid(
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Column(Modifier.weight(1f)) {
-                        val title = catalogue.activeAlbum?.name ?: when {
+                        val title = catalogue.activeAlbum?.name ?: catalogueScope?.folder?.name ?: when {
                             filters.people.size > 1 -> "Photos together"
                             filters.people.isNotEmpty() -> state.people.groups.firstOrNull { it.id in filters.people }?.label
                             else -> null
@@ -167,7 +167,7 @@ internal fun PhotoGrid(
                         GalleryFilters(state, viewport, Modifier.weight(1f))
                     }
                 }
-                if (!imageSearch && namedPerson == null && catalogue.query.trim().length >= 2) {
+                if (!imageSearch && (!catalogueResults || namedPerson == null) && catalogue.query.trim().length >= 2) {
                     PersonNameMatches(state, catalogue.query.trim())
                 }
                 if (imageSearch || catalogueResults && catalogue.query.isNotBlank() && namedPerson == null || search.indexing) {
@@ -256,8 +256,9 @@ private fun hasGalleryFilters(state: EditorState): Boolean {
 private fun GalleryFilters(state: EditorState, viewport: Container, modifier: Modifier) {
     val search = state.semantic
     val scroll = rememberScrollState()
-    val choices = if (state.catalogue.scope != null || search.visible && !search.currentFolderOnly) search.captureChoices
-        else state.folderCaptureChoices
+    val scope = state.catalogue.scope
+    val choices = if (scope?.folder == null && (scope != null || search.visible && !search.currentFolderOnly))
+        search.captureChoices else state.folderCaptureChoices
     val activeCount = ExposureFilter.entries.count { it.selected(state.captureFilter) != null }
     LaunchedEffect(activeCount) { scroll.scrollTo(0) }
     Row(modifier, horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -326,8 +327,13 @@ private fun GallerySelectionBar(state: EditorState, showExport: () -> Unit) {
                     enabled = targets.size - hidden >= 2 && state.canChangePhotoEdits && !pending,
                     description = "Group similar originals and compare faces and focus")
             }
-            if (!search.visible && state.usesCatalogueResults && catalogue.nextOffset != null) {
-                Action(if (catalogue.loading) "Loading…" else "Load more", catalogue::loadMore, enabled = !catalogue.loading)
+            if (!search.visible && state.usesCatalogueResults) {
+                if (catalogue.matchesPending) {
+                    Action("Refresh matches", catalogue::invalidate, enabled = !catalogue.loading,
+                        description = "Reload the first page with newly indexed photos")
+                } else if (catalogue.nextOffset != null) {
+                    Action(if (catalogue.loading) "Loading…" else "Load more", catalogue::loadMore, enabled = !catalogue.loading)
+                }
             }
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {

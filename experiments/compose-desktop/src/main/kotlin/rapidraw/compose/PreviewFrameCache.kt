@@ -28,6 +28,10 @@ internal data class Bm3dCacheKey(val source: ImageSourceStamp, val settings: Bm3
 internal const val RAW_DEVELOPMENT_CACHE_SUFFIX = "\nraw-development-v4"
 
 private data class RawCacheKey(val stamp: ImageSourceStamp, val lensCa: Boolean)
+internal data class RawPreload(val path: Path, val lensCa: Boolean) {
+    @Volatile var rank = 0
+}
+
 private class CachedRaw(val image: DevelopedRaw, pendingWrite: Boolean) {
     val pending = AtomicBoolean(pendingWrite)
 }
@@ -80,10 +84,10 @@ internal class PreviewFrameCache(size: RawCacheSize) : AutoCloseable {
         reduced.dispose()
     }
 
-    fun preload(stamp: ImageSourceStamp, request: RawRequest, generation: Long, lensCa: Boolean, rank: Int? = null) {
-        val key = RawCacheKey(stamp, lensCa)
-        if (key in overviews && (rank != 1 || key in rawMemory)) return
-        val image = develop(stamp, request, generation, lensCa, ahead = rank ?: 1)
+    fun preload(stamp: ImageSourceStamp, request: RawRequest, generation: Long, target: RawPreload) {
+        val key = RawCacheKey(stamp, target.lensCa)
+        if (key in overviews && (target.rank != 1 || key in rawMemory)) return
+        val image = develop(stamp, request, generation, target.lensCa, ahead = target)
         try {
             prepareOverview(image)
         } finally {
@@ -91,11 +95,11 @@ internal class PreviewFrameCache(size: RawCacheSize) : AutoCloseable {
         }
     }
 
-    fun develop(stamp: ImageSourceStamp, request: RawRequest, generation: Long, lensCa: Boolean, ahead: Int = 0): DevelopedRaw {
+    fun develop(stamp: ImageSourceStamp, request: RawRequest, generation: Long, lensCa: Boolean, ahead: RawPreload? = null): DevelopedRaw {
         val key = RawCacheKey(stamp, lensCa)
         rawMemory.acquire(key)?.let {
             if (trace) System.err.println("RAW preview memory cache hit")
-            if (ahead == 0 && it.pending.compareAndSet(true, false)) storeRaw(key, it.image)
+            if (ahead == null && it.pending.compareAndSet(true, false)) storeRaw(key, it.image)
             return it.image
         }
         val file = rawPath(stamp, lensCa)
@@ -103,14 +107,14 @@ internal class PreviewFrameCache(size: RawCacheSize) : AutoCloseable {
             nativeImages.raw_read_cached(path, stamp.source.toString())?.let { frame -> DevelopedRaw(frame, stamp, lensCa) }
         }
         if (cached != null) {
-            rawMemory.remember(key, CachedRaw(cached, false), ahead)
+            rawMemory.remember(key, CachedRaw(cached, false), ahead?.rank ?: 0)
             if (trace) System.err.println("RAW preview disk cache hit")
             return cached
         }
         val decoded = request.load(stamp, generation, lensCa)
         if (stillCurrent(stamp)) {
-            rawMemory.remember(key, CachedRaw(decoded, ahead > 0), ahead)
-            if (ahead == 0) storeRaw(key, decoded)
+            rawMemory.remember(key, CachedRaw(decoded, ahead != null), ahead?.rank ?: 0)
+            if (ahead == null) storeRaw(key, decoded)
         }
         return decoded
     }
@@ -248,19 +252,18 @@ internal class PreviewFrameCache(size: RawCacheSize) : AutoCloseable {
 }
 
 internal class RawReadAhead(private val scope: CoroutineScope, private val frames: PreviewFrameCache) : AutoCloseable {
-    data class Target(val path: Path, val lensCa: Boolean)
-
     private val worker = Dispatchers.IO.limitedParallelism(1)
     private val request = RawRequest()
     private var sequence = 0L
-    private var active: Target? = null
+    private var active: RawPreload? = null
     private var job: Job? = null
-    private var queue = emptyList<IndexedValue<Target>>()
+    private var queue = emptyList<RawPreload>()
 
-    fun select(path: Path?, neighbours: List<Target> = emptyList()) {
-        val expected = path != null && (active?.path == path || active in neighbours)
+    fun select(path: Path?, neighbours: List<RawPreload> = emptyList()) {
         queue = emptyList()
-        if (!expected) {
+        if (path != null && active?.path == path) {
+            active?.rank = 1
+        } else if (active !in neighbours) {
             request.update(++sequence)
             job?.cancel()
             job = null
@@ -273,14 +276,18 @@ internal class RawReadAhead(private val scope: CoroutineScope, private val frame
         return job?.let { target.lensCa to it }
     }
 
-    fun schedule(targets: List<Target>, current: DevelopedRaw?) {
+    fun schedule(targets: List<RawPreload>, current: DevelopedRaw?) {
         if (current != null) scope.launch(worker) { frames.prepareOverview(current) }
-        queue = targets.withIndex().filterNot { it.index > 0 && it.value == active }
+        queue = targets.filterIndexed { index, target ->
+            val running = active?.takeIf { it == target }
+            (running ?: target).rank = index + 1
+            running == null
+        }
         if (job == null) next()
     }
 
     private fun next() {
-        val (index, target) = queue.firstOrNull() ?: return
+        val target = queue.firstOrNull() ?: return
         queue = queue.drop(1)
         active = target
         val token = ++sequence
@@ -289,7 +296,7 @@ internal class RawReadAhead(private val scope: CoroutineScope, private val frame
             runCatching {
                 val stamp = ImageSourceStamp.read(target.path)
                 ensureActive()
-                frames.preload(stamp, request, token, target.lensCa, index + 1)
+                frames.preload(stamp, request, token, target)
             }
             ensureActive()
             EventQueue.invokeLater {

@@ -155,8 +155,9 @@ internal class SeriesReview(
             nativeImages.series_analyze(handle, photo.path.toString(), raw, jpeg, output)
         }.jsonObject
         val reply = if (photo.format == PhotoFormat.Raw) {
-            frames.preload(stamp, request, 1, lensCa = false)
-            val image = frames.overview(stamp, false) ?: frames.develop(stamp, request, 1, lensCa = false, ahead = 1)
+            val target = RawPreload(photo.path, lensCa = false)
+            frames.preload(stamp, request, 1, target)
+            val image = frames.overview(stamp, false) ?: frames.develop(stamp, request, 1, lensCa = false, ahead = target)
             try {
                 checkNotNull(image.withFrame(::run))
             } finally {

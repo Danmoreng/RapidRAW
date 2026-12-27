@@ -1898,12 +1898,12 @@ internal class EditorState(
         }
     }
 
-    private fun neighbourTargets(): List<RawReadAhead.Target> =
+    private fun neighbourTargets(): List<RawPreload> =
         listOf(1, 2, -1, 3, 4).mapNotNull { offset ->
             val photo = photos.getOrNull(selectedIndex + offset * browseDirection) ?: return@mapNotNull null
             if (!photo.editable || photo.format != PhotoFormat.Raw || photo.path == selected?.path) return@mapNotNull null
             val edit = sessions[photo.id]?.current?.edit ?: initialPhotoEdit(photo)
-            RawReadAhead.Target(photo.path, edit?.usesLensCa == true)
+            RawPreload(photo.path, edit?.usesLensCa == true)
         }.distinct()
 
     private fun preloadNeighbours(current: DevelopedRaw?) {

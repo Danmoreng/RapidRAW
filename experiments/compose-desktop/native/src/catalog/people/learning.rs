@@ -141,14 +141,15 @@ pub(super) struct References {
 }
 
 impl References {
-    pub fn load(conn: &Connection, scanning: bool) -> Result<Self> {
+    fn examples(conn: &Connection, scanning: bool, person: Option<i64>) -> Result<Self> {
         let mut refs = Self::default();
         let mut q = conn.prepare(
-            "SELECT p.id,p.name IS NOT NULL,f.vector,f.confirmed FROM people.person p JOIN people.visible f ON f.person=p.id
-             WHERE f.confirmed OR (?1 AND p.name IS NULL
-               AND f.id=(SELECT id FROM people.visible WHERE person=p.id ORDER BY confirmed DESC,id LIMIT 1))
+            "SELECT p.id,p.name IS NOT NULL,f.vector,f.confirmed
+             FROM people.person p CROSS JOIN people.visible f ON f.person=p.id
+             WHERE (?2 IS NULL OR p.id=?2) AND (f.confirmed OR (?1 AND p.name IS NULL
+               AND f.id=(SELECT id FROM people.visible WHERE person=p.id ORDER BY confirmed DESC,id LIMIT 1)))
              ORDER BY p.id,f.id")?;
-        let mut rows = q.query([scanning])?;
+        let mut rows = q.query(params![scanning, person])?;
         while let Some(row) = rows.next()? {
             let pool = if row.get::<_, bool>(3)? {
                 &mut refs.confirmed
@@ -161,10 +162,11 @@ impl References {
         }
         let mut q = conn.prepare(
             "SELECT r.person,f.vector FROM people.rejected r JOIN people.face f ON f.id=r.face
-             WHERE NOT EXISTS(SELECT 1 FROM people.visibility v WHERE v.face=f.id AND v.decision='manual')
+             WHERE (?1 IS NULL OR r.person=?1)
+               AND NOT EXISTS(SELECT 1 FROM people.visibility v WHERE v.face=f.id AND v.decision='manual')
              ORDER BY r.person,r.face",
         )?;
-        let mut rows = q.query([])?;
+        let mut rows = q.query([person])?;
         while let Some(row) = rows.next()? {
             let id = row.get(0)?;
             if let Some(examples) = refs
@@ -185,6 +187,11 @@ impl References {
             examples.positive.shrink_to_fit();
             examples.negative.shrink_to_fit();
         }
+        Ok(refs)
+    }
+
+    pub fn load(conn: &Connection, scanning: bool) -> Result<Self> {
+        let mut refs = Self::examples(conn, scanning, None)?;
         let mut q = conn.prepare(
             "SELECT a.pixels FROM people.visibility v JOIN people.appearance a ON v.face=a.face
              WHERE v.decision='manual'",
@@ -195,10 +202,11 @@ impl References {
         Ok(refs)
     }
 
-    pub fn named(&self, person: i64) -> Option<&Examples> {
-        self.confirmed
-            .get(&person)
-            .filter(|examples| examples.named)
+    pub fn named(conn: &Connection, person: i64) -> Result<Option<Examples>> {
+        Ok(Self::examples(conn, false, Some(person))?
+            .confirmed
+            .remove(&person)
+            .filter(|examples| examples.named))
     }
 
     pub fn seed(&mut self, person: i64, face: Vector) {

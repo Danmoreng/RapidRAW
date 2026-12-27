@@ -375,7 +375,7 @@ fn status(conn: &Connection, installation: &str) -> Result<Value> {
         "SELECT (SELECT paused FROM people.settings),count(*),
                 count(*) FILTER(WHERE s.state='done'),count(*) FILTER(WHERE s.state='failed'),
                 count(*) FILTER(WHERE s.state='pending' AND COALESCE(o.available,a.available)=1),
-                (SELECT count(*) FROM people.visible),
+                (SELECT count(*) FROM people.face),
                 (SELECT a.filename || ' — ' || s.error FROM people.scan s JOIN asset a ON a.id=s.asset WHERE s.state='failed' LIMIT 1),
                 (SELECT count(*) FROM people.review),
                 (SELECT count(*) FROM people.visibility WHERE decision!='restored'),
@@ -385,7 +385,7 @@ fn status(conn: &Connection, installation: &str) -> Result<Value> {
         params![installation, PLATFORM],
         |r| Ok(json!({
             "paused": r.get::<_, bool>(0)?, "total": r.get::<_, i64>(1)?, "done": r.get::<_, i64>(2)?,
-            "failed": r.get::<_, i64>(3)?, "pending": r.get::<_, i64>(4)?, "faces": r.get::<_, i64>(5)?,
+            "failed": r.get::<_, i64>(3)?, "pending": r.get::<_, i64>(4)?, "faces": r.get::<_, i64>(5)? - r.get::<_, i64>(8)?,
             "failure": r.get::<_, Option<String>>(6)?, "review": r.get::<_, i64>(7)?,
             "hidden": r.get::<_, i64>(8)?, "remaining": r.get::<_, i64>(9)?
         })),
@@ -430,8 +430,7 @@ fn members(conn: &Connection, predicate: &str, fields: impl rusqlite::Params) ->
 }
 
 fn suggestions(conn: &Connection, person: i64) -> Result<Value> {
-    let references = References::load(conn, false)?;
-    let Some(examples) = references.named(person) else {
+    let Some(examples) = References::named(conn, person)? else {
         return Ok(json!([]));
     };
     let mut q = conn.prepare(

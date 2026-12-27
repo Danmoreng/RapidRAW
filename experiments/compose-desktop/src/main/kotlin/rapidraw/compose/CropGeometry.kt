@@ -114,7 +114,27 @@ internal fun Crop.withAspect(ratio: Float): Crop {
     return Crop(x, y, min(1f, x + newWidth), min(1f, y + newHeight))
 }
 
-internal fun Crop.resizeLocked(ratio: Float, x: Int, y: Int, dx: Float, dy: Float): Crop {
+private fun Crop.originalDragRatio(imageAspect: Float, movedWidth: Float, movedHeight: Float): Float {
+    val flipped = 1f / (imageAspect * imageAspect)
+    if (imageAspect == 1f || flipped !in 0.012f..(1f / 0.012f)) return 1f
+    val w = max(0f, movedWidth) * imageAspect
+    val h = max(0f, movedHeight)
+    val threshold = min(1.05f, (1f + max(imageAspect, 1f / imageAspect)) / 2f)
+    val landscape = when {
+        w > h * threshold -> true
+        h > w * threshold -> false
+        else -> width * imageAspect > height
+    }
+    return if (landscape == (imageAspect > 1f)) 1f else flipped
+}
+
+internal fun Crop.resizeLocked(
+    aspect: CropAspect, imageAspect: Float, current: Crop, x: Int, y: Int, dx: Float, dy: Float,
+): Crop {
+    val movedWidth = width + dx * x
+    val movedHeight = height + dy * y
+    val ratio = if (aspect == CropAspect.Original) current.originalDragRatio(imageAspect, movedWidth, movedHeight)
+        else checkNotNull(aspect.normalized(imageAspect))
     val anchorX = if (x < 0) right else if (x > 0) left else (left + right) / 2f
     val anchorY = if (y < 0) bottom else if (y > 0) top else (top + bottom) / 2f
     fun available(anchor: Float, side: Int): Float = when {
@@ -124,8 +144,6 @@ internal fun Crop.resizeLocked(ratio: Float, x: Int, y: Int, dx: Float, dy: Floa
     }
     val maxHeight = min(available(anchorX, x) / ratio, available(anchorY, y))
     val minHeight = max(0.012f, 0.012f / ratio).coerceAtMost(maxHeight)
-    val movedWidth = width + dx * x
-    val movedHeight = height + dy * y
     val requested = when {
         x == 0 -> movedHeight
         y == 0 -> movedWidth / ratio

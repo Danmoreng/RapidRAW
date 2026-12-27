@@ -120,7 +120,7 @@ internal data class ViewportState(
     val clipping: Boolean = false,
     val transform: PreviewTransform = PreviewTransform(),
     val cropping: Boolean = false,
-    val cropRatio: Float? = null,
+    val cropImageAspect: Float? = null,
     val drawingHorizon: Boolean = false,
     val horizon: HorizonLine? = null,
     val drawingPerspective: Boolean = false,
@@ -144,6 +144,7 @@ internal class NativeViewport(
     private val onClosed: () -> Unit,
     private val onViewChange: (PreviewTransform) -> Unit,
     private val onCrop: (Crop) -> Unit,
+    private val onApplyCrop: () -> Unit,
     private val onHorizon: (HorizonLine?, Boolean) -> Unit,
     private val onPerspectiveLine: (HorizonLine?, Boolean) -> Unit,
     private val onFocusPhoto: () -> Unit,
@@ -198,6 +199,7 @@ internal class NativeViewport(
         val available get() = bounds.size
     }
     private data class CropHandle(val x: Int, val y: Int) {
+        val moves get() = x == 0 && y == 0
         val cursor: Int
             get() = when (x to y) {
                 -1 to -1 -> Cursor.NW_RESIZE_CURSOR
@@ -318,6 +320,7 @@ internal class NativeViewport(
                     val crop = state.edit.crop.oriented(state.edit.quarterTurns)
                     val handle = cropHandle(event, point, crop) ?: return
                     cropDrag = CropDrag(point, crop, handle)
+                    if (handle.moves) clickStart = physicalPoint(event)
                     syncCursor(handle)
                 } else if (state.comparison.split && overSplit(event)) {
                     draggingSplit = true
@@ -355,18 +358,25 @@ internal class NativeViewport(
                         .coerceIn(0.02f, 0.98f))
                     return
                 }
+                val point = physicalPoint(event)
+                clickStart?.let { start ->
+                    if (withinClickDistance(event, start, point)) return
+                    clickStart = null
+                }
                 cropDrag?.let { drag ->
-                    val point = imagePoint(event) ?: return
+                    val cursor = imagePoint(event) ?: return
                     val crop = drag.crop
                     val (x, y) = drag.handle
-                    val dx = point.x - drag.start.x
-                    val dy = point.y - drag.start.y
-                    val updated = if (x == 0 && y == 0) {
+                    val dx = cursor.x - drag.start.x
+                    val dy = cursor.y - drag.start.y
+                    val edit = state.edit
+                    val updated = if (drag.handle.moves) {
                         val mx = dx.coerceIn(-crop.left, 1f - crop.right)
                         val my = dy.coerceIn(-crop.top, 1f - crop.bottom)
                         Crop(crop.left + mx, crop.top + my, crop.right + mx, crop.bottom + my)
-                    } else if (state.cropRatio != null) {
-                        crop.resizeLocked(checkNotNull(state.cropRatio), x, y, dx, dy)
+                    } else if (edit.cropAspect != CropAspect.Free) {
+                        crop.resizeLocked(edit.cropAspect.oriented(edit.quarterTurns), state.cropImageAspect ?: return,
+                            edit.crop.oriented(edit.quarterTurns), x, y, dx, dy)
                     } else {
                         val width = min(0.02f, crop.width)
                         val height = min(0.02f, crop.height)
@@ -377,13 +387,8 @@ internal class NativeViewport(
                             if (y > 0) (crop.bottom + dy).coerceIn(crop.top + height, 1f) else crop.bottom,
                         )
                     }
-                    onCrop(updated.unrotated(state.edit.quarterTurns))
+                    onCrop(updated.unrotated(edit.quarterTurns))
                     return
-                }
-                val point = physicalPoint(event)
-                clickStart?.let { start ->
-                    if (withinClickDistance(event, start, point)) return
-                    clickStart = null
                 }
                 val previous = lastPan ?: return
                 val available = viewportSize()
@@ -436,8 +441,10 @@ internal class NativeViewport(
                 val tap = event.button == MouseEvent.BUTTON1 &&
                     clickStart?.let { withinClickDistance(event, it, point) } == true
                 clickStart = null
-                if (tap) {
-                    if (state.photoFullscreen) {
+                if (tap && modalDim == 0f) {
+                    if (state.cropping) {
+                        if (event.clickCount == 2) onApplyCrop()
+                    } else if (state.photoFullscreen) {
                         if (event.clickCount == 2) onExitPhotoFullscreen()
                     } else if (state.transform.zoom == 0f) zoomAt(point, 1f)
                     else onViewChange(PreviewTransform())
@@ -785,14 +792,14 @@ internal class NativeViewport(
             viewport.cull?.useCrops != state.cull?.useCrops
         if (viewport.image !== state.image || viewport.comparison != state.comparison) histogram = null
         if (viewport.image !== state.image || !viewport.cropping || viewport.edit.quarterTurns != state.edit.quarterTurns ||
-            viewport.cropRatio != state.cropRatio || viewport.drawingHorizon || viewport.drawingPerspective) cropDrag = null
+            viewport.edit.cropAspect != state.edit.cropAspect || viewport.drawingHorizon || viewport.drawingPerspective) cropDrag = null
         if ((!viewport.drawingHorizon && !viewport.drawingPerspective) || viewport.edit.quarterTurns != state.edit.quarterTurns ||
             viewport.image !== state.image || viewport.drawingPerspective != state.drawingPerspective) {
             horizonStart = null
         }
         if (viewport.transform.zoom == 0f || viewport.image !== state.image || changedGroup) lastPan = null
-        if (viewport.image !== state.image || viewport.comparison != state.comparison || viewport.cropping ||
-            viewport.pickingWhiteBalance || changedGroup) clickStart = null
+        if (viewport.image !== state.image || viewport.comparison != state.comparison || viewport.cropping != state.cropping ||
+            viewport.cropping && cropDrag == null || viewport.pickingWhiteBalance || changedGroup) clickStart = null
         if (viewport.comparison != state.comparison || viewport.image !== state.image) draggingSplit = false
         if (viewport.findingHealingSource || (viewport.brushRadius == null && viewport.maskDrawing == null) ||
             viewport.maskDrawing != state.maskDrawing ||

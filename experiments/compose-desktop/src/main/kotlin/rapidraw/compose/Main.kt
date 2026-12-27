@@ -142,6 +142,7 @@ private fun openEditor(
         onFailure = { state.gpuError = it },
         onClosed = { window.dispose() },
         onCrop = { state.updateCrop(it) },
+        onApplyCrop = { state.applyCrop() },
         onHorizon = { line, finish -> state.updateHorizon(line, finish) },
         onPerspectiveLine = { line, finish -> state.updatePerspectiveLine(line, finish) },
         onFocusPhoto = { state.focusPhoto() },
@@ -3493,13 +3494,16 @@ internal class EditorState(
         refreshViewport()
     }
 
+    private fun initialCropAspect(): CropAspect =
+        if (edit.crop == Crop() && edit.cropAspect == CropAspect.Free) CropAspect.Original else edit.cropAspect
+
     fun beginCrop() {
         if (!canAdjust || session == null || cropping || applyingEdits) return
         exitHealing()
         stopMasks()
         pickingWhiteBalance = false
         comparison = Comparison.Off
-        replaceCropDraft(edit.cropDraft())
+        replaceCropDraft(edit.cropDraft().copy(aspect = initialCropAspect()))
         refreshViewport()
     }
 
@@ -3775,7 +3779,10 @@ internal class EditorState(
         }
         val active = session ?: return
         val draft = cropDraft ?: return
-        val updated = draft.applyTo(edit)
+        val committed = if (draft.crop == edit.crop && draft.aspect == initialCropAspect()) {
+            draft.copy(aspect = edit.cropAspect)
+        } else draft
+        val updated = committed.applyTo(edit)
         if (updated != edit) {
             active.replace(active.current.copy(edit = updated))
             viewTransform = PreviewTransform()
@@ -3842,10 +3849,7 @@ internal class EditorState(
             clipping = clipping,
             transform = if (fitPreview) PreviewTransform() else viewTransform,
             cropping = draft != null,
-            cropRatio = draft?.let {
-                val ratio = imageAspect(it.turns) ?: return@let null
-                it.aspect.oriented(it.turns).normalized(ratio)
-            },
+            cropImageAspect = draft?.let { imageAspect(it.turns) },
             drawingHorizon = drawingHorizon,
             horizon = horizonLine,
             drawingPerspective = drawingPerspective,

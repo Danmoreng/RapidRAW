@@ -819,8 +819,7 @@ internal class EditorState(
     val canSaveAll: Boolean get() = !saving && !cropping && saveAllPhotos.any { photo ->
         sessions[photo.id]?.let { it.current != it.saved } == true
     }
-    private fun exportPhotos(): List<Photo> = when {
-        cullFromCatalogue -> cullPhotos.orEmpty()
+    private fun exportPhotos(): List<Photo> = cullPhotos ?: when {
         libraryVisible && semantic.visible -> listOfNotNull(semantic.selected.takeUnless { semantic.searching })
         libraryVisible && usesCatalogueResults ->
             if (catalogue.loading && catalogue.nextOffset == null) emptyList() else catalogue.selection
@@ -828,7 +827,7 @@ internal class EditorState(
         else -> markedPhotos
     }
     fun exportTargets(): List<Photo> = exportPhotos().let {
-        if (cullFromCatalogue || libraryVisible && (usesCatalogueResults || semantic.visible)) it
+        if (cullPhotos != null || libraryVisible && (usesCatalogueResults || semantic.visible)) it
         else photoSort.order(it, photoMetadata)
     }
     fun canExport(photos: List<Photo>) = !catalogImporting && exportProgress == null && !bm3dRunning &&
@@ -1610,14 +1609,13 @@ internal class EditorState(
 
     fun seriesRemainder(): Set<PhotoId> {
         val review = seriesReview ?: return emptySet()
-        if (review.running || !reviewingSeries || review.group == null || review.processed != review.photos.size || applyingEdits) return emptySet()
+        if (review.running || !reviewingSeries || review.fromCatalogue || usesCatalogueResults || review.group == null ||
+            review.processed != review.photos.size || applyingEdits) return emptySet()
         val group = review.ranked.map { it.photo }
         if (group.none { flagOf(it) == PhotoFlag.Pick }) return emptySet()
-        val visible = if (review.fromCatalogue) catalogue.photos else photos
         val candidates = group.mapTo(hashSetOf(), Photo::id)
-        val copies = (if (review.fromCatalogue) visible else folderPhotos).asSequence()
-            .filter { it.id.copy != 0 }.map { it.path }.toSet()
-        return visible.filter { it.id in candidates && it.path !in copies && it.editable &&
+        val copies = folderPhotos.asSequence().filter { it.id.copy != 0 }.map { it.path }.toSet()
+        return photos.filter { it.id in candidates && it.path !in copies && it.editable &&
             flagOf(it) != PhotoFlag.Pick && ratingOf(it) == 0 && !hasPhotoEdits(it)
         }.mapTo(linkedSetOf(), Photo::id)
     }
@@ -1625,12 +1623,8 @@ internal class EditorState(
     fun selectSeriesRemainder() {
         val targets = seriesRemainder()
         if (targets.isEmpty()) return
-        if (seriesReview?.fromCatalogue == true) {
-            catalogue.selectOnly(targets)
-        } else {
-            selectInGrid(photos.indexOfFirst { it.id in targets })
-            marked = targets
-        }
+        selectInGrid(photos.indexOfFirst { it.id in targets })
+        marked = targets
         endSeries()
         showNotice("Selected ${targets.size} unpicked originals in the gallery. No files moved.")
     }

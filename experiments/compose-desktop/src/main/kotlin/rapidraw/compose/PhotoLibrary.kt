@@ -264,8 +264,9 @@ internal data class PreviewPixels(
 
 internal val thumbnailDispatcher = Dispatchers.IO.limitedParallelism(2)
 
-internal fun loadPreview(path: Path): PreviewPixels {
-    val (image, sourceWidth, sourceHeight) = readRaster(path, 2400)
+internal fun loadPreview(path: Path, textureLimit: Int = 2400): PreviewPixels {
+    val edge = if (photoFormat(path) == PhotoFormat.Jpeg) textureLimit.takeIf { it > 0 } ?: 8192 else 2400
+    val (image, sourceWidth, sourceHeight) = readRaster(path, edge)
     val rgba = ByteArray(image.width * image.height * 4)
     val row = IntArray(image.width)
     var index = 0
@@ -379,7 +380,9 @@ private fun readRaster(input: ImageInputStream, limit: Int, orientation: Int): R
         val width = reader.getWidth(0)
         val height = reader.getHeight(0)
         check(width > 0 && height > 0) { "Invalid image dimensions." }
-        val step = (max(width, height) - 1) / limit + 1
+        var step = (max(width, height) - 1) / limit + 1
+        val maxPixels = (Runtime.getRuntime().maxMemory() / 32).coerceIn(6_000_000L, 100_000_000L)
+        while (((width - 1L) / step + 1) * ((height - 1L) / step + 1) > maxPixels) step++
         val params = reader.defaultReadParam.apply { setSourceSubsampling(step, step, 0, 0) }
         val image = orient(reader.read(0, params), orientation)
         return if (orientation in 5..8) Raster(image, height, width) else Raster(image, width, height)

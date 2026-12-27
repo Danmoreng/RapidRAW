@@ -651,6 +651,11 @@ internal class EditorState(
     private var splitPosition = 0.5f
     val camera: Boolean get() = comparison == Comparison.Camera && cameraPixels != null
     val cameraLoading: Boolean get() = comparison.camera && cameraPixels == null
+    val comparisonLabel: String get() {
+        val jpeg = cameraPixels?.takeIf { comparison.camera } ?: return comparison.label
+        return if (jpeg.width == pixels?.width && jpeg.height == pixels?.height) comparison.label
+        else "${comparison.label} · JPEG ${jpeg.width} × ${jpeg.height}"
+    }
     var cropDraft by mutableStateOf<CropDraft?>(null)
         private set
     private var straightenJob by mutableStateOf<Job?>(null)
@@ -1761,7 +1766,7 @@ internal class EditorState(
     ): LoadedPhoto {
         if (photo.format != PhotoFormat.Raw) {
             val stamp = ImageSourceStamp.read(photo.path)
-            return LoadedPhoto(loadPreview(photo.path), stamp)
+            return LoadedPhoto(loadPreview(photo.path, viewport.textureLimit), stamp)
         }
         return try {
             val stamp = ImageSourceStamp.read(photo.path)
@@ -1772,7 +1777,7 @@ internal class EditorState(
             currentCoroutineContext().ensureActive()
             val jpeg = photo.raster ?: throw failure
             val stamp = ImageSourceStamp.read(jpeg)
-            LoadedPhoto(loadPreview(jpeg).copy(mode = 4), stamp, "RAW development failed. Showing the JPEG companion.")
+            LoadedPhoto(loadPreview(jpeg, viewport.textureLimit).copy(mode = 4), stamp, "RAW development failed. Showing the JPEG companion.")
         }
     }
 
@@ -3153,7 +3158,7 @@ internal class EditorState(
         val jpeg = selected?.raster ?: return
         val generation = imageGeneration
         cameraJob = io.launch {
-            val result = runCatching { loadPreview(jpeg) }
+            val result = runCatching { loadPreview(jpeg, viewport.textureLimit) }
             ensureActive()
             EventQueue.invokeLater {
                 if (closed || generation != imageGeneration) return@invokeLater

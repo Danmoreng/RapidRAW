@@ -346,7 +346,7 @@ private fun EditorCommandBar(
                     val status = when {
                         state.showingBrushSource -> state.previewLabel
                         state.cameraLoading -> "Loading camera JPEG…"
-                        state.comparison != Comparison.Off -> state.comparison.label
+                        state.comparison != Comparison.Off -> state.comparisonLabel
                         else -> null
                     }
                     val size = "${pixels.sourceWidth} × ${pixels.sourceHeight}"

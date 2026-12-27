@@ -21,6 +21,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.floatOrNull
 import kotlinx.serialization.json.int
@@ -28,11 +29,14 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
+
+internal enum class PeopleQueue { Review, Hidden }
 
 internal data class PeoplePage(
     val person: Long? = null, val anchor: Long? = null, val variant: Long? = null, val filename: String? = null,
-    val suggestions: Boolean = false,
+    val suggestions: Boolean = false, val queue: PeopleQueue? = null,
 ) {
     val inPhoto get() = variant != null && person == null
     fun parent() = when {
@@ -47,15 +51,17 @@ internal data class PersonGroup(val id: Long, val name: String?, val count: Int,
     fun matchLabel(confirmed: Boolean) = if (confirmed || name == null) label else "$label?"
 }
 
-internal enum class FaceDecision { Confirm, Separate, Remove }
+internal enum class FaceDecision { Confirm, Separate, Hide, Remove }
 
 internal data class PersonFace(
     val id: Long, val person: Long, val confirmed: Boolean, val file: String, val variant: Long,
     val x: Float?, val y: Float?, val width: Float?, val height: Float?,
+    val target: Long?, val uncertain: Boolean, val hidden: String?,
 )
 
 internal data class PeopleStatus(
     val paused: Boolean, val done: Int, val total: Int, val pending: Int, val failed: Int, val faces: Int, val failure: String?,
+    val review: Int, val hidden: Int, val remaining: Int,
 ) {
     val offline: Int get() = total - done - failed - pending
 }
@@ -67,7 +73,8 @@ private fun JsonElement.peopleStatus(): PeopleStatus? {
     val item = jsonObject
     fun count(key: String) = item.getValue(key).jsonPrimitive.int
     return PeopleStatus(item.getValue("paused").jsonPrimitive.boolean, count("done"), count("total"), count("pending"),
-        count("failed"), count("faces"), item["failure"]?.jsonPrimitive?.contentOrNull)
+        count("failed"), count("faces"), item["failure"]?.jsonPrimitive?.contentOrNull,
+        count("review"), count("hidden"), count("remaining"))
 }
 
 internal class PeopleBrowser(
@@ -187,23 +194,32 @@ internal class PeopleBrowser(
 
     private fun start() {
         val state = status ?: return
-        if (state.paused || state.pending == 0 || indexing || closed) return
-        val directory = models() ?: return
-        val runtime = onnxRuntimePath() ?: return
+        if (state.paused || indexing || closed) return
+        val directory = if (state.pending > 0) models() else null
+        val runtime = directory?.let { onnxRuntimePath() }
+        val canScan = directory != null && runtime != null
+        if (!canScan && state.remaining == 0) return
         val current = epoch
         indexing = true
         scan = workers.launch(dispatcher) {
             val result = runCatching {
                 var last = System.nanoTime()
+                var checking = state.remaining > 0
                 do {
                     ensureActive()
-                    val variant = preferredPhoto.getAndSet(null)
-                    val more = catalog.people("step") {
-                        put("models", directory.toString())
-                        put("runtime", runtime.toString())
-                        variant?.let { put("variant", it) }
-                    }.jsonPrimitive.boolean
-                    if (!more || variant != null || System.nanoTime() - last > 1_000_000_000L) {
+                    val recheck = checking
+                    val variant = if (recheck) null else preferredPhoto.getAndSet(null)
+                    val more = if (recheck) {
+                        checking = catalog.people("recheck").jsonPrimitive.boolean
+                        checking || canScan
+                    } else {
+                        catalog.people("step") {
+                            put("models", directory.toString())
+                            put("runtime", runtime.toString())
+                            variant?.let { put("variant", it) }
+                        }.jsonPrimitive.boolean
+                    }
+                    if (!more || recheck != checking || variant != null || System.nanoTime() - last > 1_000_000_000L) {
                         val next = catalog.people("status").peopleStatus()
                         val updated = readGroups()
                         last = System.nanoTime()
@@ -225,6 +241,8 @@ internal class PeopleBrowser(
 
     private fun readFaces(page: PeoplePage): List<PersonFace> {
         val op = when {
+            page.queue == PeopleQueue.Review -> "review"
+            page.queue == PeopleQueue.Hidden -> "hidden"
             page.inPhoto -> "photo"
             page.suggestions -> "suggestions"
             else -> "members"
@@ -236,7 +254,9 @@ internal class PeopleBrowser(
             val item = entry.jsonObject
             PersonFace(item.id("id"), item.id("person"), item.getValue("confirmed").jsonPrimitive.boolean,
                 item.getValue("file").jsonPrimitive.content, item.id("variant"), item["x"]?.jsonPrimitive?.floatOrNull,
-                item["y"]?.jsonPrimitive?.floatOrNull, item["width"]?.jsonPrimitive?.floatOrNull, item["height"]?.jsonPrimitive?.floatOrNull)
+                item["y"]?.jsonPrimitive?.floatOrNull, item["width"]?.jsonPrimitive?.floatOrNull, item["height"]?.jsonPrimitive?.floatOrNull,
+                item["target"]?.jsonPrimitive?.longOrNull, item["uncertain"]?.jsonPrimitive?.booleanOrNull == true,
+                item["hidden"]?.jsonPrimitive?.contentOrNull)
         }
         return when {
             page.inPhoto -> faces.sortedBy(PersonFace::x)
@@ -284,9 +304,14 @@ internal class PeopleBrowser(
             put("faces", JsonArray(faces.map(::JsonPrimitive)))
         }
 
-    fun merge(person: Long, into: Long, done: () -> Unit) = edit("merge", done) {
-        put("person", person)
-        put("into", into)
+    fun restore(faces: Set<Long>, done: () -> Unit) = edit("restore", done) {
+        put("faces", JsonArray(faces.map(::JsonPrimitive)))
+    }
+
+    fun merge(person: PersonGroup, into: PersonGroup, done: () -> Unit) = edit("merge", done) {
+        put("person", person.id)
+        put("into", into.id)
+        put("covers", JsonArray(listOf(JsonPrimitive(person.cover), JsonPrimitive(into.cover))))
     }
 
     fun move(face: PersonFace, into: Long, done: () -> Unit = {}) = edit("move", done) {

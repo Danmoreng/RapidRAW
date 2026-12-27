@@ -64,6 +64,7 @@ internal fun PeopleSources(state: EditorState, query: String) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         Action("People", { state.showPeople() }, selected = active, modifier = Modifier.weight(1f))
         when {
+            people.indexing && status != null && status.remaining > 0 -> Detail("Rechecking")
             people.indexing && status != null -> Detail("${status.done} / ${status.total}")
             status?.paused == true -> Detail("Paused")
             status != null -> Detail(people.groups.size.toString())
@@ -112,8 +113,10 @@ internal fun ColumnScope.PeoplePanel(state: EditorState, page: PeoplePage, viewp
     val people = state.people
     val status = people.status
     val group = people.groups.firstOrNull { it.id == page.person }
-    val overview = page.variant == null && page.person == null
+    val overview = page.variant == null && page.person == null && page.queue == null
     val title = when {
+        page.queue == PeopleQueue.Review -> "Review suggestions"
+        page.queue == PeopleQueue.Hidden -> "Hidden detections"
         page.inPhoto -> "Faces in ${page.filename}"
         page.suggestions -> "Possible matches · ${group?.label.orEmpty()}"
         group != null -> group.label
@@ -157,7 +160,7 @@ internal fun ColumnScope.PeoplePanel(state: EditorState, page: PeoplePage, viewp
         Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             PanelTitle("Find people across this catalogue")
             Detail("RapidRAW groups similar faces on this device. Names, face crops and recognition data stay in a separate local index, outside photo files, exports and catalogue backups.")
-            Detail("New catalogue photos are analyzed in the background. You can pause scanning or delete the entire index at any time.")
+            Detail("Your confirmations and corrections improve suggestions for existing and new photos. You can pause analysis or delete the entire index at any time.")
             Action("Enable People for this catalogue", { people.open(enable = true) },
                 enabled = ready && !people.busy && people.error == null, primary = true)
         }
@@ -166,6 +169,7 @@ internal fun ColumnScope.PeoplePanel(state: EditorState, page: PeoplePage, viewp
     if (overview || people.indexing || status.paused) {
         val summary = when {
             status.paused -> "Paused"
+            people.indexing && status.remaining > 0 -> "Rechecking matches · ${status.remaining} left"
             people.indexing -> "Analyzing locally"
             status.total == 0 -> "No catalogued photos"
             status.pending > 0 -> "Waiting"
@@ -173,8 +177,11 @@ internal fun ColumnScope.PeoplePanel(state: EditorState, page: PeoplePage, viewp
         }
         val offline = if (status.offline > 0) " · ${status.offline} offline" else ""
         Detail("$summary · ${status.done} / ${status.total} photos · ${status.faces} faces$offline")
-        if (people.indexing && status.total > 0) LinearProgressIndicator(
-            progress = { (status.done + status.failed).toFloat() / status.total }, modifier = Modifier.fillMaxWidth().height(3.dp))
+        if (people.indexing && status.total > 0) {
+            val progress = if (status.remaining > 0) 1f - status.remaining.toFloat() / (status.faces + status.hidden)
+                else (status.done + status.failed).toFloat() / status.total
+            LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth().height(3.dp))
+        }
         if (status.failed > 0) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Action("Retry ${status.failed} failed", { people.sync(retry = true) }, enabled = !people.busy)
@@ -193,7 +200,7 @@ internal fun ColumnScope.PeoplePanel(state: EditorState, page: PeoplePage, viewp
     key(page) {
         when {
             overview -> PeopleOverview(state)
-            page.inPhoto || group != null -> FaceReview(state, page, group, viewport)
+            page.inPhoto || group != null || page.queue != null -> FaceReview(state, page, group, viewport)
             else -> Detail("This group no longer contains any faces.")
         }
     }
@@ -203,7 +210,7 @@ internal fun ColumnScope.PeoplePanel(state: EditorState, page: PeoplePage, viewp
 private fun IndexControls(people: PeopleBrowser, status: PeopleStatus) {
     var deleting by remember { mutableStateOf(false) }
     if (status.paused) Action("Resume", { people.pause(false) }, enabled = !people.busy, primary = true)
-    else Action(if (people.indexing) "Pause" else "Pause auto-scan", { people.pause(true) }, enabled = !people.busy)
+    else Action("Pause", { people.pause(true) }, enabled = !people.busy)
     if (!people.indexing) Action("Refresh", { people.sync() }, enabled = !people.busy)
     Action("Delete index…", { deleting = true }, enabled = !people.busy)
     if (deleting) AlertDialog(
@@ -232,7 +239,13 @@ private fun ColumnScope.PeopleOverview(state: EditorState) {
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         CompactTextField(query, { query = it }, "Find a person", Modifier.width(200.dp))
         Action("Unnamed", { unnamed = !unnamed }, selected = unnamed)
-        if (chosen.isNotEmpty()) {
+        if (chosen.isEmpty()) {
+            val status = people.status
+            if (status != null && status.review > 0) Action("Review suggestions · ${status.review}",
+                { state.showPeople(PeoplePage(queue = PeopleQueue.Review)) }, primary = true)
+            if (status != null && status.hidden > 0) Action("Hidden · ${status.hidden}",
+                { state.showPeople(PeoplePage(queue = PeopleQueue.Hidden)) })
+        } else {
             val label = if (chosen.size == 1) "Show photos" else "Together · ${chosen.size}"
             Action(label, { state.showPersonPhotos(chosen.mapTo(linkedSetOf(), PersonGroup::id)) }, primary = true)
             if (chosen.size == 2) Action("Merge groups…", { merging = true }, enabled = !people.busy)
@@ -245,10 +258,18 @@ private fun ColumnScope.PeopleOverview(state: EditorState) {
         AlertDialog(
             onDismissRequest = { merging = false },
             title = { Text("Merge these groups?") },
-            text = { Text("Move all faces from “${other.label}” to “${keep.label}” and keep “${keep.label}” as the group name?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Portrait(people, other.cover)
+                        Portrait(people, keep.cover)
+                    }
+                    Text("Merge “${other.label}” into “${keep.label}” and confirm these two faces? This replaces exclusions between the groups. Other unconfirmed faces stay suggestions.")
+                }
+            },
             confirmButton = { Action("Merge", {
                 merging = false
-                people.merge(other.id, keep.id) { selected = emptySet() }
+                people.merge(other, keep) { selected = emptySet() }
             }, enabled = !people.busy, primary = true) },
             dismissButton = { Action("Cancel", { merging = false }) },
             containerColor = MaterialTheme.colorScheme.surface,
@@ -318,57 +339,113 @@ private fun ColumnScope.FaceReview(state: EditorState, page: PeoplePage, group: 
                 enabled = pending.isNotEmpty())
             if (marked.isNotEmpty()) {
                 val ids = marked.mapTo(linkedSetOf(), PersonFace::id)
-                var removing by remember(ids) { mutableStateOf(false) }
                 fun apply(decision: FaceDecision) = people.review(group.id, ids, decision) { selected = emptySet() }
                 Action("Confirm · ${ids.size}", { apply(FaceDecision.Confirm) },
                     enabled = enabled && marked.any { !it.confirmed }, primary = true)
                 Action("Separate · ${ids.size}", { apply(FaceDecision.Separate) },
                     enabled = enabled && ids.size < faces.size)
+                Action("Not a face · ${ids.size}", { apply(FaceDecision.Hide) }, enabled = enabled)
                 if (marked.size == 1) MoveFaceMenu(people, marked.single(), viewport) { selected = emptySet() }
-                Action("Remove from index…", { removing = true }, enabled = enabled)
+                key(ids) { RemoveFaces(people, ids.size) { apply(FaceDecision.Remove) } }
                 Action("Clear selection", { selected = emptySet() })
-                if (removing) AlertDialog(
-                    onDismissRequest = { removing = false },
-                    title = { Text("Remove selected faces from People?") },
-                    text = { Text("Remove ${ids.size} from “${group.label}”, including the selected face crops and recognition data. Empty groups disappear. Original photos stay untouched.") },
-                    confirmButton = { Action("Remove faces", { removing = false; apply(FaceDecision.Remove) }, enabled = enabled) },
-                    dismissButton = { Action("Cancel", { removing = false }) },
-                    containerColor = MaterialTheme.colorScheme.surface,
-                )
             }
         }
     }
     if (faces.isEmpty()) {
         Detail(when {
-            page.suggestions -> "No additional matches to review."
+            page.queue == PeopleQueue.Hidden -> "No hidden detections."
+            page.queue == PeopleQueue.Review && people.status?.paused == true -> "No pending suggestions. Analysis is paused."
+            page.queue == PeopleQueue.Review && people.status?.remaining != 0 -> "Checking for more matches…"
+            page.queue == PeopleQueue.Review || page.suggestions -> "No additional matches to review."
             people.indexing -> "No faces available yet. Analysis is still running."
             else -> "No indexed faces in this photo."
         })
         return
     }
-    val labels = if (page.inPhoto) people.groups.associateBy(PersonGroup::id) else emptyMap()
-    FaceGrid(faces, PersonFace::id) { face ->
+    var uncertainOnly by remember { mutableStateOf(false) }
+    val uncertain = if (page.queue == PeopleQueue.Review) faces.filter { it.uncertain } else emptyList()
+    if (uncertain.isNotEmpty() && uncertain.size < faces.size) {
+        Action("Uncertain only · ${uncertain.size}", { uncertainOnly = !uncertainOnly }, selected = uncertainOnly)
+    }
+    if (page.queue == PeopleQueue.Hidden && marked.isNotEmpty()) {
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Action("Restore selected · ${marked.size}", {
+                people.restore(marked.mapTo(linkedSetOf(), PersonFace::id)) { selected = emptySet() }
+            }, enabled = enabled, primary = true)
+            Action("Clear selection", { selected = emptySet() })
+        }
+    }
+    val labels = if (page.inPhoto || page.queue == PeopleQueue.Review) people.groups.associateBy(PersonGroup::id) else emptyMap()
+    FaceGrid(if (uncertainOnly && uncertain.isNotEmpty()) uncertain else faces, PersonFace::id) { face ->
         val person = labels[face.person]
+        val target = if (page.suggestions) group else labels[face.target]
         val toggle = { selected = selected.toggle(face.id) }
         val view = { state.showPeople(page.copy(person = face.person, anchor = face.id)) }
-        val title = person?.matchLabel(face.confirmed) ?: face.file
-        FaceCard(people, face.id, title, face.id in selected, if (person != null) view else if (page.suggestions) {
-            { people.original(face.variant, state::openCataloguePhoto) }
-        } else toggle) {
+        val open = { people.original(face.variant, state::openCataloguePhoto) }
+        val title = when {
+            page.inPhoto -> person?.matchLabel(face.confirmed) ?: face.file
+            page.queue == PeopleQueue.Review && target != null -> "${target.label}?"
+            else -> face.file
+        }
+        val click = when {
+            page.inPhoto -> view
+            page.suggestions || page.queue == PeopleQueue.Review -> open
+            else -> toggle
+        }
+        FaceCard(people, face.id, title, face.id in selected, click) {
             when {
                 page.inPhoto -> Action(if (person?.name != null) "Review" else "Name person", view)
-                page.suggestions && group != null -> {
+                page.queue == PeopleQueue.Hidden -> {
+                    Detail(if (face.hidden == "manual") "Not a face" else "Hidden automatically")
                     Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                        Action("Add", { people.move(face, group.id) }, enabled = enabled, primary = true)
-                        Action("Not a match", { people.reject(face, group.id) }, enabled = enabled)
+                        Action("Restore", { people.restore(setOf(face.id)) { selected = selected - face.id } },
+                            enabled = enabled, primary = true)
+                        Action("Open", open, enabled = !state.catalogImporting)
+                    }
+                    RemoveFaces(people, 1) {
+                        people.review(face.person, setOf(face.id), FaceDecision.Remove) { selected = selected - face.id }
+                    }
+                }
+                page.suggestions || page.queue == PeopleQueue.Review -> {
+                    if (target != null) {
+                        val assigned = target.id == face.person
+                        if (!page.suggestions) {
+                            Text(face.file, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
+                                maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+                            Detail(when {
+                                assigned -> "Check assignment"
+                                face.uncertain -> "Uncertain match"
+                                else -> "New match"
+                            })
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Action(if (assigned) "Confirm" else "Add", {
+                                if (assigned) people.review(face.person, setOf(face.id), FaceDecision.Confirm) {}
+                                else people.move(face, target.id)
+                            }, enabled = enabled, primary = true, horizontalPadding = 5.dp)
+                            Action(if (assigned) "Separate" else "Not a match", {
+                                if (assigned) people.review(face.person, setOf(face.id), FaceDecision.Separate) {}
+                                else people.reject(face, target.id)
+                            }, enabled = enabled, horizontalPadding = 5.dp)
+                        }
                     }
                 }
                 else -> {
-                    Detail(if (face.confirmed) "Confirmed" else "Suggested")
+                    Detail(when {
+                        face.confirmed -> "Confirmed"
+                        face.uncertain -> "Uncertain match"
+                        else -> "Suggested"
+                    })
                     Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
                         CompactCheckOption("Select", face.id in selected, { toggle() }, modifier = Modifier)
-                        Action("Open", { people.original(face.variant, state::openCataloguePhoto) }, enabled = !state.catalogImporting)
+                        Action("Open", open, enabled = !state.catalogImporting)
                     }
+                }
+            }
+            if (page.inPhoto || page.suggestions || page.queue == PeopleQueue.Review) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (page.queue == PeopleQueue.Review) MoveFaceMenu(people, face, viewport, face.target) {}
+                    Action("Not a face", { people.review(face.person, setOf(face.id), FaceDecision.Hide) {} }, enabled = enabled)
                 }
             }
         }
@@ -376,8 +453,24 @@ private fun ColumnScope.FaceReview(state: EditorState, page: PeoplePage, group: 
 }
 
 @Composable
-private fun MoveFaceMenu(people: PeopleBrowser, face: PersonFace, viewport: Container, done: () -> Unit) {
-    val others = people.groups.filter { it.name != null && it.id != face.person }
+private fun RemoveFaces(people: PeopleBrowser, count: Int, remove: () -> Unit) {
+    var removing by remember { mutableStateOf(false) }
+    Action("Remove from index…", { removing = true }, enabled = !people.busy)
+    if (removing) AlertDialog(
+        onDismissRequest = { removing = false },
+        title = { Text("Remove from People?") },
+        text = { Text("Permanently remove $count detection${if (count == 1) "" else "s"} and forget the associated crops, recognition data and corrections. Original photos stay untouched.") },
+        confirmButton = { Action("Remove", { removing = false; remove() }, enabled = !people.busy) },
+        dismissButton = { Action("Cancel", { removing = false }) },
+        containerColor = MaterialTheme.colorScheme.surface,
+    )
+}
+
+@Composable
+private fun MoveFaceMenu(people: PeopleBrowser, face: PersonFace, viewport: Container, suggested: Long? = null, done: () -> Unit) {
+    val others = remember(people.groups, face.person, suggested) {
+        people.groups.filter { it.name != null && it.id != face.person && it.id != suggested }
+    }
     if (others.isEmpty()) return
     var open by remember(face.id) { mutableStateOf(false) }
     Box {
@@ -407,13 +500,8 @@ private fun <T> ColumnScope.FaceGrid(entries: List<T>, id: (T) -> Long, card: @C
 }
 
 @Composable
-private fun FaceCard(
-    people: PeopleBrowser, id: Long, title: String, checked: Boolean, click: () -> Unit,
-    round: Boolean = false, actions: @Composable ColumnScope.() -> Unit,
-) {
-    val colors = MaterialTheme.colorScheme
-    val shape = RoundedCornerShape(8.dp)
-    val mask = if (round) CircleShape else shape
+private fun Portrait(people: PeopleBrowser, id: Long, round: Boolean = true) {
+    val mask = if (round) CircleShape else RoundedCornerShape(8.dp)
     val bitmap by produceState<ImageBitmap?>(null, id) {
         value = null
         val bytes = runCatching { people.thumbnail(id) }.getOrNull()
@@ -421,15 +509,25 @@ private fun FaceCard(
             org.jetbrains.skia.Image.makeFromEncoded(bytes).use { it.toComposeImageBitmap() }
         }
     }
+    Box(Modifier.size(112.dp).clip(mask).background(MaterialTheme.colorScheme.surfaceVariant)) {
+        bitmap?.let { Image(it, null, modifier = Modifier.size(112.dp)) }
+    }
+}
+
+@Composable
+private fun FaceCard(
+    people: PeopleBrowser, id: Long, title: String, checked: Boolean, click: () -> Unit,
+    round: Boolean = false, actions: @Composable ColumnScope.() -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(8.dp)
     Column(
         Modifier.fillMaxWidth().clip(shape).background(if (checked) colors.primary.copy(alpha = 0.12f) else colors.background)
             .border(1.dp, if (checked) colors.primary else colors.outlineVariant, shape)
             .clickable(role = Role.Button, onClick = click).semantics { selected = checked }.padding(9.dp),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Box(Modifier.size(112.dp).clip(mask).background(colors.surfaceVariant)) {
-            bitmap?.let { Image(it, null, modifier = Modifier.size(112.dp)) }
-        }
+        Portrait(people, id, round)
         Text(title, style = MaterialTheme.typography.labelLarge, color = colors.onSurface, maxLines = 1,
             overflow = TextOverflow.Ellipsis)
         actions()

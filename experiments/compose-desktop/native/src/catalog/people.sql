@@ -33,3 +33,24 @@ CREATE TABLE IF NOT EXISTS people.rejected (
     person INTEGER NOT NULL REFERENCES person(id) ON DELETE CASCADE,
     PRIMARY KEY (face, person)
 ) STRICT;
+CREATE TABLE IF NOT EXISTS people.visibility (
+    face INTEGER PRIMARY KEY REFERENCES face(id) ON DELETE CASCADE,
+    decision TEXT NOT NULL CHECK(decision IN ('manual', 'automatic', 'restored'))
+) STRICT;
+CREATE VIEW IF NOT EXISTS people.visible AS
+    SELECT f.* FROM face f WHERE NOT EXISTS(
+        SELECT 1 FROM visibility v WHERE v.face=f.id AND v.decision!='restored'
+    );
+CREATE TABLE IF NOT EXISTS people.appearance (
+    face INTEGER PRIMARY KEY REFERENCES face(id) ON DELETE CASCADE,
+    pixels BLOB NOT NULL CHECK(length(pixels) = 432)
+) STRICT;
+CREATE TABLE IF NOT EXISTS people.review (
+    face INTEGER PRIMARY KEY REFERENCES face(id) ON DELETE CASCADE,
+    person INTEGER NOT NULL REFERENCES person(id) ON DELETE CASCADE,
+    uncertain INTEGER NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS people.recheck (
+    id INTEGER PRIMARY KEY CHECK(id=1),
+    cursor INTEGER NOT NULL
+) STRICT;

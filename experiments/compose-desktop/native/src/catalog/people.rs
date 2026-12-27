@@ -14,9 +14,13 @@ use super::{
     imported_photo::{identify, stamp},
     inventory::resolve_relative,
 };
-use crate::people::{Face, Recognizer, Vector};
+use crate::people::{Face, Recognizer};
+use learning::{References, vector};
 
-const PROFILE: &str = "yunet-2023mar-sface-2021dec-v1";
+mod learning;
+
+const PREVIOUS_PROFILE: &str = "yunet-2023mar-sface-2021dec-v1";
+const PROFILE: &str = "yunet-2023mar-sface-2021dec-v2";
 
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -37,7 +41,10 @@ pub(super) enum Action {
     Pause {
         paused: bool,
     },
+    Recheck,
     Groups,
+    Review,
+    Hidden,
     Members {
         person: i64,
     },
@@ -63,6 +70,13 @@ pub(super) enum Action {
         person: i64,
         faces: Vec<i64>,
     },
+    Hide {
+        person: i64,
+        faces: Vec<i64>,
+    },
+    Restore {
+        faces: Vec<i64>,
+    },
     Remove {
         person: i64,
         faces: Vec<i64>,
@@ -70,6 +84,7 @@ pub(super) enum Action {
     Merge {
         person: i64,
         into: i64,
+        covers: [i64; 2],
     },
     Move {
         face: i64,
@@ -87,7 +102,7 @@ pub(super) enum Action {
 pub(super) struct Index {
     database: Option<(PathBuf, File)>,
     recognizer: Option<Recognizer>,
-    references: Option<Vec<Reference>>,
+    references: Option<References>,
 }
 
 struct Job {
@@ -95,52 +110,6 @@ struct Job {
     directory: PathBuf,
     relative: String,
     fingerprint: Vec<u8>,
-}
-
-struct Reference {
-    person: i64,
-    vector: Vector,
-}
-
-fn similarity(a: &Vector, b: &Vector) -> f32 {
-    a.iter().zip(b).map(|(x, y)| x * y).sum()
-}
-
-fn vector(bytes: &[u8]) -> Vector {
-    std::array::from_fn(|i| f32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap()))
-}
-
-fn match_person(vector: &Vector, references: &[Reference]) -> Option<i64> {
-    let (mut top, mut runner_up, mut winner) = (0.0, 0.0, None);
-    for r in references {
-        let score = similarity(vector, &r.vector);
-        if score > top {
-            if Some(r.person) != winner {
-                runner_up = top;
-            }
-            top = score;
-            winner = Some(r.person);
-        } else if score > runner_up && Some(r.person) != winner {
-            runner_up = score;
-        }
-    }
-    winner.filter(|_| top >= 0.48 && top - runner_up >= 0.04)
-}
-
-fn load_references(conn: &Connection) -> Result<Vec<Reference>> {
-    let mut q = conn.prepare(
-        "SELECT f.person, f.vector FROM people.face f JOIN (
-           SELECT id, confirmed, row_number() OVER (PARTITION BY person ORDER BY confirmed DESC,id) rank
-           FROM people.face
-         ) chosen ON chosen.id=f.id JOIN people.person p ON p.id=f.person
-         WHERE (p.name IS NULL AND chosen.rank=1) OR (chosen.confirmed AND chosen.rank<=6)")?;
-    Ok(q.query_map([], |r| {
-        Ok(Reference {
-            person: r.get(0)?,
-            vector: vector(&r.get::<_, Vec<u8>>(1)?),
-        })
-    })?
-    .collect::<rusqlite::Result<_>>()?)
 }
 
 impl Index {
@@ -180,10 +149,15 @@ impl Index {
             )?;
             let profile: String =
                 tx.query_row("SELECT profile FROM people.settings", [], |r| r.get(0))?;
-            ensure!(
-                profile == PROFILE,
-                "This people index was created by another model version."
-            );
+            if profile == PREVIOUS_PROFILE {
+                tx.execute("UPDATE people.settings SET profile=?1", [PROFILE])?;
+                learning::schedule(&tx)?;
+            } else {
+                ensure!(
+                    profile == PROFILE,
+                    "This people index was created by another model version."
+                );
+            }
             tx.commit()?;
             Ok(())
         })();
@@ -254,7 +228,7 @@ impl Index {
         let analysis = job.analyze(self.recognizer.as_mut().unwrap());
         let mut conn = catalog.connection()?;
         if self.references.is_none() {
-            self.references = Some(load_references(&conn)?);
+            self.references = Some(References::load(&conn, true)?);
         }
         let refs = self.references.as_mut().unwrap();
         let tx = conn.transaction()?;
@@ -274,21 +248,23 @@ impl Index {
         match analysis {
             Ok(faces) => {
                 let mut used = HashSet::new();
+                let mut candidates = Vec::new();
                 for f in faces {
-                    let person = if let Some(id) =
-                        match_person(&f.vector, refs).filter(|id| !used.contains(id))
-                    {
+                    let best = if refs.is_object(|| learning::fingerprint(&f.thumbnail))? {
+                        None
+                    } else {
+                        Some(refs.identify(&f.vector))
+                    };
+                    let matched = best
+                        .as_ref()
+                        .and_then(|m| m.confident().or_else(|| refs.cluster(&f.vector)))
+                        .filter(|id| !used.contains(id));
+                    let person = if let Some(id) = matched {
                         id
                     } else {
                         tx.execute("INSERT INTO people.person DEFAULT VALUES", [])?;
-                        let person = tx.last_insert_rowid();
-                        additions.push(Reference {
-                            person,
-                            vector: f.vector,
-                        });
-                        person
+                        tx.last_insert_rowid()
                     };
-                    used.insert(person);
                     let [x, y, w, h] = f.bounds;
                     let encoded: Vec<u8> =
                         f.vector.into_iter().flat_map(f32::to_le_bytes).collect();
@@ -297,10 +273,28 @@ impl Index {
                          VALUES(?1,?2,?3,?4,?5,?6,?7)",
                         params![job.asset, person, x, y, w, h, encoded],
                     )?;
+                    let face = tx.last_insert_rowid();
                     tx.execute(
                         "INSERT INTO people.portrait(face,jpeg) VALUES(?1,?2)",
-                        params![tx.last_insert_rowid(), f.thumbnail],
+                        params![face, f.thumbnail],
                     )?;
+                    if let Some(best) = best {
+                        used.insert(person);
+                        if matched.is_none() {
+                            additions.push((person, f.vector));
+                        }
+                        if best.confident().is_none() {
+                            candidates.push((face, best));
+                        }
+                    } else {
+                        tx.execute(
+                            "INSERT INTO people.visibility(face,decision) VALUES(?1,'automatic')",
+                            [face],
+                        )?;
+                    }
+                }
+                for (face, best) in candidates {
+                    best.review(&tx, face, None)?;
                 }
                 tx.execute(
                     "UPDATE people.scan SET state='done',error=NULL WHERE asset=?1",
@@ -315,7 +309,9 @@ impl Index {
             }
         }
         tx.commit()?;
-        refs.extend(additions);
+        for (person, face) in additions {
+            refs.seed(person, face);
+        }
         Ok(json!(true))
     }
 }
@@ -348,11 +344,14 @@ fn prune_groups(conn: &Connection) -> Result<()> {
 
 fn sync(conn: &mut Connection, installation: &str, retry: bool) -> Result<()> {
     let tx = conn.transaction()?;
-    tx.execute(
+    let removed = tx.execute(
         "DELETE FROM people.scan WHERE NOT EXISTS(
            SELECT 1 FROM asset a JOIN variant v ON v.asset_id=a.id AND v.copy_number=0 AND v.deleted_at IS NULL
            WHERE a.id=people.scan.asset AND a.fingerprint=people.scan.fingerprint)",[])?;
     prune_groups(&tx)?;
+    if removed > 0 {
+        learning::schedule(&tx)?;
+    }
     tx.execute(
         "INSERT OR IGNORE INTO people.scan(asset,fingerprint)
          SELECT a.id,a.fingerprint FROM asset a
@@ -376,15 +375,19 @@ fn status(conn: &Connection, installation: &str) -> Result<Value> {
         "SELECT (SELECT paused FROM people.settings),count(*),
                 count(*) FILTER(WHERE s.state='done'),count(*) FILTER(WHERE s.state='failed'),
                 count(*) FILTER(WHERE s.state='pending' AND COALESCE(o.available,a.available)=1),
-                (SELECT count(*) FROM people.face),
-                (SELECT a.filename || ' — ' || s.error FROM people.scan s JOIN asset a ON a.id=s.asset WHERE s.state='failed' LIMIT 1)
+                (SELECT count(*) FROM people.visible),
+                (SELECT a.filename || ' — ' || s.error FROM people.scan s JOIN asset a ON a.id=s.asset WHERE s.state='failed' LIMIT 1),
+                (SELECT count(*) FROM people.review),
+                (SELECT count(*) FROM people.visibility WHERE decision!='restored'),
+                (SELECT count(*) FROM people.face WHERE asset>(SELECT cursor FROM people.recheck))
          FROM people.scan s JOIN asset a ON a.id=s.asset AND a.fingerprint=s.fingerprint
          LEFT JOIN asset_observation o ON o.asset_id=a.id AND o.installation=?1 AND o.platform=?2",
         params![installation, PLATFORM],
         |r| Ok(json!({
             "paused": r.get::<_, bool>(0)?, "total": r.get::<_, i64>(1)?, "done": r.get::<_, i64>(2)?,
             "failed": r.get::<_, i64>(3)?, "pending": r.get::<_, i64>(4)?, "faces": r.get::<_, i64>(5)?,
-            "failure": r.get::<_, Option<String>>(6)?
+            "failure": r.get::<_, Option<String>>(6)?, "review": r.get::<_, i64>(7)?,
+            "hidden": r.get::<_, i64>(8)?, "remaining": r.get::<_, i64>(9)?
         })),
     )?)
 }
@@ -392,7 +395,7 @@ fn status(conn: &Connection, installation: &str) -> Result<Value> {
 fn groups(conn: &Connection) -> Result<Value> {
     let mut q = conn.prepare(
         "SELECT p.id,p.name,count(*),sum(f.confirmed),COALESCE(min(f.id) FILTER(WHERE f.confirmed),min(f.id))
-         FROM people.person p JOIN people.face f ON f.person=p.id
+         FROM people.person p JOIN people.visible f ON f.person=p.id
          GROUP BY p.id ORDER BY p.name IS NULL, p.canonical, count(*) DESC, p.id")?;
     let rows = q.query_map([], |r| {
         Ok(json!({
@@ -403,47 +406,46 @@ fn groups(conn: &Connection) -> Result<Value> {
     Ok(Value::Array(rows.collect::<rusqlite::Result<_>>()?))
 }
 
-fn members(conn: &Connection, predicate: &str, id: i64) -> Result<Value> {
+fn members(conn: &Connection, predicate: &str, fields: impl rusqlite::Params) -> Result<Value> {
     let mut q = conn.prepare(&format!(
-        "SELECT f.id,f.person,f.confirmed,a.filename,f.x,f.y,f.width,f.height,v.id
+        "SELECT f.id,f.person,f.confirmed,a.filename,f.x,f.y,f.width,f.height,v.id,r.person,r.uncertain,d.decision
          FROM people.face f JOIN people.scan s ON s.asset=f.asset
+         LEFT JOIN people.visibility d ON d.face=f.id AND d.decision!='restored'
+         LEFT JOIN people.review r ON r.face=f.id
          JOIN asset a ON a.id=s.asset AND a.fingerprint=s.fingerprint
          JOIN variant v ON v.asset_id=a.id AND v.copy_number=0 AND v.deleted_at IS NULL
          WHERE {predicate}
-         ORDER BY f.confirmed, f.id"
+         ORDER BY r.uncertain DESC,f.confirmed,f.id"
     ))?;
-    let rows = q.query_map([id], |r| {
+    let rows = q.query_map(fields, |r| {
         Ok(json!({
             "id": r.get::<_, i64>(0)?, "person": r.get::<_, i64>(1)?, "confirmed": r.get::<_, bool>(2)?,
             "file": r.get::<_, String>(3)?, "x": r.get::<_, f32>(4)?, "y": r.get::<_, f32>(5)?,
-            "width": r.get::<_, f32>(6)?, "height": r.get::<_, f32>(7)?, "variant": r.get::<_, i64>(8)?
+            "width": r.get::<_, f32>(6)?, "height": r.get::<_, f32>(7)?, "variant": r.get::<_, i64>(8)?,
+            "target": r.get::<_, Option<i64>>(9)?, "uncertain": r.get::<_, Option<bool>>(10)?,
+            "hidden": r.get::<_, Option<String>>(11)?
         }))
     })?;
     Ok(Value::Array(rows.collect::<rusqlite::Result<_>>()?))
 }
 
 fn suggestions(conn: &Connection, person: i64) -> Result<Value> {
-    let mut q = conn.prepare(
-        "SELECT vector FROM people.face WHERE person=?1 AND confirmed=1 ORDER BY id LIMIT 6",
-    )?;
-    let refs = q
-        .query_map([person], |r| Ok(vector(&r.get::<_, Vec<u8>>(0)?)))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    if refs.is_empty() {
+    let references = References::load(conn, false)?;
+    let Some(examples) = references.named(person) else {
         return Ok(json!([]));
-    }
+    };
     let mut q = conn.prepare(
         "SELECT f.id,f.person,a.filename,f.vector,v.id FROM people.person p
-         CROSS JOIN people.face f ON f.person=p.id
+         CROSS JOIN people.visible f ON f.person=p.id
          JOIN people.scan s ON s.asset=f.asset JOIN asset a ON a.id=s.asset AND a.fingerprint=s.fingerprint
          JOIN variant v ON v.asset_id=a.id AND v.copy_number=0 AND v.deleted_at IS NULL
-         WHERE p.name IS NULL AND f.person!=?1 AND NOT EXISTS(SELECT 1 FROM people.face own WHERE own.asset=f.asset AND own.person=?1)
+         WHERE p.name IS NULL AND NOT f.confirmed AND f.person!=?1 AND NOT EXISTS(SELECT 1 FROM people.visible own WHERE own.asset=f.asset AND own.person=?1)
            AND NOT EXISTS(SELECT 1 FROM people.rejected r WHERE r.person=?1 AND r.face=f.id)")?;
     let mut rows = q.query([person])?;
     let mut ranked = Vec::new();
     while let Some(row) = rows.next()? {
         let v = vector(row.get_ref(3)?.as_blob()?);
-        let score = refs.iter().map(|r| similarity(r, &v)).fold(0.0, f32::max);
+        let score = examples.score(&v);
         if score >= 0.30 {
             ranked.push((score, json!({
                 "id": row.get::<_, i64>(0)?, "person": row.get::<_, i64>(1)?, "file": row.get::<_, String>(2)?,
@@ -461,9 +463,41 @@ fn suggestions(conn: &Connection, person: i64) -> Result<Value> {
     ))
 }
 
+fn detach_hidden(conn: &Connection, person: i64, other: i64, face: Option<i64>) -> Result<()> {
+    let mut q = conn.prepare(
+        "SELECT f.id FROM people.face f JOIN people.visibility v ON v.face=f.id
+         JOIN people.face o ON o.asset=f.asset AND o.person=?2
+         WHERE f.person=?1 AND v.decision!='restored' AND (?3 IS NULL OR o.id=?3)",
+    )?;
+    let ids = q
+        .query_map(params![person, other, face], |r| r.get::<_, i64>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for id in ids {
+        conn.execute("INSERT INTO people.person DEFAULT VALUES", [])?;
+        conn.execute(
+            "UPDATE people.face SET person=?2,confirmed=0 WHERE id=?1",
+            params![id, conn.last_insert_rowid()],
+        )?;
+    }
+    Ok(())
+}
+
+const STALE_GROUP: &str = "This face group changed. Reopen People.";
+
+fn confirm(conn: &Connection, person: i64, face: i64) -> Result<()> {
+    ensure!(
+        conn.execute(
+            "UPDATE people.face SET confirmed=1 WHERE id=?1 AND person=?2
+             AND EXISTS(SELECT 1 FROM people.visible WHERE id=?1)",
+            params![face, person],
+        )? == 1,
+        STALE_GROUP
+    );
+    Ok(())
+}
+
 fn edit(conn: &mut Connection, action: Action) -> Result<()> {
     let tx = conn.transaction()?;
-    let stale = "This face group changed. Reopen People.";
     match action {
         Action::Name { person, name, face } => {
             let name = name.trim();
@@ -481,23 +515,17 @@ fn edit(conn: &mut Connection, action: Action) -> Result<()> {
                     |r| Ok((r.get(0)?, r.get(1)?)),
                 )
                 .optional()?
-                .context(stale)?;
+                .context(STALE_GROUP)?;
             ensure!(
                 !exists,
-                "That name already exists. Merge the two groups or choose a distinct name."
+                "That name already exists. Check hidden detections or merge the two groups."
             );
             tx.execute(
                 "UPDATE people.person SET name=?2, canonical=?3 WHERE id=?1",
                 params![person, label, canonical],
             )?;
             if label.is_some() && unnamed {
-                ensure!(
-                    tx.execute(
-                        "UPDATE people.face SET confirmed=1 WHERE id=?1 AND person=?2",
-                        params![face, person]
-                    )? == 1,
-                    stale
-                );
+                confirm(&tx, person, face)?;
             } else if label.is_none() {
                 tx.execute(
                     "UPDATE people.face SET confirmed=0 WHERE person=?1",
@@ -507,13 +535,7 @@ fn edit(conn: &mut Connection, action: Action) -> Result<()> {
         }
         Action::Confirm { person, faces } => {
             for face in faces {
-                ensure!(
-                    tx.execute(
-                        "UPDATE people.face SET confirmed=1 WHERE id=?1 AND person=?2",
-                        params![face, person]
-                    )? == 1,
-                    stale
-                );
+                confirm(&tx, person, face)?;
             }
         }
         Action::Separate { person, faces } => {
@@ -523,15 +545,38 @@ fn edit(conn: &mut Connection, action: Action) -> Result<()> {
             for face in faces {
                 ensure!(
                     tx.execute(
-                        "UPDATE people.face SET person=?3,confirmed=0 WHERE id=?1 AND person=?2",
+                        "UPDATE people.face SET person=?3,confirmed=0 WHERE id=?1 AND person=?2
+                         AND EXISTS(SELECT 1 FROM people.visible WHERE id=?1)",
                         params![face, person, into]
                     )? == 1,
-                    stale
+                    STALE_GROUP
                 );
                 tx.execute(
                     "INSERT OR IGNORE INTO people.rejected(face,person) VALUES(?1,?2)",
                     params![face, person],
                 )?;
+            }
+        }
+        Action::Hide { person, faces } => {
+            for face in faces {
+                ensure!(
+                    tx.execute(
+                        "INSERT INTO people.visibility(face,decision)
+                         SELECT id,'manual' FROM people.visible WHERE id=?1 AND person=?2
+                         ON CONFLICT(face) DO UPDATE SET decision='manual'",
+                        params![face, person],
+                    )? == 1,
+                    STALE_GROUP
+                );
+                learning::appearance(&tx, face)?;
+            }
+        }
+        Action::Restore { faces } => {
+            for face in faces {
+                ensure!(
+                    tx.execute("UPDATE people.visibility SET decision='restored' WHERE face=?1 AND decision!='restored'", [face])? == 1,
+                    STALE_GROUP
+                );
             }
         }
         Action::Remove { person, faces } => {
@@ -541,12 +586,13 @@ fn edit(conn: &mut Connection, action: Action) -> Result<()> {
                         "DELETE FROM people.face WHERE id=?1 AND person=?2",
                         params![face, person]
                     )? == 1,
-                    stale
+                    STALE_GROUP
                 );
             }
         }
         Action::Move { face, person, into } => {
             ensure!(person != into, "Choose another group.");
+            detach_hidden(&tx, into, person, Some(face))?;
             let overlap: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM people.face WHERE person=?2
                  AND asset=(SELECT asset FROM people.face WHERE id=?1))",
@@ -559,10 +605,11 @@ fn edit(conn: &mut Connection, action: Action) -> Result<()> {
             );
             ensure!(
                 tx.execute(
-                    "UPDATE people.face SET person=?3,confirmed=1 WHERE id=?1 AND person=?2",
+                    "UPDATE people.face SET person=?3,confirmed=1 WHERE id=?1 AND person=?2
+                         AND EXISTS(SELECT 1 FROM people.visible WHERE id=?1)",
                     params![face, person, into]
                 )? == 1,
-                stale
+                STALE_GROUP
             );
             tx.execute(
                 "DELETE FROM people.rejected WHERE face=?1 AND person=?2",
@@ -573,8 +620,16 @@ fn edit(conn: &mut Connection, action: Action) -> Result<()> {
                 params![face, person],
             )?;
         }
-        Action::Merge { person, into } => {
+        Action::Merge {
+            person,
+            into,
+            covers,
+        } => {
             ensure!(person != into, "Choose another group.");
+            confirm(&tx, person, covers[0])?;
+            confirm(&tx, into, covers[1])?;
+            detach_hidden(&tx, person, into, None)?;
+            detach_hidden(&tx, into, person, None)?;
             let conflict: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM people.face f JOIN people.face other ON f.asset=other.asset
                    WHERE f.person=?1 AND other.person=?2)",
@@ -597,19 +652,23 @@ fn edit(conn: &mut Connection, action: Action) -> Result<()> {
                     "UPDATE people.face SET person=?2 WHERE person=?1",
                     params![person, into]
                 )? > 0,
-                stale
+                STALE_GROUP
             );
         }
         Action::Reject { person, face } => {
-            tx.execute(
-                "INSERT OR IGNORE INTO people.rejected(face,person)
-                 SELECT id,?2 FROM people.face WHERE id=?1 AND person!=?2",
-                params![face, person],
-            )?;
+            ensure!(
+                tx.execute(
+                    "INSERT OR IGNORE INTO people.rejected(face,person)
+                 SELECT id,?2 FROM people.visible WHERE id=?1 AND person!=?2 AND NOT confirmed",
+                    params![face, person],
+                )? == 1,
+                STALE_GROUP
+            );
         }
         _ => anyhow::bail!("Unknown people action."),
     }
     prune_groups(&tx)?;
+    learning::schedule(&tx)?;
     tx.commit()?;
     Ok(())
 }
@@ -660,13 +719,18 @@ impl Catalog {
                 index.clear(&conn)?;
                 Ok(Value::Null)
             }
+            Action::Recheck => Ok(json!(learning::recheck(&mut conn, &mut index.references)?)),
             Action::Groups => groups(&conn),
+            Action::Review => members(&conn, "r.face IS NOT NULL AND d.face IS NULL", []),
+            Action::Hidden => members(&conn, "d.face IS NOT NULL", []),
             Action::Photo { variant } => members(
                 &conn,
-                "f.asset=(SELECT asset_id FROM variant WHERE id=?1 AND deleted_at IS NULL)",
-                variant,
+                "d.face IS NULL AND f.asset=(SELECT asset_id FROM variant WHERE id=?1 AND deleted_at IS NULL)",
+                [variant],
             ),
-            Action::Members { person } => members(&conn, "f.person=?1", person),
+            Action::Members { person } => {
+                members(&conn, "d.face IS NULL AND f.person=?1", [person])
+            }
             Action::Suggestions { person } => suggestions(&conn, person),
             Action::Thumbnail { face } => {
                 let bytes: Option<Vec<u8>> = conn
@@ -694,7 +758,7 @@ pub(super) fn filter(ids: &[i64], confirmed: bool) -> String {
     let list = ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
     let check = if confirmed { "AND f.confirmed=1" } else { "" };
     format!(
-        " AND a.id IN (SELECT f.asset FROM people.face f JOIN people.scan s ON s.asset=f.asset
+        " AND a.id IN (SELECT f.asset FROM people.visible f JOIN people.scan s ON s.asset=f.asset
                  JOIN asset source ON source.id=f.asset AND source.fingerprint=s.fingerprint
                  WHERE f.person IN ({list}) {check} GROUP BY f.asset HAVING count(*)={})",
         ids.len()

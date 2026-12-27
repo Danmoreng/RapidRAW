@@ -991,6 +991,10 @@ private fun CullPanel(
         ) {
             Action("←", { state.endCulling() }, description = "Back to gallery")
             PanelTitle("Compare ${photos.size} photos", Modifier.weight(1f))
+            Action("Original frame", { state.useComparisonCrops(false) }, selected = !state.useComparisonCrops,
+                description = "Compare full frames without the saved crops")
+            Action("Cropped", { state.useComparisonCrops(true) }, selected = state.useComparisonCrops,
+                description = "Compare each photo with its saved crop")
             Action("Save all", state::saveAll, enabled = state.canSaveAll)
             Action("Export…", showExport, enabled = state.canExport)
             if (state.canZoomCull) {

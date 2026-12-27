@@ -622,6 +622,8 @@ internal class EditorState(
     var cullPhotos by mutableStateOf<List<Photo>?>(null)
         private set
     private var cullFromCatalogue = false
+    var useComparisonCrops by mutableStateOf(false)
+        private set
     var focusedCull by mutableIntStateOf(0)
         private set
     private data class LoadedPhoto(val image: PreviewImage, val stamp: ImageSourceStamp, val warning: String? = null)
@@ -1627,6 +1629,13 @@ internal class EditorState(
     fun focusCull(index: Int) {
         if (cullPhotos?.getOrNull(index) == null || index == focusedCull) return
         focusedCull = index
+        refreshViewport()
+    }
+
+    fun useComparisonCrops(enabled: Boolean) {
+        if (cullPhotos == null || useComparisonCrops == enabled) return
+        viewTransform = viewport.reframeComparison(enabled)
+        useComparisonCrops = enabled
         refreshViewport()
     }
 
@@ -3712,7 +3721,7 @@ internal class EditorState(
             val previews = photos.map { photo ->
                 CullPreview(photo.id, cullLoads[cullKey(photo)]?.getOrNull()?.image, sessions[photo.id]?.current ?: Recipe())
             }
-            viewport.update(ViewportState(transform = viewTransform, cull = CullView(imageGeneration, previews, focusedCull)))
+            viewport.update(ViewportState(transform = viewTransform, cull = CullView(imageGeneration, previews, focusedCull, useComparisonCrops)))
             return
         }
         val draft = cropDraft

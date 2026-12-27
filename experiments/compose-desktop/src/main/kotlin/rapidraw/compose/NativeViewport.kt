@@ -67,7 +67,12 @@ internal const val maxComparisonPhotos = 6
 
 internal data class CullPreview(val photo: PhotoId, val image: PreviewImage?, val recipe: Recipe)
 
-internal data class CullView(val generation: Long, val previews: List<CullPreview>, val focused: Int)
+internal data class CullView(val generation: Long, val previews: List<CullPreview>, val focused: Int, val useCrops: Boolean) {
+    fun displayedEdit(index: Int): Edit {
+        val edit = previews[index].recipe.edit
+        return if (useCrops || edit.crop == Crop()) edit else edit.copy(crop = Crop())
+    }
+}
 
 internal enum class ScopeKind(val code: Int) { Rgb(0), Luma(1), Parade(2), Vectorscope(3) }
 
@@ -544,7 +549,7 @@ internal class NativeViewport(
                 val y = contentHeight * row / rows
                 val paneWidth = contentWidth * (column + 1) / columns - x
                 val paneHeight = contentHeight * (row + 1) / rows - y
-                PhotoPane(view.copy(image = preview.image, edit = preview.recipe.edit),
+                PhotoPane(view.copy(image = preview.image, edit = cull.displayedEdit(index)),
                     PaneBounds(x + column * gap, y + row * gap, paneWidth, paneHeight))
             }
         }
@@ -556,6 +561,27 @@ internal class NativeViewport(
 
     private fun paneAt(view: ViewportState, available: Point, point: Point): PhotoPane? =
         panes(view, available).firstOrNull { it.bounds.contains(point) }
+
+    fun reframeComparison(useCrops: Boolean): PreviewTransform {
+        val old = state.transform
+        val group = state.cull ?: return old
+        if (group.useCrops == useCrops || old.zoom == 0f) return old
+        val edit = group.previews[group.focused].recipe.edit
+        if (edit.crop == Crop()) return old
+        val area = if (canvas.graphicsConfiguration != null) viewportSize() else Point(0f, 0f)
+        val pane = panes(state, area).getOrNull(group.focused)
+        val current = pane?.let { placement(it.view, it.available)?.bounded(old, it.available) } ?: old
+        val crop = edit.crop.oriented(edit.quarterTurns)
+        fun pan(offset: Float, start: Float, size: Float): Float {
+            val center = 0.5f - offset
+            val target = if (useCrops) (center - start) / size else start + center * size
+            return 0.5f - target.coerceIn(0f, 1f)
+        }
+        val next = old.copy(panX = pan(current.panX, crop.left, crop.width), panY = pan(current.panY, crop.top, crop.height))
+        if (pane == null) return next
+        val nextEdit = group.copy(useCrops = useCrops).displayedEdit(group.focused)
+        return placement(pane.view.copy(edit = nextEdit), pane.available)?.bounded(next, pane.available) ?: next
+    }
 
     private fun bounded(view: ViewportState, available: Point, transform: PreviewTransform): PreviewTransform {
         val panes = panes(view.copy(transform = transform), available)
@@ -755,7 +781,8 @@ internal class NativeViewport(
     }
 
     fun update(viewport: ViewportState, publishFrame: Boolean = true) {
-        val changedGroup = viewport.cull?.generation != state.cull?.generation
+        val changedGroup = viewport.cull?.generation != state.cull?.generation ||
+            viewport.cull?.useCrops != state.cull?.useCrops
         if (viewport.image !== state.image || viewport.comparison != state.comparison) histogram = null
         if (viewport.image !== state.image || !viewport.cropping || viewport.edit.quarterTurns != state.edit.quarterTurns ||
             viewport.cropRatio != state.cropRatio || viewport.drawingHorizon || viewport.drawingPerspective) cropDrag = null

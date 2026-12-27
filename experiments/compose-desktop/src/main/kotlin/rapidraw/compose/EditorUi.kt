@@ -184,7 +184,7 @@ internal fun EditorScreen(
         val keyboardFocus = remember { FocusRequester() }
         val sliderValueFocus = remember { mutableStateOf<FocusRequester?>(null) }
         LaunchedEffect(state.photoFocusRequest) { keyboardFocus.requestFocus() }
-        val contextHidden = state.settingsVisible || state.photoFullscreen ||
+        val contextHidden = state.settingsVisible || state.photoFullscreen || state.reviewingSeries ||
             (!state.libraryVisible && state.cullPhotos == null && DockPanel.Library in workspace.layout.hiddenDocks)
         LaunchedEffect(contextHidden, state.cropping) {
             if ((contextHidden || state.cropping) && photoContext.sidebarRequest != null) photoContext.dismiss()
@@ -216,6 +216,8 @@ internal fun EditorScreen(
                         state.photoFullscreen && key == Key.Escape -> toggleFullscreen()
                         state.settingsVisible && key == Key.Escape -> state.showSettings(false)
                         state.settingsVisible -> return@onPreviewKeyEvent false
+                        state.reviewingSeries && key == Key.Escape -> state.endSeries()
+                        state.reviewingSeries -> return@onPreviewKeyEvent false
                         EditorShortcuts.Trash.matches(it) && !state.photoFullscreen && !state.cropping &&
                             !state.healingBrush && state.maskTool == null && state.cullPhotos == null -> photoContext.trash()
                         workspace.browsePresets && key == Key.Escape -> workspace.closePresets()
@@ -246,7 +248,7 @@ internal fun EditorScreen(
                     true
                 }
                 .onKeyEvent {
-                    if (shortcutFocus.editingText || sliderValueFocus.value != null || state.settingsVisible ||
+                    if (shortcutFocus.editingText || sliderValueFocus.value != null || state.settingsVisible || state.reviewingSeries ||
                         it.type != KeyEventType.KeyDown || it.isAltPressed ||
                         it.isMetaPressed || it.isShiftPressed) return@onKeyEvent false
                     if (state.libraryVisible && EditorShortcuts.SelectAll.matches(it)) {
@@ -306,6 +308,8 @@ internal fun EditorScreen(
                         CullPanel(state, viewport, culling, Modifier.weight(1f).fillMaxHeight().padding(6.dp), showExport)
                     }
                 }
+            } else if (state.reviewingSeries) {
+                SeriesPanel(state, checkNotNull(state.seriesReview), area.padding(6.dp))
             } else if (state.libraryVisible) {
                 screenState.SaveableStateProvider("gallery") {
                     PhotoGrid(state, workspace, exportUi, viewport.component, area, chooseFolder,
@@ -989,7 +993,7 @@ private fun CullPanel(
             Modifier.fillMaxWidth().padding(horizontal = 3.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
         ) {
-            Action("←", { state.endCulling() }, description = "Back to gallery")
+            Action("←", { state.endCulling() }, description = if (state.seriesReview == null) "Back to gallery" else "Back to series")
             PanelTitle("Compare ${photos.size} photos", Modifier.weight(1f))
             Action("Original frame", { state.useComparisonCrops(false) }, selected = !state.useComparisonCrops,
                 description = "Compare full frames without the saved crops")
@@ -1846,7 +1850,7 @@ private fun EditedPhotoBadge() {
 }
 
 @Composable
-private fun FlagBadge(flag: PhotoFlag) {
+internal fun FlagBadge(flag: PhotoFlag) {
     if (flag == PhotoFlag.None) return
     val colors = MaterialTheme.colorScheme
     Text(

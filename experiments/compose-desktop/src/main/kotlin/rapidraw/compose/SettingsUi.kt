@@ -65,7 +65,7 @@ internal fun SettingsScreen(
                                 enabled = !state.savingProcessingMode && !state.semantic.indexing && !state.semantic.preparing)
                         }
                     }
-                    Detail("Applies to RAW development, BM3D, content search and automatic masks.")
+                    Detail("Applies to RAW development, BM3D, content search, series review and automatic masks.")
                     Detail("GPU processing falls back to the CPU when needed.")
                     Detail(adapterName?.let { "Preview device: $it" } ?: "Preview device unavailable")
                 }
@@ -81,8 +81,8 @@ internal fun SettingsScreen(
                         }
                     }
                     Detail("RAM used by RAW previews · ${(full.bytes + small.bytes) / 1048576} / ${budget.mebibytes} MiB")
-                    Detail("Full resolution · ${full.count} frames · ${full.mebibytes} MiB")
-                    Detail("Quick previews · ${small.count} frames · ${small.mebibytes} MiB")
+                    Detail("Full resolution · ${full.count} frames · ${full.mebibytes} / ${budget.mebibytes * 3 / 4} MiB")
+                    Detail("Quick previews · ${small.count} frames · ${small.mebibytes} / ${budget.mebibytes / 4} MiB")
                     Detail("Active processing, denoising and GPU memory use separate resources.")
                 }
                 Island(Modifier.fillMaxWidth()) {

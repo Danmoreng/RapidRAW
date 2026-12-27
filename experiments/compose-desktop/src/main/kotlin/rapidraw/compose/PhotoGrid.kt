@@ -302,6 +302,11 @@ private fun GallerySelectionBar(state: EditorState, showExport: () -> Unit) {
                     enabled = targets.size in 2..maxComparisonPhotos && targets.all(Photo::editable) && !state.catalogImporting,
                     description = "Compare two to six selected photos")
             }
+            if (!search.visible) {
+                Action("Review series", state::beginSeries,
+                    enabled = targets.size - hidden >= 2 && state.canChangePhotoEdits && !pending,
+                    description = "Group similar originals and compare faces and focus")
+            }
             if (!search.visible && state.usesCatalogueResults && catalogue.nextOffset != null) {
                 Action(if (catalogue.loading) "Loading…" else "Load more", catalogue::loadMore, enabled = !catalogue.loading)
             }

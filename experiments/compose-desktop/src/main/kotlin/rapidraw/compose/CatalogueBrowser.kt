@@ -226,6 +226,11 @@ internal class CatalogueBrowser(
         if (selected == null) selected = photos.firstOrNull()
     }
 
+    fun selectOnly(ids: Set<PhotoId>) {
+        select(photos.firstOrNull { it.id in ids })
+        marked = ids
+    }
+
     fun focus(photo: Photo) {
         photos.firstOrNull { it.id == photo.id }?.let { selected = it }
     }

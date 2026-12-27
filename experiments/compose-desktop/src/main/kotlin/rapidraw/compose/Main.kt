@@ -298,7 +298,7 @@ private fun openEditor(
     fun bind(shortcut: EditorShortcut, enabled: () -> Boolean = { true }, action: () -> Unit) {
         shortcut.keys.forEach { bind(it, enabled, action) }
     }
-    val editorOrGallery = { !state.settingsVisible && !state.photoFullscreen }
+    val editorOrGallery = { !state.settingsVisible && !state.photoFullscreen && !state.reviewingSeries }
     val ready = { !shortcutFocus.editingText && !dialogs.active && editorOrGallery() && !photoContext.confirmingRemoval }
     val editingPhoto = { ready() && !state.libraryVisible && state.cullPhotos == null }
     val matchingPhotos = { ready() && state.canModifyPhotos(state.shortcutPhotos()) }
@@ -400,11 +400,13 @@ private fun openEditor(
     bind(KeyStroke.getKeyStroke("ESCAPE"), {
         photoContext.sidebarRequest != null || workspace.browsePresets || workspace.layout.libraryPage == LibraryPage.Export || state.cropping || state.healingBrush ||
             state.pickingWhiteBalance || state.comparison != Comparison.Off || state.cullPhotos != null ||
-            state.photoFullscreen || state.settingsVisible || (!state.libraryVisible && !state.pattern && state.folder != null)
+            state.photoFullscreen || state.settingsVisible || state.reviewingSeries ||
+            (!state.libraryVisible && !state.pattern && state.folder != null)
     }) {
         when {
             state.photoFullscreen -> toggleFullscreen()
             state.settingsVisible -> state.showSettings(false)
+            state.reviewingSeries -> state.endSeries()
             photoContext.sidebarRequest != null -> photoContext.dismiss()
             workspace.browsePresets -> workspace.closePresets()
             workspace.layout.libraryPage == LibraryPage.Export -> exportUi.close()
@@ -621,6 +623,9 @@ internal class EditorState(
     private var selectionAnchor: PhotoId? = null
     var cullPhotos by mutableStateOf<List<Photo>?>(null)
         private set
+    var seriesReview by mutableStateOf<SeriesReview?>(null)
+        private set
+    val reviewingSeries get() = seriesReview != null && cullPhotos == null
     private var cullFromCatalogue = false
     var useComparisonCrops by mutableStateOf(false)
         private set
@@ -840,7 +845,7 @@ internal class EditorState(
     fun shortcutPhotos(): List<Photo> = if (libraryVisible) exportTargets() else listOfNotNull(activeShortcutPhoto())
 
     fun trashTargets(clicked: Photo? = null): List<Photo> {
-        if (!canChangePhotoEdits || movingToTrash || exportProgress != null || photoFullscreen || settingsVisible ||
+        if (!canChangePhotoEdits || reviewingSeries || movingToTrash || exportProgress != null || photoFullscreen || settingsVisible ||
             healingBrush || maskTool != null || pickingWhiteBalance || afterFlush != null) return emptyList()
         val visible = if (libraryVisible && !usesCatalogueResults && !semantic.visible && marked.isNotEmpty())
             photos.filter { it.id in marked } else shortcutPhotos()
@@ -1016,6 +1021,7 @@ internal class EditorState(
     private fun openFolder(path: Path, preferredPhoto: String?, requestedPhoto: PhotoId?) {
         if (catalogImporting) return
         if (cullPhotos != null) endCulling()
+        if (seriesReview != null) endSeries()
         if (requestedPhoto == null) {
             semantic.reset()
             catalogue.type("")
@@ -1570,6 +1576,71 @@ internal class EditorState(
         }
     }
 
+    fun beginSeries() {
+        if (!libraryVisible || !canChangePhotoEdits || semantic.visible || seriesReview != null || movingToTrash) return
+        val targets = if (usesCatalogueResults) catalogue.selection else photos.filter { it.id in marked }
+        val originals = targets.filter { it.editable && it.id.copy == 0 }
+        if (originals.size !in 2..100) {
+            showNotice("Select 2 to 100 available original photos to review a series.")
+            return
+        }
+        startSeries(originals, usesCatalogueResults, photoModelFolders[PhotoModel.Faces])
+    }
+
+    fun restartSeries(withFaces: Boolean) {
+        val review = seriesReview ?: return
+        if (review.running || !reviewingSeries) return
+        startSeries(review.photos, review.fromCatalogue, if (withFaces) photoModelFolders[PhotoModel.Faces] else null)
+    }
+
+    private fun startSeries(originals: List<Photo>, fromCatalogue: Boolean, models: Path?) {
+        val review = SeriesReview(originals, fromCatalogue, models.takeIf { photoModelRuntimeReady })
+        seriesReview = review
+        review.start(io, maskIo, previewFrames, processing)
+        focusPhoto()
+    }
+
+    fun compareSeries() {
+        val review = seriesReview ?: return
+        if (!reviewingSeries || review.running || !canChangePhotoEdits) return
+        val photos = review.comparison
+        if (photos.size !in 2..maxComparisonPhotos) return
+        beginCulling(photos, photos.first().id, review.fromCatalogue)
+    }
+
+    fun seriesRemainder(): Set<PhotoId> {
+        val review = seriesReview ?: return emptySet()
+        if (review.running || !reviewingSeries || review.group == null || review.processed != review.photos.size || applyingEdits) return emptySet()
+        val group = review.ranked.map { it.photo }
+        if (group.none { flagOf(it) == PhotoFlag.Pick }) return emptySet()
+        val visible = if (review.fromCatalogue) catalogue.photos else photos
+        val candidates = group.mapTo(hashSetOf(), Photo::id)
+        val copies = (if (review.fromCatalogue) visible else folderPhotos).asSequence()
+            .filter { it.id.copy != 0 }.map { it.path }.toSet()
+        return visible.filter { it.id in candidates && it.path !in copies && it.editable &&
+            flagOf(it) != PhotoFlag.Pick && ratingOf(it) == 0 && !hasPhotoEdits(it)
+        }.mapTo(linkedSetOf(), Photo::id)
+    }
+
+    fun selectSeriesRemainder() {
+        val targets = seriesRemainder()
+        if (targets.isEmpty()) return
+        if (seriesReview?.fromCatalogue == true) {
+            catalogue.selectOnly(targets)
+        } else {
+            selectInGrid(photos.indexOfFirst { it.id in targets })
+            marked = targets
+        }
+        endSeries()
+        showNotice("Selected ${targets.size} unpicked originals in the gallery. No files moved.")
+    }
+
+    fun endSeries() {
+        seriesReview?.stop()
+        seriesReview = null
+        focusPhoto()
+    }
+
     fun beginCulling() {
         if (!libraryVisible || !canCullSelection || cullPhotos != null) return
         val compare = photoSort.order(markedPhotos, photoMetadata)
@@ -1659,6 +1730,7 @@ internal class EditorState(
 
     fun endCulling(photo: Photo? = null) {
         if (cullPhotos == null) return
+        if (photo != null && seriesReview != null) endSeries()
         val fromCatalogue = cullFromCatalogue
         cullFromCatalogue = false
         val existingSession = photo?.let { sessions[it.id] }
@@ -3763,6 +3835,7 @@ internal class EditorState(
 
     fun close() {
         closed = true
+        seriesReview?.stop()
         catalogue.close()
         autoSaveTimer.stop()
         exportRequest?.cancel()

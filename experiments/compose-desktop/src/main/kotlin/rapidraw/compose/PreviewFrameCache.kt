@@ -257,8 +257,8 @@ internal class RawReadAhead(private val scope: CoroutineScope, private val frame
     private var job: Job? = null
     private var queue = emptyList<IndexedValue<Target>>()
 
-    fun select(path: Path?) {
-        val expected = path != null && (active?.path == path || queue.any { it.value.path == path })
+    fun select(path: Path?, neighbours: List<Target> = emptyList()) {
+        val expected = path != null && (active?.path == path || active in neighbours)
         queue = emptyList()
         if (!expected) {
             request.update(++sequence)
@@ -275,7 +275,7 @@ internal class RawReadAhead(private val scope: CoroutineScope, private val frame
 
     fun schedule(targets: List<Target>, current: DevelopedRaw?) {
         if (current != null) scope.launch(worker) { frames.prepareOverview(current) }
-        queue = targets.withIndex().filterNot { it.value == active }
+        queue = targets.withIndex().filterNot { it.index > 0 && it.value == active }
         if (job == null) next()
     }
 

@@ -913,7 +913,7 @@ internal class EditorState(
 
     private fun invalidateImage(next: Path? = null): Long {
         val generation = ++imageGeneration
-        readAhead.select(next)
+        readAhead.select(next, if (next == null) emptyList() else neighbourTargets())
         requestDetail = null
         overview?.dispose()
         overview = null
@@ -1898,15 +1898,17 @@ internal class EditorState(
         }
     }
 
-    private fun preloadNeighbours(current: DevelopedRaw?) {
-        if (libraryVisible || settingsVisible || cullPhotos != null || exportProgress != null || bm3dRunning) return
-        val neighbours = listOf(1, 2, -1, 3, 4).mapNotNull { offset ->
+    private fun neighbourTargets(): List<RawReadAhead.Target> =
+        listOf(1, 2, -1, 3, 4).mapNotNull { offset ->
             val photo = photos.getOrNull(selectedIndex + offset * browseDirection) ?: return@mapNotNull null
             if (!photo.editable || photo.format != PhotoFormat.Raw || photo.path == selected?.path) return@mapNotNull null
             val edit = sessions[photo.id]?.current?.edit ?: initialPhotoEdit(photo)
             RawReadAhead.Target(photo.path, edit?.usesLensCa == true)
-        }
-        readAhead.schedule(neighbours.distinct(), current)
+        }.distinct()
+
+    private fun preloadNeighbours(current: DevelopedRaw?) {
+        if (libraryVisible || settingsVisible || cullPhotos != null || exportProgress != null || bm3dRunning) return
+        readAhead.schedule(neighbourTargets(), current)
     }
 
     private fun loadSelection(photo: Photo) {

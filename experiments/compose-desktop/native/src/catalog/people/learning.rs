@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -7,6 +7,7 @@ use crate::people::Vector;
 
 const EXAMPLES: usize = 24;
 const MARGIN: f32 = 0.04;
+const DUPLICATE: f32 = 0.70;
 
 pub(super) fn vector(bytes: &[u8]) -> Vector {
     std::array::from_fn(|i| f32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap()))
@@ -62,6 +63,7 @@ pub(super) struct Examples {
     named: bool,
     positive: Vec<Vector>,
     negative: Vec<Vector>,
+    assets: HashSet<i64>,
 }
 
 impl Examples {
@@ -192,6 +194,16 @@ impl References {
 
     pub fn load(conn: &Connection, scanning: bool) -> Result<Self> {
         let mut refs = Self::examples(conn, scanning, None)?;
+        if !refs.clusters.is_empty() {
+            let mut query =
+                conn.prepare("SELECT person,asset FROM people.visible WHERE NOT confirmed")?;
+            let mut rows = query.query([])?;
+            while let Some(row) = rows.next()? {
+                if let Some(cluster) = refs.clusters.get_mut(&row.get::<_, i64>(0)?) {
+                    cluster.assets.insert(row.get(1)?);
+                }
+            }
+        }
         let mut q = conn.prepare(
             "SELECT a.pixels FROM people.visibility v JOIN people.appearance a ON v.face=a.face
              WHERE v.decision='manual'",
@@ -209,8 +221,12 @@ impl References {
             .filter(|examples| examples.named))
     }
 
-    pub fn seed(&mut self, person: i64, face: Vector) {
-        self.clusters.entry(person).or_default().positive.push(face);
+    pub fn record(&mut self, person: i64, asset: i64, face: Vector) {
+        let cluster = self.clusters.entry(person).or_insert_with(|| Examples {
+            positive: vec![face],
+            ..Default::default()
+        });
+        cluster.assets.insert(asset);
     }
 
     pub fn identify(&self, face: &Vector) -> Match {
@@ -218,7 +234,37 @@ impl References {
     }
 
     pub fn cluster(&self, face: &Vector) -> Option<i64> {
-        Match::best(&self.clusters, face).confident()
+        let best = Match::best(&self.clusters, face);
+        best.confident().or_else(|| {
+            if best.score < DUPLICATE {
+                return None;
+            }
+            let tied: Vec<_> = self
+                .clusters
+                .iter()
+                .filter_map(|(&id, group)| {
+                    let score = group.score(face);
+                    (best.score - score < MARGIN).then_some((id, group, score))
+                })
+                .collect();
+            let &(winner, group, _) = tied
+                .iter()
+                .filter(|(_, _, score)| *score >= DUPLICATE)
+                .max_by(|a, b| {
+                    a.1.assets
+                        .len()
+                        .cmp(&b.1.assets.len())
+                        .then_with(|| a.2.total_cmp(&b.2))
+                        .then_with(|| b.0.cmp(&a.0))
+                })?;
+            tied.iter()
+                .all(|&(id, other, _)| {
+                    id == winner
+                        || (group.assets.is_disjoint(&other.assets)
+                            && other.score(&group.positive[0]) >= DUPLICATE)
+                })
+                .then_some(winner)
+        })
     }
 
     pub fn is_object(&self, read: impl FnOnce() -> Result<Vec<u8>>) -> Result<bool> {

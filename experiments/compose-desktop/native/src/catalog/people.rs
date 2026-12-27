@@ -280,7 +280,7 @@ impl Index {
                     )?;
                     if let Some(best) = best {
                         used.insert(person);
-                        if matched.is_none() {
+                        if matched.is_none() || best.confident().is_none() {
                             additions.push((person, f.vector));
                         }
                         if best.confident().is_none() {
@@ -310,7 +310,7 @@ impl Index {
         }
         tx.commit()?;
         for (person, face) in additions {
-            refs.seed(person, face);
+            refs.record(person, job.asset, face);
         }
         Ok(json!(true))
     }

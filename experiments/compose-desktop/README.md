@@ -35,7 +35,11 @@ Open the gallery with **Ctrl+G**. Under **Sources**, expand the active catalogue
 
 Open a group or right-click a catalogued photo and choose **People in this photo…**. The scanner gives that photo priority. Choose **Name person**, enter a name and press Enter or **Save name**. This confirms the chosen face, or the cover if none is selected. **← Faces in photo** brings you back to the other faces in the same picture.
 
-Other matches are suggestions. **Confirm** accepts the selection. **Separate** creates an unnamed group and **Move to** assigns a face to a named person. To combine two groups, select both in **People** and choose **Merge groups…**. The two faces shown in the dialog become confirmed examples. Merging replaces exclusions between those groups. Other unconfirmed faces stay suggestions.
+Other matches are suggestions. **Confirm** accepts the selection. **Separate** creates an unnamed group and **Move to** assigns a face to a named person.
+
+To combine several entries for the same person, use **Select** on the first group in **People**, then click the other portraits. Choose **Merge & name**, review the selected groups and enter a name. If the name already belongs to another group, **Include** adds it to the selection. Choose **Merge & save**. The selected covers become confirmed examples. Merging removes exclusions between those groups. Other unconfirmed faces stay suggestions. If two people appear in the same photo, the merge stops and keeps the selection.
+
+For many duplicate groups, open **People → Find duplicates…** with the selection cleared. This compares stored face data locally, even with the originals offline. Each pair shows the source group on the left and the destination on the right. Only unnamed groups without corrections or pending reviews are eligible. Single-photo matches start checked. Review the pairs, adjust the checkboxes and choose **Apply matches**. This groups the faces without confirming them. You can use **Separate** to correct an individual match later. A running scan waits while you review duplicates or a manual merge, then resumes when you leave the page.
 
 RapidRAW uses up to 24 different confirmed examples per person and takes your **Not a match**, **Separate** and **Move to** decisions into account. A named group needs a confirmed example to find new matches. Automatic suggestions never become training examples on their own. The recognition models stay unchanged.
 
@@ -43,13 +47,13 @@ Corrections start a background check of the stored face data, even when the orig
 
 Use **Not a face** on a detection or a selection to hide objects and very similar crops from this catalogue, including later imports. Confirmed faces are protected from automatic hiding. **People → Hidden** shows manual and automatic decisions. **Restore** protects an individual detection and withdraws any rule learned from it. **Remove from index…** permanently forgets the selected detection and its feedback. All three actions leave the photos intact.
 
-**Photos** shows a person's pictures. Select several groups and choose **Together** to find photos with everyone selected. Use **Confirmed only** to exclude suggestions. The gallery accepts a person's full name and offers matches for partial names. Add a month, date, rating or other gallery filter to narrow the results. **Review series** can align matching faces and separate different lineups when the assignments are complete. A question mark marks a suggested name.
+**Photos** shows a person's pictures. **Photos with everyone** finds pictures containing all selected people. **← People** returns to the selection, search, filter and scroll position in this session. **Clear selection** clears the checkboxes. Use **Confirmed only** to exclude suggestions. The gallery accepts a person's full name and offers matches for partial names. Add a month, date, rating or other gallery filter to narrow the results. **Review series** can align matching faces and separate different lineups when the assignments are complete. A question mark marks a suggested name.
 
 Recognition uses the uncropped, oriented original and shares results across edits and virtual copies. CR3 analysis prefers a large embedded preview. Small or obstructed faces can be missed, similar people can be confused and a portrait in the background can be detected. Review suggestions before relying on them.
 
 **Delete index…** disables People for that catalogue and removes its local data. Names, decisions, 112 × 112 face crops, compact visual fingerprints and recognition vectors are stored in a separate SQLite file under the profile's `People` directory. Protect that directory like the photos themselves. These data stay out of sidecars, tags, exports and normal catalogue backups. A restored catalogue in another directory has its own index.
 
-Opening an existing People index upgrades it in place. Earlier builds cannot open the upgraded index. To keep a copy for an older version, close RapidRAW and copy the profile's `People` directory before opening this build.
+This build shares the v2 index with the earlier learning builds. Opening a v1 People index upgrades it in place. Builds predating local learning cannot open the upgraded index. To keep a copy for an older version, close RapidRAW and copy the profile's `People` directory before opening this build.
 
 For an offline Windows package, set `RAPIDRAW_PEOPLE_MODELS` to a folder containing the four files in [the model manifest](native/src/people-model.json) before running `packagePortableWindows`. Builds without these assets offer a separate download in **People**. The app verifies the pinned files before inference. No photo or face data is sent to the model host.
 

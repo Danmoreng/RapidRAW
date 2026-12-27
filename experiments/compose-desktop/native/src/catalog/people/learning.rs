@@ -1,8 +1,13 @@
-use std::collections::{BTreeMap, HashSet};
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, HashMap, HashSet},
+};
 
-use anyhow::Result;
+use anyhow::{Context, Result, ensure};
+use rayon::prelude::*;
 use rusqlite::{Connection, OptionalExtension, params};
 
+use super::{Duplicate, Group};
 use crate::people::Vector;
 
 const EXAMPLES: usize = 24;
@@ -149,8 +154,9 @@ impl References {
             "SELECT p.id,p.name IS NOT NULL,f.vector,f.confirmed
              FROM people.person p CROSS JOIN people.visible f ON f.person=p.id
              WHERE (?2 IS NULL OR p.id=?2) AND (f.confirmed OR (?1 AND p.name IS NULL
-               AND f.id=(SELECT id FROM people.visible WHERE person=p.id ORDER BY confirmed DESC,id LIMIT 1)))
-             ORDER BY p.id,f.id")?;
+               AND f.id IN (SELECT cover FROM people.group_summary)))
+             ORDER BY p.id,f.id",
+        )?;
         let mut rows = q.query(params![scanning, person])?;
         while let Some(row) = rows.next()? {
             let pool = if row.get::<_, bool>(3)? {
@@ -274,6 +280,104 @@ impl References {
         let pixels = read()?;
         Ok(self.objects.iter().any(|sample| resembles(sample, &pixels)))
     }
+}
+
+pub(super) struct Cluster {
+    group: Group,
+    seed: Vector,
+    assets: HashSet<i64>,
+}
+
+impl Cluster {
+    fn match_score(&self, other: &Self) -> Option<f32> {
+        let score = similarity(&self.seed, &other.seed);
+        (score >= DUPLICATE && self.assets.is_disjoint(&other.assets)).then_some(score)
+    }
+}
+
+pub(super) fn unreviewed(conn: &Connection) -> Result<Vec<Cluster>> {
+    let mut q = conn.prepare(
+        "WITH protected(person) AS (
+           SELECT id FROM people.person WHERE name IS NOT NULL
+           UNION SELECT person FROM people.face WHERE confirmed
+           UNION SELECT person FROM people.rejected
+           UNION SELECT person FROM people.face WHERE id IN (
+             SELECT face FROM people.rejected UNION SELECT face FROM people.visibility UNION SELECT face FROM people.review
+           )
+         )
+         SELECT g.person,g.cover,g.photos,seed.vector,f.asset FROM people.group_summary g
+         JOIN people.face seed ON seed.id=g.cover JOIN people.face f ON f.person=g.person
+         WHERE g.person NOT IN protected ORDER BY g.person",
+    )?;
+    let mut rows = q.query([])?;
+    let mut groups: Vec<Cluster> = Vec::new();
+    while let Some(row) = rows.next()? {
+        let id = row.get(0)?;
+        if groups.last().is_none_or(|c| c.group.id != id) {
+            groups.push(Cluster {
+                group: Group {
+                    id,
+                    cover: row.get(1)?,
+                    count: row.get(2)?,
+                },
+                seed: vector(row.get_ref(3)?.as_blob()?),
+                assets: HashSet::new(),
+            });
+        }
+        groups.last_mut().unwrap().assets.insert(row.get(4)?);
+    }
+    Ok(groups)
+}
+
+pub(super) fn duplicates(mut groups: Vec<Cluster>) -> Vec<Duplicate> {
+    groups.sort_by_key(|c| (Reverse(c.group.count), c.group.id));
+    let mut targets: Vec<Cluster> = Vec::new();
+    let mut pairs = Vec::new();
+    for candidate in groups {
+        let best = targets
+            .par_iter_mut()
+            .with_min_len(1024)
+            .filter_map(|target| candidate.match_score(target).map(|score| (score, target)))
+            .reduce_with(|a, b| if a.0 >= b.0 { a } else { b });
+        if let Some((_, target)) = best {
+            target.assets.extend(candidate.assets);
+            pairs.push(Duplicate {
+                source: candidate.group,
+                target: target.group,
+            });
+        } else {
+            targets.push(candidate);
+        }
+    }
+    pairs.sort_by_key(|pair| (Reverse(pair.target.count), pair.target.id, pair.source.id));
+    pairs
+}
+
+pub(super) fn regroup(conn: &Connection, pairs: Vec<Duplicate>) -> Result<()> {
+    const STALE: &str = "The matches changed. Open Find duplicates again.";
+    ensure!(!pairs.is_empty(), "Choose at least one match.");
+    let mut groups: HashMap<_, _> = unreviewed(conn)?
+        .into_iter()
+        .map(|cluster| (cluster.group, cluster))
+        .collect();
+    let targets: HashSet<_> = pairs.iter().map(|pair| pair.target).collect();
+    let mut update = conn.prepare("UPDATE people.face SET person=?2 WHERE person=?1")?;
+    for pair in pairs {
+        ensure!(!targets.contains(&pair.source), STALE);
+        let source = groups.remove(&pair.source).context(STALE)?;
+        let target = groups.get_mut(&pair.target).context(STALE)?;
+        ensure!(source.match_score(target).is_some(), STALE);
+        target.assets.extend(source.assets);
+        update.execute(params![pair.source.id, pair.target.id])?;
+    }
+    let mut preserve = conn.prepare(
+        "INSERT INTO people.group_cover(person,face) VALUES(?1,?2)
+         ON CONFLICT(person) DO UPDATE SET face=excluded.face",
+    )?;
+    for group in targets {
+        preserve.execute(params![group.id, group.cover])?;
+    }
+    Ok(())
 }
 
 pub(super) fn fingerprint(jpeg: &[u8]) -> Result<Vec<u8>> {

@@ -1,5 +1,6 @@
 package rapidraw.compose
 
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -22,6 +23,7 @@ import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.floatOrNull
 import kotlinx.serialization.json.int
@@ -32,7 +34,7 @@ import kotlinx.serialization.json.long
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 
-internal enum class PeopleQueue { Review, Hidden }
+internal enum class PeopleQueue { Review, Hidden, Merge, Duplicates }
 
 internal data class PeoplePage(
     val person: Long? = null, val anchor: Long? = null, val variant: Long? = null, val filename: String? = null,
@@ -49,7 +51,15 @@ internal data class PeoplePage(
 internal data class PersonGroup(val id: Long, val name: String?, val count: Int, val confirmed: Int, val cover: Long) {
     val label: String get() = name ?: "Person $id"
     fun matchLabel(confirmed: Boolean) = if (confirmed || name == null) label else "$label?"
+
+    fun reference() = buildJsonObject {
+        put("id", id)
+        put("cover", cover)
+        put("count", count)
+    }
 }
+
+internal data class DuplicateGroups(val source: PersonGroup, val target: PersonGroup)
 
 internal enum class FaceDecision { Confirm, Separate, Hide, Remove }
 
@@ -67,6 +77,12 @@ internal data class PeopleStatus(
 }
 
 private fun JsonObject.id(key: String) = getValue(key).jsonPrimitive.long
+
+private fun JsonElement.personGroup(): PersonGroup {
+    val item = jsonObject
+    return PersonGroup(item.id("id"), item["name"]?.jsonPrimitive?.contentOrNull, item.getValue("count").jsonPrimitive.int,
+        item["confirmed"]?.jsonPrimitive?.int ?: 0, item.id("cover"))
+}
 
 private fun JsonElement.peopleStatus(): PeopleStatus? {
     if (this == JsonNull) return null
@@ -87,11 +103,16 @@ internal class PeopleBrowser(
     private var opening: Job? = null
     private var epoch = 0
     private var syncRequested = false
+    private var reviewingGroups = false
     @Volatile private var closed = false
     var status by mutableStateOf<PeopleStatus?>(null)
         private set
     var groups by mutableStateOf(emptyList<PersonGroup>())
         private set
+    var selection by mutableStateOf(emptySet<Long>())
+    var query by mutableStateOf("")
+    var unnamedOnly by mutableStateOf(false)
+    val grid = LazyGridState()
     var revision by mutableStateOf(0)
         private set
     var indexing by mutableStateOf(false)
@@ -101,16 +122,13 @@ internal class PeopleBrowser(
     var error by mutableStateOf<String?>(null)
         private set
 
-    private fun readGroups() = catalog.people("groups").jsonArray.map { entry ->
-        val item = entry.jsonObject
-        PersonGroup(item.id("id"), item["name"]?.jsonPrimitive?.contentOrNull, item.getValue("count").jsonPrimitive.int,
-            item.getValue("confirmed").jsonPrimitive.int, item.id("cover"))
-    }
+    private fun readGroups() = catalog.people("groups").jsonArray.map { it.personGroup() }
 
     private fun publish(next: PeopleStatus?, updated: List<PersonGroup>) {
         val previous = groups
         status = next
         groups = updated
+        if (selection.isNotEmpty()) selection = selection.intersect(updated.mapTo(hashSetOf(), PersonGroup::id))
         revision++
         val scope = catalogue.scope
         if (scope != null) {
@@ -180,7 +198,16 @@ internal class PeopleBrowser(
 
     fun pause(paused: Boolean) = change { catalog.people("pause") { put("paused", paused) }.peopleStatus() }
 
+    fun holdForReview(active: Boolean) {
+        reviewingGroups = active
+        if (active && indexing) change { catalog.people("status").peopleStatus() }
+        if (!active && !busy) start()
+    }
+
     fun clear() = change(done = {
+        query = ""
+        unnamedOnly = false
+        grid.requestScrollToItem(0)
         catalogue.type("")
         catalogue.browse(CatalogueScope(peoplePage = PeoplePage()))
     }) {
@@ -194,7 +221,7 @@ internal class PeopleBrowser(
 
     private fun start() {
         val state = status ?: return
-        if (state.paused || indexing || closed) return
+        if (state.paused || reviewingGroups || indexing || closed) return
         val directory = if (state.pending > 0) models() else null
         val runtime = directory?.let { onnxRuntimePath() }
         val canScan = directory != null && runtime != null
@@ -265,11 +292,26 @@ internal class PeopleBrowser(
         }
     }
 
-    suspend fun faces(page: PeoplePage) = workers.async(dispatcher) { readFaces(page) }.await()
+    private suspend fun <T> read(block: () -> T): T {
+        val task = workers.async(dispatcher) { block() }
+        return try {
+            task.await()
+        } finally {
+            task.cancel()
+        }
+    }
 
-    suspend fun thumbnail(id: Long): ByteArray? = workers.async(dispatcher) {
+    suspend fun faces(page: PeoplePage) = read { readFaces(page) }
+
+    suspend fun duplicates() = read {
+        catalog.people("duplicates").jsonArray.map { item ->
+            DuplicateGroups(item.jsonObject.getValue("source").personGroup(), item.jsonObject.getValue("target").personGroup())
+        }
+    }
+
+    suspend fun thumbnail(id: Long): ByteArray? = read {
         catalog.people("thumbnail") { put("face", id) }.jsonPrimitive.contentOrNull?.let(Base64.getDecoder()::decode)
-    }.await()
+    }
 
     fun original(variant: Long, view: (Photo) -> Unit) {
         val source = catalogue.scope
@@ -308,10 +350,24 @@ internal class PeopleBrowser(
         put("faces", JsonArray(faces.map(::JsonPrimitive)))
     }
 
-    fun merge(person: PersonGroup, into: PersonGroup, done: () -> Unit) = edit("merge", done) {
-        put("person", person.id)
-        put("into", into.id)
-        put("covers", JsonArray(listOf(JsonPrimitive(person.cover), JsonPrimitive(into.cover))))
+    fun merge(chosen: List<PersonGroup>, name: String, done: (Long?) -> Unit) {
+        val ids = chosen.mapTo(hashSetOf(), PersonGroup::id)
+        edit("merge", {
+            selection = selection - ids
+            done(groups.firstOrNull { it.id in ids }?.id)
+        }) {
+            put("groups", JsonArray(chosen.map(PersonGroup::reference)))
+            put("name", name)
+        }
+    }
+
+    fun regroup(matches: List<DuplicateGroups>, done: () -> Unit) = edit("regroup", done) {
+        put("pairs", JsonArray(matches.map { match ->
+            buildJsonObject {
+                put("source", match.source.reference())
+                put("target", match.target.reference())
+            }
+        }))
     }
 
     fun move(face: PersonFace, into: Long, done: () -> Unit = {}) = edit("move", done) {

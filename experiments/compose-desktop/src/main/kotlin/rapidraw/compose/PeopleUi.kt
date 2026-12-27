@@ -15,21 +15,26 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollbarAdapter
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -50,6 +55,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import java.awt.Container
 import kotlinx.coroutines.Dispatchers
@@ -97,14 +103,18 @@ internal fun PeopleFilters(state: EditorState, filters: CatalogFilters) {
     val groups = state.people.groups.filter { it.id in filters.people }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Action("← People", { state.showPeople() })
-        groups.forEach { group ->
-            Action("${group.label}  ×", { state.filterPeople(filters.people - group.id, filters.confirmedOnly) },
-                selected = true, description = "Remove ${group.label} from the filter")
-        }
+        if (groups.size > 1 && filters.people == state.people.selection) MergeAction(state)
         CompactCheckOption("Confirmed only", filters.confirmedOnly, {
             state.filterPeople(filters.people, it)
         }, modifier = Modifier)
         if (groups.size == 1) Action("Review matches", { state.showPeople(PeoplePage(person = groups.single().id)) })
+        FlowRow(Modifier.heightIn(max = 84.dp).verticalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            groups.forEach { group ->
+                Action("${group.label}  ×", { state.filterPeople(filters.people - group.id, filters.confirmedOnly) },
+                    selected = true, description = "Remove ${group.label} from the filter")
+            }
+        }
     }
 }
 
@@ -117,6 +127,8 @@ internal fun ColumnScope.PeoplePanel(state: EditorState, page: PeoplePage, viewp
     val title = when {
         page.queue == PeopleQueue.Review -> "Review suggestions"
         page.queue == PeopleQueue.Hidden -> "Hidden detections"
+        page.queue == PeopleQueue.Merge -> "Merge into one person"
+        page.queue == PeopleQueue.Duplicates -> "Find duplicates"
         page.inPhoto -> "Faces in ${page.filename}"
         page.suggestions -> "Possible matches · ${group?.label.orEmpty()}"
         group != null -> group.label
@@ -166,7 +178,15 @@ internal fun ColumnScope.PeoplePanel(state: EditorState, page: PeoplePage, viewp
         }
         return
     }
-    if (overview || people.indexing || status.paused) {
+    val grouping = page.queue == PeopleQueue.Merge || page.queue == PeopleQueue.Duplicates
+    if (grouping) {
+        DisposableEffect(people) {
+            people.holdForReview(true)
+            onDispose { people.holdForReview(false) }
+        }
+        if (!status.paused && (status.pending > 0 || status.remaining > 0)) Detail("Analysis will resume after this review.")
+    }
+    if (overview || !grouping && people.indexing || status.paused) {
         val summary = when {
             status.paused -> "Paused"
             people.indexing && status.remaining > 0 -> "Rechecking matches · ${status.remaining} left"
@@ -200,6 +220,8 @@ internal fun ColumnScope.PeoplePanel(state: EditorState, page: PeoplePage, viewp
     key(page) {
         when {
             overview -> PeopleOverview(state)
+            page.queue == PeopleQueue.Merge -> MergeGroups(state)
+            page.queue == PeopleQueue.Duplicates -> DuplicateReview(state)
             page.inPhoto || group != null || page.queue != null -> FaceReview(state, page, group, viewport)
             else -> Detail("This group no longer contains any faces.")
         }
@@ -226,70 +248,151 @@ private fun IndexControls(people: PeopleBrowser, status: PeopleStatus) {
 private fun Set<Long>.toggle(id: Long) = if (id in this) this - id else this + id
 
 @Composable
+private fun MergeAction(state: EditorState) {
+    Action("Merge & name · ${state.people.selection.size}…", { state.showPeople(PeoplePage(queue = PeopleQueue.Merge)) },
+        primary = true, enabled = !state.people.busy)
+}
+
+@Composable
 private fun ColumnScope.PeopleOverview(state: EditorState) {
     val people = state.people
-    var query by remember { mutableStateOf("") }
-    var selected by remember { mutableStateOf(emptySet<Long>()) }
-    var unnamed by remember { mutableStateOf(false) }
-    var merging by remember { mutableStateOf(false) }
-    val groups = remember(people.groups, query, unnamed) {
-        people.groups.filter { (!unnamed || it.name == null) && it.label.contains(query.trim(), ignoreCase = true) }
+    val selected = people.selection
+    val groups = remember(people.groups, people.query, people.unnamedOnly) {
+        people.groups.filter { (!people.unnamedOnly || it.name == null) && it.label.contains(people.query.trim(), ignoreCase = true) }
     }
-    val chosen = people.groups.filter { it.id in selected }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        CompactTextField(query, { query = it }, "Find a person", Modifier.width(200.dp))
-        Action("Unnamed", { unnamed = !unnamed }, selected = unnamed)
-        if (chosen.isEmpty()) {
+        CompactTextField(people.query, {
+            people.query = it
+            people.grid.requestScrollToItem(0)
+        }, "Find a person", Modifier.width(200.dp))
+        Action("Unnamed", {
+            people.unnamedOnly = !people.unnamedOnly
+            people.grid.requestScrollToItem(0)
+        }, selected = people.unnamedOnly)
+        if (selected.isEmpty()) {
             val status = people.status
+            if (people.groups.size > 1) Action("Find duplicates…",
+                { state.showPeople(PeoplePage(queue = PeopleQueue.Duplicates)) }, enabled = !people.busy)
             if (status != null && status.review > 0) Action("Review suggestions · ${status.review}",
                 { state.showPeople(PeoplePage(queue = PeopleQueue.Review)) }, primary = true)
             if (status != null && status.hidden > 0) Action("Hidden · ${status.hidden}",
                 { state.showPeople(PeoplePage(queue = PeopleQueue.Hidden)) })
         } else {
-            val label = if (chosen.size == 1) "Show photos" else "Together · ${chosen.size}"
-            Action(label, { state.showPersonPhotos(chosen.mapTo(linkedSetOf(), PersonGroup::id)) }, primary = true)
-            if (chosen.size == 2) Action("Merge groups…", { merging = true }, enabled = !people.busy)
-            Action("Clear selection", { selected = emptySet() })
+            if (selected.size > 1) MergeAction(state)
+            val label = if (selected.size == 1) "Show photos" else "Photos with everyone"
+            Action(label, { state.showPersonPhotos(selected) }, primary = selected.size == 1)
+            Action("Clear selection", { people.selection = emptySet() })
         }
-    }
-    if (merging && chosen.size == 2) {
-        val keep = chosen.first()
-        val other = chosen.last()
-        AlertDialog(
-            onDismissRequest = { merging = false },
-            title = { Text("Merge these groups?") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Portrait(people, other.cover)
-                        Portrait(people, keep.cover)
-                    }
-                    Text("Merge “${other.label}” into “${keep.label}” and confirm these two faces? This replaces exclusions between the groups. Other unconfirmed faces stay suggestions.")
-                }
-            },
-            confirmButton = { Action("Merge", {
-                merging = false
-                people.merge(other, keep) { selected = emptySet() }
-            }, enabled = !people.busy, primary = true) },
-            dismissButton = { Action("Cancel", { merging = false }) },
-            containerColor = MaterialTheme.colorScheme.surface,
-        )
     }
     if (groups.isEmpty()) {
         if (!people.indexing) Detail(if (people.groups.isEmpty()) "No faces found in indexed photos." else "No matching people.")
         return
     }
-    FaceGrid(groups, PersonGroup::id) { group ->
+    FaceGrid(groups, PersonGroup::id, people.grid) { group ->
         val checked = group.id in selected
+        val toggle = { people.selection = people.selection.toggle(group.id) }
         FaceCard(people, group.cover, group.label, checked, {
-            state.showPeople(PeoplePage(person = group.id))
+            if (selected.isEmpty()) state.showPeople(PeoplePage(person = group.id)) else toggle()
         }, round = true) {
-            val unit = if (group.count == 1) "photo" else "photos"
-            Detail("${group.count} $unit" + if (group.confirmed > 0) " · ${group.confirmed} confirmed" else "")
+            Detail(group.photoCount + if (group.confirmed > 0) " · ${group.confirmed} confirmed" else "")
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                CompactCheckOption("Select", checked, { selected = selected.toggle(group.id) }, modifier = Modifier)
+                CompactCheckOption("Select", checked, { toggle() }, modifier = Modifier)
                 Action("Photos", { state.showPersonPhotos(setOf(group.id)) }, horizontalPadding = 5.dp)
             }
+        }
+    }
+}
+
+private val PersonGroup.photoCount get() = if (count == 1) "1 photo" else "$count photos"
+
+@Composable
+private fun NameField(name: String, change: (String) -> Unit, placeholder: String, canSave: Boolean, save: () -> Unit) {
+    CompactTextField(name, change, "Name", Modifier.width(220.dp).onPreviewKeyEvent {
+        if (canSave && it.type == KeyEventType.KeyDown && it.key == Key.Enter) {
+            save()
+            true
+        } else false
+    }, placeholder = placeholder)
+}
+
+@Composable
+private fun ColumnScope.MergeGroups(state: EditorState) {
+    val people = state.people
+    var candidates by remember { mutableStateOf(people.selection) }
+    val groups = people.groups.filter { it.id in candidates }
+    val chosen = groups.filter { it.id in people.selection }
+    val names = chosen.mapNotNull { it.name }
+    var name by remember { mutableStateOf(names.singleOrNull().orEmpty()) }
+    val existing = people.namedPerson(name)?.takeUnless { it.id in people.selection }
+    val canSave = !people.busy && !people.indexing && chosen.size >= 2 && name.trim().length <= 96 && existing == null &&
+        (names.isEmpty() || name.isNotBlank())
+    val save = {
+        people.merge(chosen, name) { merged ->
+            if (state.catalogue.scope?.peoplePage?.queue == PeopleQueue.Merge) {
+                state.showPeople(PeoplePage(person = merged))
+            }
+        }
+    }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        NameField(name, { name = it }, if (names.isEmpty()) "Name (optional)" else "Name", canSave, save)
+        Action("Merge & save · ${chosen.size}", save, enabled = canSave, primary = true)
+        Action("Cancel", { state.showPeople() }, enabled = !people.busy)
+        if (existing != null) Action("Include ${existing.label}", {
+            candidates = candidates + existing.id
+            people.selection = people.selection + existing.id
+        }, enabled = !people.busy)
+    }
+    if (names.size > 1) Detail("The merged name will replace ${names.size} existing names.")
+    Detail("The selected portraits will be confirmed. Other suggestions stay unconfirmed. Exclusions between merged groups will be removed.")
+    FaceGrid(groups, PersonGroup::id) { group ->
+        val toggle = { if (!people.busy) people.selection = people.selection.toggle(group.id) }
+        val checked = group.id in people.selection
+        FaceCard(people, group.cover, group.label, checked, toggle, round = true) {
+            CompactCheckOption(group.photoCount, checked, { toggle() }, enabled = !people.busy, modifier = Modifier)
+        }
+    }
+}
+
+@Composable
+private fun ColumnScope.DuplicateReview(state: EditorState) {
+    val people = state.people
+    if (people.indexing) return
+    val result by produceState<Result<List<DuplicateGroups>>?>(null) {
+        value = runCatching { people.duplicates() }
+    }
+    val loaded = result
+    if (loaded == null) {
+        Detail("Comparing saved faces…")
+        return
+    }
+    val pairs = loaded.getOrElse {
+        Detail(it.message ?: "Could not compare face groups.", error = true)
+        return
+    }
+    if (pairs.isEmpty()) {
+        Detail("No close matches between unreviewed, unnamed groups.")
+        return
+    }
+    val singles = remember(pairs) { pairs.filter { it.source.count == 1 }.mapTo(linkedSetOf()) { it.source.id } }
+    var selected by remember(pairs) { mutableStateOf<Set<Long>>(singles) }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Action("Apply matches · ${selected.size}", {
+            people.regroup(pairs.filter { it.source.id in selected }) {
+                if (state.catalogue.scope?.peoplePage?.queue == PeopleQueue.Duplicates) state.showPeople()
+            }
+        }, primary = true, enabled = !people.busy && selected.isNotEmpty())
+        if (singles.isNotEmpty() && singles.size < pairs.size) Action("Singles only · ${singles.size}",
+            { selected = singles }, enabled = !people.busy)
+        Action("Select all · ${pairs.size}", { selected = pairs.mapTo(linkedSetOf()) { it.source.id } }, enabled = !people.busy)
+        Action("Clear selection", { selected = emptySet() }, enabled = !people.busy)
+        Action("Cancel", { state.showPeople() }, enabled = !people.busy)
+    }
+    Detail("Only unnamed groups without corrections are shown. Grouped faces stay unconfirmed.")
+    FaceGrid(pairs, { it.source.id }, width = 216.dp) { (source, target) ->
+        val checked = source.id in selected
+        val toggle = { if (!people.busy) selected = selected.toggle(source.id) }
+        FaceCard(people, source.cover, "${source.label} → ${target.label}", checked, toggle, into = target.cover) {
+            CompactCheckOption("Add ${source.photoCount} to ${target.count}", checked, { toggle() }, enabled = !people.busy, modifier = Modifier)
         }
     }
 }
@@ -319,12 +422,7 @@ private fun ColumnScope.FaceReview(state: EditorState, page: PeoplePage, group: 
             (group.name != null || marked.size <= 1)
         val save = { people.name(group, anchor, name) }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            CompactTextField(name, { name = it }, "Name", Modifier.width(220.dp).onPreviewKeyEvent {
-                if (canSave && it.type == KeyEventType.KeyDown && it.key == Key.Enter) {
-                    save()
-                    true
-                } else false
-            }, placeholder = "Name this person")
+            NameField(name, { name = it }, "Name this person", canSave, save)
             Action(if (group.name == null) "Save name" else "Rename", save, enabled = canSave, primary = true)
             if (group.name != null) {
                 Action("Remove name", { people.name(group, anchor, "") }, enabled = enabled)
@@ -485,11 +583,13 @@ private fun MoveFaceMenu(people: PeopleBrowser, face: PersonFace, viewport: Cont
 }
 
 @Composable
-private fun <T> ColumnScope.FaceGrid(entries: List<T>, id: (T) -> Long, card: @Composable (T) -> Unit) {
-    val grid = rememberLazyGridState()
+private fun <T> ColumnScope.FaceGrid(
+    entries: List<T>, id: (T) -> Long, grid: LazyGridState = rememberLazyGridState(), width: Dp = 166.dp,
+    card: @Composable (T) -> Unit,
+) {
     Box(Modifier.fillMaxWidth().weight(1f)) {
         LazyVerticalGrid(
-            columns = GridCells.Adaptive(166.dp), state = grid, modifier = Modifier.fillMaxWidth(),
+            columns = GridCells.Adaptive(width), state = grid, modifier = Modifier.fillMaxWidth(),
             contentPadding = PaddingValues(end = 10.dp, bottom = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -500,7 +600,7 @@ private fun <T> ColumnScope.FaceGrid(entries: List<T>, id: (T) -> Long, card: @C
 }
 
 @Composable
-private fun Portrait(people: PeopleBrowser, id: Long, round: Boolean = true) {
+private fun Portrait(people: PeopleBrowser, id: Long, round: Boolean = true, size: Dp = 112.dp) {
     val mask = if (round) CircleShape else RoundedCornerShape(8.dp)
     val bitmap by produceState<ImageBitmap?>(null, id) {
         value = null
@@ -509,15 +609,15 @@ private fun Portrait(people: PeopleBrowser, id: Long, round: Boolean = true) {
             org.jetbrains.skia.Image.makeFromEncoded(bytes).use { it.toComposeImageBitmap() }
         }
     }
-    Box(Modifier.size(112.dp).clip(mask).background(MaterialTheme.colorScheme.surfaceVariant)) {
-        bitmap?.let { Image(it, null, modifier = Modifier.size(112.dp)) }
+    Box(Modifier.size(size).clip(mask).background(MaterialTheme.colorScheme.surfaceVariant)) {
+        bitmap?.let { Image(it, null, modifier = Modifier.size(size)) }
     }
 }
 
 @Composable
 private fun FaceCard(
     people: PeopleBrowser, id: Long, title: String, checked: Boolean, click: () -> Unit,
-    round: Boolean = false, actions: @Composable ColumnScope.() -> Unit,
+    round: Boolean = false, into: Long? = null, actions: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(8.dp)
@@ -527,7 +627,12 @@ private fun FaceCard(
             .clickable(role = Role.Button, onClick = click).semantics { selected = checked }.padding(9.dp),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Portrait(people, id, round)
+        if (into == null) Portrait(people, id, round)
+        else Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Portrait(people, id, size = 80.dp)
+            Text("→", color = colors.onSurfaceVariant)
+            Portrait(people, into, size = 80.dp)
+        }
         Text(title, style = MaterialTheme.typography.labelLarge, color = colors.onSurface, maxLines = 1,
             overflow = TextOverflow.Ellipsis)
         actions()

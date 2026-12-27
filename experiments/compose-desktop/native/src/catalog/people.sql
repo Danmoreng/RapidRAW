@@ -41,6 +41,15 @@ CREATE VIEW IF NOT EXISTS people.visible AS
     SELECT f.* FROM face f WHERE NOT EXISTS(
         SELECT 1 FROM visibility v WHERE v.face=f.id AND v.decision!='restored'
     );
+CREATE TABLE IF NOT EXISTS people.group_cover (
+    person INTEGER PRIMARY KEY REFERENCES person(id) ON DELETE CASCADE,
+    face INTEGER NOT NULL REFERENCES face(id) ON DELETE CASCADE
+) STRICT;
+CREATE VIEW IF NOT EXISTS people.group_summary AS
+    SELECT f.person, count(*) AS photos, sum(f.confirmed) AS confirmed,
+           COALESCE(min(f.id) FILTER (WHERE f.confirmed), min(f.id) FILTER (WHERE c.face=f.id), min(f.id)) AS cover
+    FROM visible f LEFT JOIN group_cover c ON c.person=f.person
+    GROUP BY f.person;
 CREATE TABLE IF NOT EXISTS people.appearance (
     face INTEGER PRIMARY KEY REFERENCES face(id) ON DELETE CASCADE,
     pixels BLOB NOT NULL CHECK(length(pixels) = 432)

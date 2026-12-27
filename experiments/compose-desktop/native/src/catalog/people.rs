@@ -1,12 +1,12 @@
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs::{self, File},
     path::{Path, PathBuf},
 };
 
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{
@@ -21,6 +21,19 @@ mod learning;
 
 const PREVIOUS_PROFILE: &str = "yunet-2023mar-sface-2021dec-v1";
 const PROFILE: &str = "yunet-2023mar-sface-2021dec-v2";
+
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq, Hash)]
+pub(super) struct Group {
+    id: i64,
+    cover: i64,
+    count: i64,
+}
+
+#[derive(Deserialize, Serialize, PartialEq, Eq, Hash)]
+pub(super) struct Duplicate {
+    source: Group,
+    target: Group,
+}
 
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -43,6 +56,10 @@ pub(super) enum Action {
     },
     Recheck,
     Groups,
+    Duplicates,
+    Regroup {
+        pairs: Vec<Duplicate>,
+    },
     Review,
     Hidden,
     Members {
@@ -82,9 +99,8 @@ pub(super) enum Action {
         faces: Vec<i64>,
     },
     Merge {
-        person: i64,
-        into: i64,
-        covers: [i64; 2],
+        groups: Vec<Group>,
+        name: String,
     },
     Move {
         face: i64,
@@ -335,6 +351,11 @@ impl Job {
 
 fn prune_groups(conn: &Connection) -> Result<()> {
     conn.execute(
+        "DELETE FROM people.group_cover AS c WHERE NOT EXISTS(
+           SELECT 1 FROM people.face f WHERE f.id=c.face AND f.person=c.person)",
+        [],
+    )?;
+    conn.execute(
         "DELETE FROM people.person WHERE NOT EXISTS(
            SELECT 1 FROM people.face f WHERE f.person=people.person.id)",
         [],
@@ -394,9 +415,10 @@ fn status(conn: &Connection, installation: &str) -> Result<Value> {
 
 fn groups(conn: &Connection) -> Result<Value> {
     let mut q = conn.prepare(
-        "SELECT p.id,p.name,count(*),sum(f.confirmed),COALESCE(min(f.id) FILTER(WHERE f.confirmed),min(f.id))
-         FROM people.person p JOIN people.visible f ON f.person=p.id
-         GROUP BY p.id ORDER BY p.name IS NULL, p.canonical, count(*) DESC, p.id")?;
+        "SELECT p.id,p.name,g.photos,g.confirmed,g.cover
+         FROM people.person p JOIN people.group_summary g ON g.person=p.id
+         ORDER BY p.name IS NULL, p.canonical, g.photos DESC, p.id",
+    )?;
     let rows = q.query_map([], |r| {
         Ok(json!({
             "id": r.get::<_, i64>(0)?, "name": r.get::<_, Option<String>>(1)?,
@@ -495,43 +517,113 @@ fn confirm(conn: &Connection, person: i64, face: i64) -> Result<()> {
     Ok(())
 }
 
+fn set_name(conn: &Connection, person: i64, face: i64, name: &str) -> Result<()> {
+    let name = name.trim();
+    ensure!(
+        name.chars().count() <= 96 && !name.chars().any(char::is_control),
+        "Choose a shorter name without control characters."
+    );
+    let label = (!name.is_empty()).then_some(name);
+    let canonical = label.map(str::to_lowercase);
+    let (exists, unnamed): (bool, bool) = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM people.person WHERE id!=?1 AND canonical=?2),
+                name IS NULL FROM people.person WHERE id=?1",
+            params![person, canonical],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?
+        .context(STALE_GROUP)?;
+    ensure!(
+        !exists,
+        "That name already exists. Include that person in the merge or check hidden detections."
+    );
+    conn.execute(
+        "UPDATE people.person SET name=?2, canonical=?3 WHERE id=?1",
+        params![person, label, canonical],
+    )?;
+    if label.is_some() && unnamed {
+        confirm(conn, person, face)?;
+    } else if label.is_none() {
+        conn.execute(
+            "UPDATE people.face SET confirmed=0 WHERE person=?1",
+            [person],
+        )?;
+    }
+    Ok(())
+}
+
+fn merge(conn: &Connection, groups: &[Group], name: &str) -> Result<()> {
+    ensure!(groups.len() >= 2, "Select at least two groups.");
+    let mut target = groups[0];
+    let mut assets = HashMap::new();
+    let mut labels = HashMap::new();
+    let mut members = conn.prepare("SELECT asset FROM people.visible WHERE person=?1")?;
+    for group in groups {
+        let label: Option<String> = conn
+            .query_row(
+                "SELECT name FROM people.person WHERE id=?1",
+                [group.id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .context(STALE_GROUP)?;
+        if let Some(label) = &label {
+            ensure!(
+                !name.trim().is_empty(),
+                "Choose a name for the merged person."
+            );
+            if label.to_lowercase() == name.trim().to_lowercase() {
+                target = *group;
+            }
+        }
+        let label = label.unwrap_or_else(|| format!("Person {}", group.id));
+        let mut count = 0;
+        for asset in members.query_map([group.id], |r| r.get::<_, i64>(0))? {
+            if let Some(other) = assets.insert(asset?, group.id) {
+                ensure!(other != group.id, "Select each group only once.");
+                anyhow::bail!(
+                    "“{}” and “{}” appear in the same photo. Deselect one or separate the conflicting face first.",
+                    labels[&other],
+                    label
+                );
+            }
+            count += 1;
+        }
+        ensure!(count == group.count, STALE_GROUP);
+        labels.insert(group.id, label);
+        confirm(conn, group.id, group.cover)?;
+    }
+    let into = target.id;
+    if !name.trim().is_empty() {
+        set_name(conn, into, target.cover, name)?;
+    }
+    for person in groups.iter().map(|g| g.id).filter(|id| *id != into) {
+        detach_hidden(conn, person, into, None)?;
+        detach_hidden(conn, into, person, None)?;
+        conn.execute(
+            "INSERT OR IGNORE INTO people.rejected(face,person) SELECT face,?2 FROM people.rejected WHERE person=?1",
+            params![person, into],
+        )?;
+        conn.execute(
+            "DELETE FROM people.rejected WHERE person=?2 AND face IN (SELECT id FROM people.face WHERE person IN (?1,?2))",
+            params![person, into],
+        )?;
+        ensure!(
+            conn.execute(
+                "UPDATE people.face SET person=?2 WHERE person=?1",
+                params![person, into]
+            )? > 0,
+            STALE_GROUP
+        );
+    }
+    Ok(())
+}
+
 fn edit(conn: &mut Connection, action: Action) -> Result<()> {
     let tx = conn.transaction()?;
     match action {
-        Action::Name { person, name, face } => {
-            let name = name.trim();
-            ensure!(
-                name.chars().count() <= 96 && !name.chars().any(char::is_control),
-                "Choose a shorter name without control characters."
-            );
-            let label = (!name.is_empty()).then_some(name);
-            let canonical = label.map(str::to_lowercase);
-            let (exists, unnamed): (bool, bool) = tx
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM people.person WHERE id!=?1 AND canonical=?2),
-                        name IS NULL FROM people.person WHERE id=?1",
-                    params![person, canonical],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .optional()?
-                .context(STALE_GROUP)?;
-            ensure!(
-                !exists,
-                "That name already exists. Check hidden detections or merge the two groups."
-            );
-            tx.execute(
-                "UPDATE people.person SET name=?2, canonical=?3 WHERE id=?1",
-                params![person, label, canonical],
-            )?;
-            if label.is_some() && unnamed {
-                confirm(&tx, person, face)?;
-            } else if label.is_none() {
-                tx.execute(
-                    "UPDATE people.face SET confirmed=0 WHERE person=?1",
-                    [person],
-                )?;
-            }
-        }
+        Action::Name { person, name, face } => set_name(&tx, person, face, &name)?,
         Action::Confirm { person, faces } => {
             for face in faces {
                 confirm(&tx, person, face)?;
@@ -619,41 +711,8 @@ fn edit(conn: &mut Connection, action: Action) -> Result<()> {
                 params![face, person],
             )?;
         }
-        Action::Merge {
-            person,
-            into,
-            covers,
-        } => {
-            ensure!(person != into, "Choose another group.");
-            confirm(&tx, person, covers[0])?;
-            confirm(&tx, into, covers[1])?;
-            detach_hidden(&tx, person, into, None)?;
-            detach_hidden(&tx, into, person, None)?;
-            let conflict: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM people.face f JOIN people.face other ON f.asset=other.asset
-                   WHERE f.person=?1 AND other.person=?2)",
-                params![person, into], |r| r.get(0),
-            )?;
-            ensure!(
-                !conflict,
-                "Both people appear in the same photo. Review individual faces first."
-            );
-            tx.execute(
-                "INSERT OR IGNORE INTO people.rejected(face,person) SELECT face,?2 FROM people.rejected WHERE person=?1",
-                params![person, into],
-            )?;
-            tx.execute(
-                "DELETE FROM people.rejected WHERE person=?2 AND face IN (SELECT id FROM people.face WHERE person IN (?1,?2))",
-                params![person, into],
-            )?;
-            ensure!(
-                tx.execute(
-                    "UPDATE people.face SET person=?2 WHERE person=?1",
-                    params![person, into]
-                )? > 0,
-                STALE_GROUP
-            );
-        }
+        Action::Merge { groups, name } => merge(&tx, &groups, &name)?,
+        Action::Regroup { pairs } => learning::regroup(&tx, pairs)?,
         Action::Reject { person, face } => {
             ensure!(
                 tx.execute(
@@ -720,6 +779,11 @@ impl Catalog {
             }
             Action::Recheck => Ok(json!(learning::recheck(&mut conn, &mut index.references)?)),
             Action::Groups => groups(&conn),
+            Action::Duplicates => {
+                let groups = learning::unreviewed(&conn)?;
+                drop(conn);
+                Ok(json!(learning::duplicates(groups)))
+            }
             Action::Review => members(&conn, "r.face IS NOT NULL AND d.face IS NULL", []),
             Action::Hidden => members(&conn, "d.face IS NOT NULL", []),
             Action::Photo { variant } => members(

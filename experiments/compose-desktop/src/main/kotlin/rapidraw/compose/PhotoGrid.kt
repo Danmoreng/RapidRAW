@@ -127,7 +127,7 @@ internal fun PhotoGrid(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Column(Modifier.weight(1f)) {
                         val title = catalogue.activeAlbum?.name ?: catalogueScope?.folder?.name ?: when {
-                            filters.people.size > 1 -> "Photos together"
+                            filters.people.size > 1 -> "Photos with all ${filters.people.size} people"
                             filters.people.isNotEmpty() -> state.people.groups.firstOrNull { it.id in filters.people }?.label
                             else -> null
                         }

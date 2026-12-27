@@ -113,7 +113,7 @@ impl Catalog {
                ON o.asset_id = a.id AND o.installation = ?9 AND o.platform = ?10
              WHERE a.root_id = ?1 AND a.parent_path = ?2 AND v.deleted_at IS NULL AND v.rating >= ?3
                AND (?4 IS NULL OR v.flag = ?4) AND (?5 IS NULL OR v.color_label = ?5)
-               AND (?11 IS NULL OR e.capture_date = ?11)
+               AND (?11 IS NULL OR substr(e.capture_date,1,length(?11)) = ?11)
                AND (?12 IS NULL OR e.camera = ?12) AND (?13 IS NULL OR e.lens = ?13)
                AND (?14 IS NULL OR e.aperture = ?14) AND (?15 IS NULL OR e.exposure_time = ?15)
                AND (?16 IS NULL OR e.iso = ?16) AND (?17 IS NULL OR e.focal_length = ?17)

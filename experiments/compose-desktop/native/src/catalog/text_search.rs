@@ -16,6 +16,9 @@ use super::{
 #[serde(default)]
 pub(super) struct MetadataFilter {
     album: Option<i64>,
+    variant: Option<i64>,
+    people: Vec<i64>,
+    confirmed_only: bool,
     folder: Option<String>,
     minimum_rating: u8,
     flag: Option<u8>,
@@ -87,7 +90,8 @@ impl Catalog {
             .map(|token| format!("\"{}\"", token.replace('"', "\"\"")))
             .collect::<Vec<_>>()
             .join(" AND ");
-        let mut statement = conn.prepare(
+        let people = super::people::filter(&filter.people, filter.confirmed_only);
+        let mut statement = conn.prepare(&format!(
             "SELECT v.id, v.copy_number, b.path, a.relative_path,
                     COALESCE(o.available, a.available), e.capture_date, e.camera, e.lens,
                     e.aperture, e.exposure_time, e.iso, e.focal_length,
@@ -101,10 +105,12 @@ impl Catalog {
              LEFT JOIN asset_description d ON d.asset_id = a.id
              LEFT JOIN album_member m ON m.album_id = ?3 AND m.variant_id = v.id
              WHERE v.deleted_at IS NULL AND (?3 IS NULL OR m.album_id IS NOT NULL)
+               AND (?21 IS NULL OR v.id = ?21)
                AND (?15 IS NULL OR (a.root_id = ?15 AND a.parent_path = ?16))
                AND v.rating >= ?4 AND (?5 IS NULL OR v.flag = ?5) AND (NOT ?6 OR v.flag != 2)
                AND (?7 IS NULL OR v.color_label = ?7)
-               AND (?8 IS NULL OR e.capture_date = ?8)
+               AND (?8 IS NULL OR substr(e.capture_date,1,length(?8)) = ?8)
+               {people}
                AND (?9 IS NULL OR e.camera = ?9) AND (?10 IS NULL OR e.lens = ?10)
                AND (?17 IS NULL OR e.aperture = ?17) AND (?18 IS NULL OR e.exposure_time = ?18)
                AND (?19 IS NULL OR e.iso = ?19) AND (?20 IS NULL OR e.focal_length = ?20)
@@ -118,7 +124,7 @@ impl Catalog {
                                 SELECT rowid FROM variant_text WHERE variant_text MATCH ?12)))
              ORDER BY m.position, a.filename_folded, a.filename, v.copy_number, v.id
              LIMIT ?13 OFFSET ?14",
-        )?;
+        ))?;
         let rows = statement.query_map(
             params![
                 self.installation,
@@ -141,6 +147,7 @@ impl Catalog {
                 filter.exif.exposure_time,
                 filter.exif.iso,
                 filter.exif.focal_length,
+                filter.variant,
             ],
             |row| {
                 Ok((

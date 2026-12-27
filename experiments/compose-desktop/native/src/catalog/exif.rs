@@ -144,9 +144,13 @@ pub(super) fn store_matching(
 impl PhotoExif {
     pub fn validate(&self) -> Result<()> {
         ensure!(
-            self.capture_date.as_deref().is_none_or(|date| {
-                date.len() == 10 && NaiveDate::parse_from_str(date, "%Y-%m-%d").is_ok()
-            }),
+            self.capture_date
+                .as_deref()
+                .is_none_or(|date| match date.len() {
+                    7 => NaiveDate::parse_from_str(&format!("{date}-01"), "%Y-%m-%d").is_ok(),
+                    10 => NaiveDate::parse_from_str(date, "%Y-%m-%d").is_ok(),
+                    _ => false,
+                }),
             "Invalid capture date."
         );
         ensure!(

@@ -1,3 +1,5 @@
+import groovy.json.JsonSlurper
+
 plugins {
     kotlin("jvm") version "2.4.0"
     id("org.jetbrains.kotlin.plugin.compose") version "2.4.0"
@@ -125,6 +127,21 @@ val stagePreview = tasks.register<Sync>("stagePreview") {
     into(packageResources.map { it.dir("common/native") })
 }
 
+val stagePeople = tasks.register<Sync>("stagePeople") {
+    val manifestFile = nativeProject.file("src/people-model.json").asFile
+    val manifest = JsonSlurper().parse(manifestFile) as Map<*, *>
+    val revision = (manifest["revision"] as String).take(12)
+    from(manifestFile)
+    providers.environmentVariable("RAPIDRAW_PEOPLE_MODELS").orNull?.takeIf(String::isNotBlank)?.let { models ->
+        for (entry in manifest["files"] as List<*>) {
+            val asset = file(models).resolve((entry as Map<*, *>)["path"] as String)
+            inputs.file(asset)
+            from(asset)
+        }
+    }
+    into(packageResources.map { it.dir("common/models/people-$revision") })
+}
+
 compose.desktop {
     application {
         mainClass = "rapidraw.compose.MainKt"
@@ -150,11 +167,11 @@ tasks.withType<JavaExec>().configureEach {
 }
 
 tasks.matching { it.name == "prepareAppResources" }.configureEach {
-    dependsOn(stagePreview)
+    dependsOn(stagePreview, stagePeople)
 }
 
 tasks.matching { it.name == "createDistributable" }.configureEach {
-    dependsOn(stagePreview)
+    dependsOn(stagePreview, stagePeople)
     inputs.dir(packageResources)
 }
 

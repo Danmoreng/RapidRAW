@@ -274,7 +274,7 @@ impl SemanticModel {
     }
 }
 
-fn raster_thumbnail(path: &Path) -> Result<::image::RgbImage> {
+pub(crate) fn raster_thumbnail(path: &Path) -> Result<::image::RgbImage> {
     let source = match decode_raster(path)? {
         // The original sRGB bytes are already the exact model input before resizing.
         // Avoid the linear float round trip for opaque, unprofiled RGB8 files.

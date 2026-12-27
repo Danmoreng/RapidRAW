@@ -23,7 +23,7 @@ import kotlinx.serialization.json.long
 
 internal data class ModelDownloadProgress(val downloaded: Long, val total: Long)
 
-private data class ModelFile(val relative: String, val bytes: Long, val checksum: String)
+private data class ModelFile(val relative: String, val bytes: Long, val checksum: String, val source: String)
 
 internal suspend fun downloadEmbeddingModel(
     precision: EmbeddingPrecision, progress: (ModelDownloadProgress) -> Unit,
@@ -43,8 +43,9 @@ internal suspend fun downloadPinnedModel(
     val revision = manifest.getValue("revision").jsonPrimitive.content
     val files = manifest.getValue("files").jsonArray.map { entry ->
         val file = entry.jsonObject
-        ModelFile(file.getValue("path").jsonPrimitive.content, file.getValue("bytes").jsonPrimitive.long,
-            file.getValue("sha256").jsonPrimitive.content)
+        val path = file.getValue("path").jsonPrimitive.content
+        ModelFile(path, file.getValue("bytes").jsonPrimitive.long, file.getValue("sha256").jsonPrimitive.content,
+            file["source"]?.jsonPrimitive?.content ?: "$repository/resolve/$revision/$path")
     }
     val root = Files.createDirectories(composeConfigDirectory.resolve("models"))
     val version = "$name-${revision.take(12)}"
@@ -69,7 +70,7 @@ internal suspend fun downloadPinnedModel(
                     if (shared != null && validAsset(shared, file)) {
                         Files.copy(shared, partial, StandardCopyOption.REPLACE_EXISTING)
                     } else {
-                        val url = URI.create("https://huggingface.co/$repository/resolve/$revision/${file.relative}?download=true")
+                        val url = URI.create("https://huggingface.co/${file.source}?download=true")
                         fetchModelAsset(client, url, partial, file) { progress(ModelDownloadProgress(completed + it, total)) }
                     }
                     if (!validAsset(partial, file)) {

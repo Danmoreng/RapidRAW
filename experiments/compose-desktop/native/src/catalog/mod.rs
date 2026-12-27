@@ -23,6 +23,7 @@ mod folder;
 mod imported_photo;
 mod inventory;
 mod migration;
+mod people;
 mod recipes;
 mod roots;
 mod semantic_index;
@@ -45,6 +46,7 @@ const V9: &str = include_str!("schema_v9.sql");
 pub(crate) struct Catalog {
     connection: Mutex<Connection>,
     installation: String,
+    people: Mutex<people::Index>,
 }
 
 #[derive(Serialize)]
@@ -70,6 +72,9 @@ enum Request {
     Info,
     Roots,
     Albums,
+    People {
+        action: people::Action,
+    },
     CreateAlbum {
         name: String,
     },
@@ -201,6 +206,7 @@ impl Catalog {
         Ok(Self {
             connection: Mutex::new(connection),
             installation,
+            people: Mutex::default(),
         })
     }
 
@@ -250,6 +256,7 @@ impl Catalog {
             Request::Info => serde_json::to_value(self.info()?)?,
             Request::Roots => serde_json::to_value(self.roots()?)?,
             Request::Albums => serde_json::to_value(self.albums()?)?,
+            Request::People { action } => self.people(action)?,
             Request::CreateAlbum { name } => serde_json::to_value(self.create_album(&name)?)?,
             Request::RenameAlbum { album, name } => {
                 self.rename_album(album, &name)?;

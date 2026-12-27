@@ -18,6 +18,7 @@ internal enum class PhotoModel(val folder: String, val environment: String, val 
     Sky("sky", "RAPIDRAW_SKY_MODELS", "Sky", 0),
     Nind("nind", "RAPIDRAW_NIND_MODELS", "NIND", 1),
     Faces("faces", "RAPIDRAW_FACE_MODELS", "Faces and eyes for series review", 2),
+    People("people", "RAPIDRAW_PEOPLE_MODELS", "Local people search", 3),
 }
 
 internal class PhotoModelAssets(private val model: PhotoModel) {

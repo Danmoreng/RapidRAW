@@ -111,6 +111,13 @@ fn read_legacy_raw_preview(path: &Path) -> Result<DynamicImage> {
         .context("No embedded RAW preview.")
 }
 
+pub(crate) fn embedded_preview(path: &Path) -> Result<DynamicImage> {
+    catch_unwind(AssertUnwindSafe(|| read_reduced_cr3_preview(path)))
+        .ok()
+        .flatten()
+        .map_or_else(|| read_legacy_raw_preview(path), Ok)
+}
+
 #[unsafe(no_mangle)]
 unsafe extern "C" fn raw_thumbnail(
     path: *const c_char,
@@ -125,10 +132,7 @@ unsafe extern "C" fn raw_thumbnail(
             "Invalid RAW thumbnail buffer."
         );
         let path = Path::new(unsafe { ffi_string(path)? });
-        let reduced = catch_unwind(AssertUnwindSafe(|| read_reduced_cr3_preview(path)))
-            .ok()
-            .flatten();
-        let embedded = reduced.map_or_else(|| read_legacy_raw_preview(path), Ok)?;
+        let embedded = embedded_preview(path)?;
         let image = embedded.thumbnail(EDGE, EDGE).into_rgb8();
         let (width, height) = image.dimensions();
         let mut data = image.into_raw();

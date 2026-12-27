@@ -65,6 +65,7 @@ mod merge;
 mod line_math;
 mod monitor;
 mod monochrome;
+mod people;
 mod perspective;
 mod platform;
 mod preset;

@@ -1,5 +1,12 @@
 # Third-party notices
 
+## Local people search
+
+The [People manifest](native/src/people-model.json) pins the unmodified OpenCV model files and their licenses. Packages built with these assets include the license texts beside the models in `models/people-3d7082438a6e` under the application resources directory.
+
+- [YuNet, March 2023](https://huggingface.co/opencv/face_detection_yunet/tree/3cc26e7f1014a5ee5d74a42acee58bafc9d0a310), copyright 2020 Shiqi Yu. [MIT License](https://huggingface.co/opencv/face_detection_yunet/blob/3cc26e7f1014a5ee5d74a42acee58bafc9d0a310/LICENSE) in `face_detection_yunet-LICENSE.txt`.
+- [SFace, December 2021](https://huggingface.co/opencv/face_recognition_sface/tree/3d7082438a6e4551e840c9b2bb60b71e8da4b524). [Apache License 2.0](https://huggingface.co/opencv/face_recognition_sface/blob/3d7082438a6e4551e840c9b2bb60b71e8da4b524/LICENSE) in `face_recognition_sface-LICENSE.txt`.
+
 ## Lensfun database
 
 RapidRAW Compose uses the Lensfun Project contributors' [lens database](https://github.com/lensfun/lensfun/tree/master/data) as bundled with RapidRAW in [`src-tauri/lensfun_db`](../../src-tauri/lensfun_db). The database is licensed under [Creative Commons Attribution-ShareAlike 3.0 Unported](https://creativecommons.org/licenses/by-sa/3.0/).

@@ -49,6 +49,8 @@ enum Request {
 struct SearchFilter {
     folder: Option<String>,
     album: Option<i64>,
+    people: Vec<i64>,
+    confirmed_only: bool,
     minimum_rating: u8,
     flag: Option<u8>,
     hide_rejected: bool,
@@ -329,7 +331,8 @@ impl Catalog {
         if let Some(album) = filters.album {
             super::albums::require_album(&conn, album)?;
         }
-        let mut statement = conn.prepare(
+        let people = super::people::filter(&filters.people, filters.confirmed_only);
+        let mut statement = conn.prepare(&format!(
             "WITH match AS (
                SELECT a.id AS asset, v.id AS variant, v.copy_number, b.path, a.relative_path, j.vector,
                  row_number() OVER (PARTITION BY a.id ORDER BY v.copy_number, v.id) AS choice
@@ -346,7 +349,8 @@ impl Catalog {
                  AND v.rating >= ?4 AND (?5 IS NULL OR v.flag = ?5) AND (NOT ?6 OR v.flag != 2)
                  AND (?7 IS NULL OR v.color_label = ?7) AND (?8 IS NULL OR a.id != ?8)
                  AND (?9 IS NULL OR (a.root_id = ?9 AND a.parent_path = ?10))
-                 AND (?11 IS NULL OR e.capture_date = ?11)
+                 AND (?11 IS NULL OR substr(e.capture_date,1,length(?11)) = ?11)
+                 {people}
                  AND (?12 IS NULL OR e.camera = ?12) AND (?13 IS NULL OR e.lens = ?13)
                  AND (?14 IS NULL OR m.album_id IS NOT NULL)
                  AND (?15 IS NULL OR e.aperture = ?15) AND (?16 IS NULL OR e.exposure_time = ?16)
@@ -363,7 +367,7 @@ impl Catalog {
                    ))
              )
              SELECT asset, variant, copy_number, path, relative_path, vector FROM match WHERE choice = 1",
-        )?;
+        ))?;
         let mut rows = statement.query(params![
             self.installation,
             PLATFORM,

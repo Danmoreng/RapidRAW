@@ -51,6 +51,8 @@ val buildPreview = tasks.register<Exec>("buildPreview") {
     inputs.dir(upstream.dir("lensfun_db"))
     inputs.files(
         upstream.file("src/masks/shapes.rs"),
+        upstream.file("src/masks/face.rs"),
+        upstream.file("src/library/culling/quality.rs"),
         upstream.file("src/masks/morphology.rs"),
         upstream.file("src/ai/segmentation.rs"),
         upstream.file("src/ai/guided_filter.rs"),

@@ -1,0 +1,26 @@
+{
+  "repository": "CyberTimon/RapidRAW-Models",
+  "revision": "16c1e0f0a03839bfba2fae0553400440500df561",
+  "files": [
+    {
+      "path": "efficientsam3_ev_m_decoder.onnx",
+      "bytes": 129858624,
+      "sha256": "16accc22a07ee99c73ef8a14e286ec567f94c116e0d8efa1a3a6c0bc9a2596a8"
+    },
+    {
+      "path": "efficientsam3_ev_m_image_encoder.onnx",
+      "bytes": 85436582,
+      "sha256": "2ed08306579138120dbf9f1110fd31784d1c20fe1b67fa2187a0a2a6d7c82729"
+    },
+    {
+      "path": "efficientsam3_face_prompt.bin",
+      "bytes": 16448,
+      "sha256": "8fdbe63ef853756b1da9cdc642c277a6e422452f3feaf35f4297e6aea3a1ffb9"
+    },
+    {
+      "path": "mediapipe_face_landmarks.onnx",
+      "bytes": 4920998,
+      "sha256": "6524d596b4d9151b0d8d590844566261f21de5186ac38125bdcd1de6974b0bb4"
+    }
+  ]
+}

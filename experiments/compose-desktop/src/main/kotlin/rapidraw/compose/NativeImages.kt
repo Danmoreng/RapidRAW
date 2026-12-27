@@ -33,6 +33,9 @@ interface PreviewLibrary : Library {
     fun segmentation_open_sky(directory: String, runtime: String, options: String): Pointer?
     fun photo_model_manifest(model: Int): String
     fun photo_model_verify(model: Int, directory: String): Int
+    fun series_open(directory: String?, runtime: String?, options: String): Pointer?
+    fun series_analyze(series: Pointer, path: String, raw: Pointer?, jpeg: PointerByReference, output: PointerByReference): Int
+    fun series_close(series: Pointer)
     fun nind_configure(directory: String?, runtime: String?, options: String?): Int
     fun segmentation_prepare_subject(model: Pointer, path: String, key: String, frame: Pointer?): Int
     fun segmentation_run(model: Pointer, path: String, key: String, frame: Pointer?, method: Int, points: FloatArray,

@@ -24,12 +24,12 @@ use crate::{
 
 #[allow(dead_code)]
 #[path = "../../../../src-tauri/src/ai/guided_filter.rs"]
-mod guided_filter;
+pub(crate) mod guided_filter;
 #[path = "../../../../src-tauri/src/ai/segmentation.rs"]
 mod inference;
 #[allow(dead_code)]
 #[path = "../../../../src-tauri/src/ai/esam3.rs"]
-mod esam3;
+pub(crate) mod esam3;
 
 use guided_filter::fast_color_guided_filter;
 
@@ -37,9 +37,29 @@ const MANIFEST: &str = include_str!("segmentation-models.json");
 const SAM_ENCODER: &str = "sam_vit_b_01ec64_encoder.onnx";
 const SAM_DECODER: &str = "sam_vit_b_01ec64_decoder.onnx";
 const BIREFNET: &str = "birefnet_general_lite.onnx";
-const SKY_ENCODER: &str = "efficientsam3_ev_m_image_encoder.onnx";
-const SKY_DECODER: &str = "efficientsam3_ev_m_decoder.onnx";
+const ESAM_ENCODER: &str = "efficientsam3_ev_m_image_encoder.onnx";
+const ESAM_DECODER: &str = "efficientsam3_ev_m_decoder.onnx";
 const SKY_PROMPT: &str = "efficientsam3_sky_prompt.bin";
+
+pub(crate) struct EsamSessions {
+    pub encoder: Mutex<ModelSession>,
+    pub decoder: Mutex<ModelSession>,
+    pub prompt: esam3::Esam3Prompt,
+}
+
+impl EsamSessions {
+    pub(crate) fn open(context: &InferenceContext, directory: &Path, name: &str, prompt: &str) -> Result<Self> {
+        let session = |file: &str, kind: &str| {
+            context.session(&directory.join(file), &format!("{name}-{kind}"), None)
+                .map(|session| Mutex::new(ModelSession(session)))
+        };
+        Ok(Self {
+            encoder: session(ESAM_ENCODER, "encoder")?,
+            decoder: session(ESAM_DECODER, "decoder")?,
+            prompt: esam3::Esam3Prompt::from_bytes(&std::fs::read(directory.join(prompt))?)?,
+        })
+    }
+}
 
 fn birefnet_cpu_splits() -> String {
     // Each of these split nodes in the pinned model has 16 or 32 outputs plus its input.
@@ -70,7 +90,7 @@ struct Segmenter {
     source: Option<Source>,
     sam: Option<(Mutex<Session>, Mutex<Session>)>,
     foreground: Option<Mutex<Session>>,
-    sky: Option<(Mutex<ModelSession>, Mutex<ModelSession>, esam3::Esam3Prompt)>,
+    sky: Option<EsamSessions>,
 }
 
 impl Segmenter {
@@ -176,15 +196,12 @@ impl Segmenter {
             AutomaticMethod::Sky => {
                 let source = self.source.as_ref().context("Missing photo for automatic masking.")?;
                 if self.sky.is_none() {
-                    let encoder = self.foreground_context.session(&self.model_dir.join(SKY_ENCODER), "sky-encoder", None)?;
-                    let decoder = self.foreground_context.session(&self.model_dir.join(SKY_DECODER), "sky-decoder", None)?;
-                    let prompt = esam3::Esam3Prompt::from_bytes(&std::fs::read(self.model_dir.join(SKY_PROMPT))?)?;
-                    self.sky = Some((Mutex::new(ModelSession(encoder)), Mutex::new(ModelSession(decoder)), prompt));
+                    self.sky = Some(EsamSessions::open(&self.foreground_context, &self.model_dir, "sky", SKY_PROMPT)?);
                 }
-                let (encoder, decoder, prompt) = self.sky.as_ref().unwrap();
-                let features = esam3::run_esam3_image_encoder(&source.image, encoder)?;
+                let sky = self.sky.as_ref().unwrap();
+                let features = esam3::run_esam3_image_encoder(&source.image, &sky.encoder)?;
                 esam3::run_esam3_decoder(
-                    decoder, &features, prompt, &source.image,
+                    &sky.decoder, &features, &sky.prompt, &source.image,
                     esam3::ESAM3_SKY_SCORE_THRESHOLD, esam3::ESAM3_SKY_REFINE_EPS,
                 )
             }

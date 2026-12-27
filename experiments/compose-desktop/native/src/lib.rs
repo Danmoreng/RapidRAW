@@ -20,6 +20,7 @@ mod export;
 mod denoise;
 mod ai {
     pub(crate) use crate::denoise::post as denoise;
+    pub(crate) use crate::segmentation::guided_filter;
 
     pub(crate) mod models {
         use anyhow::Result;
@@ -79,6 +80,7 @@ mod scope_analysis;
 mod scope_sampler;
 mod semantic;
 mod segmentation;
+mod series;
 mod sidecar;
 mod source_coordinates;
 mod straighten;

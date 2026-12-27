@@ -17,6 +17,7 @@ internal enum class PhotoModel(val folder: String, val environment: String, val 
     Mask("segmentation", "RAPIDRAW_SEGMENTATION_MODELS", "Subject and foreground", null),
     Sky("sky", "RAPIDRAW_SKY_MODELS", "Sky", 0),
     Nind("nind", "RAPIDRAW_NIND_MODELS", "NIND", 1),
+    Faces("faces", "RAPIDRAW_FACE_MODELS", "Faces and eyes for series review", 2),
 }
 
 internal class PhotoModelAssets(private val model: PhotoModel) {
@@ -35,8 +36,10 @@ internal class PhotoModelAssets(private val model: PhotoModel) {
             property.getProperty("directory")?.let(Path::of)
         }.getOrNull() else null
         val revision = manifest.getValue("revision").jsonPrimitive.content.take(12)
-        val fallback = composeConfigDirectory.resolve("models/${model.folder}-$revision")
-        return listOfNotNull(configured, preferred, fallback).distinct().firstOrNull { root ->
+        val relative = "models/${model.folder}-$revision"
+        val fallback = composeConfigDirectory.resolve(relative)
+        val bundled = System.getProperty("compose.application.resources.dir")?.let { Path.of(it).resolve(relative) }
+        return listOfNotNull(configured, preferred, fallback, bundled).distinct().firstOrNull { root ->
             manifest.getValue("files").jsonArray.all { value ->
                 val spec = value.jsonObject
                 val file = root.resolve(spec.getValue("path").jsonPrimitive.content)

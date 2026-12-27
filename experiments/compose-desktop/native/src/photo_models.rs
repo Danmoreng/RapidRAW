@@ -19,6 +19,7 @@ struct Manifest {
 
 pub(crate) const SKY: &str = include_str!("sky-model.json");
 pub(crate) const NIND: &str = include_str!("nind-model.json");
+pub(crate) const FACES: &str = include_str!("faces-model.json");
 
 pub(crate) fn verify(directory: &Path, manifest: &str) -> Result<()> {
     let directory = directory.canonicalize()?;
@@ -37,6 +38,9 @@ extern "C" fn photo_model_manifest(model: c_int) -> *const c_char {
         1 => concat!(include_str!("nind-model.json"), "\0")
             .as_ptr()
             .cast(),
+        2 => concat!(include_str!("faces-model.json"), "\0")
+            .as_ptr()
+            .cast(),
         _ => ptr::null(),
     }
 }
@@ -47,6 +51,7 @@ unsafe extern "C" fn photo_model_verify(model: c_int, directory: *const c_char) 
         let manifest = match model {
             0 => SKY,
             1 => NIND,
+            2 => FACES,
             _ => anyhow::bail!("Unknown photo model."),
         };
         verify(Path::new(unsafe { ffi_string(directory)? }), manifest)?;

@@ -23,13 +23,13 @@ use crate::{
 };
 
 #[allow(dead_code)]
+#[path = "../../../../src-tauri/src/ai/esam3.rs"]
+pub(crate) mod esam3;
+#[allow(dead_code)]
 #[path = "../../../../src-tauri/src/ai/guided_filter.rs"]
 pub(crate) mod guided_filter;
 #[path = "../../../../src-tauri/src/ai/segmentation.rs"]
 mod inference;
-#[allow(dead_code)]
-#[path = "../../../../src-tauri/src/ai/esam3.rs"]
-pub(crate) mod esam3;
 
 use guided_filter::fast_color_guided_filter;
 

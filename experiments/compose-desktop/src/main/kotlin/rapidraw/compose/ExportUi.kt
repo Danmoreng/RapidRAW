@@ -61,7 +61,7 @@ internal fun ExportPanel(
     state: EditorState, export: ExportUi, viewport: Container, modifier: Modifier,
     chooseDestination: (List<Photo>, ExportOptions) -> Unit,
 ) {
-    val photos = export.targets ?: state.exportTargets()
+    val photos = state.cullPhotos ?: export.targets ?: state.exportTargets()
     val count = photos.size
     val exampleSource = photos.firstOrNull()?.id
     val batch = count > 1

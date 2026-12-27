@@ -1,5 +1,9 @@
 package rapidraw.compose
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import java.awt.EventQueue
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.attribute.FileTime
@@ -11,6 +15,12 @@ import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 
 internal data class Bm3dCacheKey(val source: ImageSourceStamp, val settings: Bm3dSettings, val mode: ProcessingMode, val lensCa: Boolean)
 
@@ -18,12 +28,22 @@ internal data class Bm3dCacheKey(val source: ImageSourceStamp, val settings: Bm3
 internal const val RAW_DEVELOPMENT_CACHE_SUFFIX = "\nraw-development-v4"
 
 private data class RawCacheKey(val stamp: ImageSourceStamp, val lensCa: Boolean)
+private class CachedRaw(val image: DevelopedRaw, pendingWrite: Boolean) {
+    val pending = AtomicBoolean(pendingWrite)
+}
 
-internal class PreviewFrameCache : AutoCloseable {
+internal data class FrameUsage(val bytes: Long, val count: Int) {
+    val mebibytes get() = bytes / (1024 * 1024)
+}
+
+internal class PreviewFrameCache(size: RawCacheSize) : AutoCloseable {
     private val directory = composeCacheDirectory.resolve("preview-frames-v1")
     private val trace = System.getenv("RAPIDRAW_COMPOSE_TRACE") != null
-    private val rawMemory = FrameMemory<RawCacheKey, DevelopedRaw>(
-        512 * mib, DevelopedRaw::bytes, DevelopedRaw::retain, DevelopedRaw::dispose,
+    private val rawMemory = FrameMemory<RawCacheKey, CachedRaw>(
+        size.bytes * 3 / 4, { it.image.bytes }, { it.image.retain() }, { it.image.dispose() }, 256,
+    )
+    private val overviews = FrameMemory<RawCacheKey, DevelopedRaw>(
+        size.bytes / 4, DevelopedRaw::bytes, DevelopedRaw::retain, DevelopedRaw::dispose, 512,
     )
     private val bm3dMemory = FrameMemory<Bm3dCacheKey, DenoisedPreview>(
         768 * mib, DenoisedPreview::bytes, DenoisedPreview::retain, DenoisedPreview::release,
@@ -36,29 +56,68 @@ internal class PreviewFrameCache : AutoCloseable {
         }
     }
 
-    fun develop(stamp: ImageSourceStamp, request: RawRequest, generation: Long, lensCa: Boolean): DevelopedRaw {
+    val fullUsage get() = rawMemory.usage
+    val overviewUsage get() = overviews.usage
+
+    fun resize(size: RawCacheSize) {
+        rawMemory.resize(size.bytes * 3 / 4)
+        overviews.resize(size.bytes / 4)
+    }
+
+    fun overview(stamp: ImageSourceStamp, lensCa: Boolean): DevelopedRaw? =
+        overviews.acquire(RawCacheKey(stamp, lensCa))
+
+    fun hasOverview(path: Path) = overviews.anyKey { it.stamp.source == path }
+
+    fun prepareOverview(image: DevelopedRaw) {
+        val key = RawCacheKey(image.sourceStamp, image.lensCaRequested)
+        if (maxOf(image.width, image.height) <= 2048 || key in overviews) return
+        val frame = image.withFrame { nativeImages.raw_overview(it) } ?: return
+        val reduced = DevelopedRaw(frame, key.stamp, key.lensCa, PixelSize(image.width, image.height))
+        overviews.remember(key, reduced)
+        reduced.dispose()
+    }
+
+    fun preload(stamp: ImageSourceStamp, request: RawRequest, generation: Long, lensCa: Boolean) {
+        val key = RawCacheKey(stamp, lensCa)
+        if (key in overviews) return
+        val image = develop(stamp, request, generation, lensCa, ahead = true)
+        try {
+            prepareOverview(image)
+        } finally {
+            image.dispose()
+        }
+    }
+
+    fun develop(stamp: ImageSourceStamp, request: RawRequest, generation: Long, lensCa: Boolean, ahead: Boolean = false): DevelopedRaw {
         val key = RawCacheKey(stamp, lensCa)
         rawMemory.acquire(key)?.let {
             if (trace) System.err.println("RAW preview memory cache hit")
-            return it
+            if (!ahead && it.pending.compareAndSet(true, false)) storeRaw(key, it.image)
+            return it.image
         }
         val file = rawPath(stamp, lensCa)
         val cached = read(file) { path ->
             nativeImages.raw_read_cached(path, stamp.source.toString())?.let { frame -> DevelopedRaw(frame, stamp, lensCa) }
         }
         if (cached != null) {
-            rawMemory.remember(key, cached)
+            rawMemory.remember(key, CachedRaw(cached, false))
             if (trace) System.err.println("RAW preview disk cache hit")
             return cached
         }
         val decoded = request.load(stamp, generation, lensCa)
         if (stillCurrent(stamp)) {
-            rawMemory.remember(key, decoded)
-            if (decoded.retain()) write("raw", stamp, decoded::dispose) {
-                decoded.withFrame { frame -> nativeImages.raw_write_cached(file.toString(), frame) } == 0
-            }
+            rawMemory.remember(key, CachedRaw(decoded, ahead))
+            if (!ahead) storeRaw(key, decoded)
         }
         return decoded
+    }
+
+    private fun storeRaw(key: RawCacheKey, image: DevelopedRaw) {
+        if (image.retain()) write("raw", key.stamp, image::dispose) {
+            val file = rawPath(key.stamp, key.lensCa)
+            image.withFrame { frame -> nativeImages.raw_write_cached(file.toString(), frame) } == 0
+        }
     }
 
     fun rawDimensions(stamp: ImageSourceStamp): PixelSize? {
@@ -164,6 +223,7 @@ internal class PreviewFrameCache : AutoCloseable {
 
     override fun close() {
         rawMemory.close()
+        overviews.close()
         bm3dMemory.close()
         writer.shutdown()
     }
@@ -185,15 +245,80 @@ internal class PreviewFrameCache : AutoCloseable {
     }
 }
 
+internal class RawReadAhead(private val scope: CoroutineScope, private val frames: PreviewFrameCache) : AutoCloseable {
+    data class Target(val path: Path, val lensCa: Boolean)
+
+    private val worker = Dispatchers.IO.limitedParallelism(1)
+    private val request = RawRequest()
+    private var sequence = 0L
+    private var active: Target? = null
+    private var job: Job? = null
+    private var queue = emptyList<Target>()
+
+    fun select(path: Path?) {
+        val expected = path != null && (active?.path == path || queue.any { it.path == path })
+        queue = emptyList()
+        if (!expected) {
+            request.update(++sequence)
+            job?.cancel()
+            job = null
+            active = null
+        }
+    }
+
+    fun loading(path: Path): Job? = job?.takeIf { active?.path == path }
+
+    fun schedule(targets: List<Target>, current: DevelopedRaw?) {
+        if (current != null) scope.launch(worker) { frames.prepareOverview(current) }
+        queue = targets.filterNot { it == active }
+        if (job == null) next()
+    }
+
+    private fun next() {
+        val target = queue.firstOrNull() ?: return
+        queue = queue.drop(1)
+        active = target
+        val token = ++sequence
+        request.update(token)
+        job = scope.launch(worker) {
+            runCatching {
+                val stamp = ImageSourceStamp.read(target.path)
+                ensureActive()
+                frames.preload(stamp, request, token, target.lensCa)
+            }
+            ensureActive()
+            EventQueue.invokeLater {
+                if (sequence == token) {
+                    active = null
+                    job = null
+                    next()
+                }
+            }
+        }
+    }
+
+    override fun close() = request.close()
+}
+
 private class FrameMemory<K, V : Any>(
-    private val limit: Long, private val size: (V) -> Long,
+    private var limit: Long, private val size: (V) -> Long,
     private val retain: (V) -> Boolean, private val release: (V) -> Unit,
+    private val maximumEntries: Int = 8,
 ) {
     private val entries = LinkedHashMap<K, V>(8, 0.75f, true)
     private var bytes = 0L
     private var closed = false
+    var usage by mutableStateOf(FrameUsage(0, 0))
+        private set
+
+    @Synchronized fun resize(bytes: Long) {
+        limit = bytes
+        trim()
+    }
 
     @Synchronized operator fun get(key: K): V? = entries[key]
+    @Synchronized operator fun contains(key: K): Boolean = entries.containsKey(key)
+    @Synchronized fun anyKey(matches: (K) -> Boolean) = entries.keys.any(matches)
 
     @Synchronized fun acquire(key: K): V? = entries[key]?.takeIf(retain)
 
@@ -205,13 +330,18 @@ private class FrameMemory<K, V : Any>(
             release(it)
         }
         bytes += weight
+        trim()
+    }
+
+    private fun trim() {
         val oldest = entries.values.iterator()
-        while (bytes > limit || entries.size > 8) {
+        while (bytes > limit || entries.size > maximumEntries) {
             val removed = oldest.next()
             oldest.remove()
             bytes -= size(removed)
             release(removed)
         }
+        usage = FrameUsage(bytes, entries.size)
     }
 
     @Synchronized fun close() {
@@ -219,5 +349,6 @@ private class FrameMemory<K, V : Any>(
         entries.values.forEach(release)
         entries.clear()
         bytes = 0
+        usage = FrameUsage(0, 0)
     }
 }

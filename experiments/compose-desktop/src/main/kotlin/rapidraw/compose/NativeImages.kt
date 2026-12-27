@@ -99,6 +99,7 @@ interface PreviewLibrary : Library {
     fun raw_request_update(request: Pointer, generation: Long)
     fun raw_request_destroy(request: Pointer)
     fun raw_load_v2(path: String, request: Pointer, generation: Long, lensCa: Int): Pointer?
+    fun raw_overview(frame: Pointer): Pointer?
     fun raw_read_cached(path: String, source: String): Pointer?
     fun raw_write_cached(path: String, frame: Pointer): Int
     fun raw_width(frame: Pointer): Int
@@ -187,6 +188,7 @@ internal class DevelopedRaw(
     private val frame: Pointer,
     val sourceStamp: ImageSourceStamp,
     val lensCaRequested: Boolean,
+    original: PixelSize? = null,
 ) : PreviewImage {
     private val refs = AtomicInteger(1)
     override val width: Int = nativeImages.raw_width(frame)
@@ -202,8 +204,8 @@ internal class DevelopedRaw(
             nativeImages.raw_lens_calibration_focal(frame).takeIf { it > 0f },
         )
     }
-    override val sourceWidth: Int get() = width
-    override val sourceHeight: Int get() = height
+    override val sourceWidth = original?.width ?: width
+    override val sourceHeight = original?.height ?: height
     override val mode = 3
     val bytes get() = width.toLong() * height * 8
 
@@ -227,7 +229,7 @@ internal class DevelopedRaw(
         }
     }
 
-    fun <T : Any> withFrame(use: (Pointer) -> T): T? {
+    fun <T> withFrame(use: (Pointer) -> T): T? {
         if (!retain()) return null
         try {
             return use(frame)

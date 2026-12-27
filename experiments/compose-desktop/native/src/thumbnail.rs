@@ -19,6 +19,68 @@ const THUMBNAIL_EDGE: u32 = 320;
 const SOURCE_EDGE: u32 = 1280;
 const TARGET_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 
+fn reduce_pixels(
+    width: u32,
+    height: u32,
+    w: u32,
+    h: u32,
+    pixel: impl Fn(usize) -> [f32; 4] + Sync,
+) -> Vec<[f16; 4]> {
+    let coordinate = |value: u32, original: u32, reduced: u32| {
+        (u64::from(value) * u64::from(original) / u64::from(reduced)) as u32
+    };
+    (0..w * h)
+        .into_par_iter()
+        .map(|index| {
+            let (x, y) = (index % w, index / w);
+            let left = coordinate(x, width, w);
+            let right = coordinate(x + 1, width, w);
+            let top = coordinate(y, height, h);
+            let bottom = coordinate(y + 1, height, h);
+            let mut sum = [0.0; 4];
+            for y in top..bottom {
+                for x in left..right {
+                    let [r, g, b, a] = pixel(y as usize * width as usize + x as usize);
+                    sum[0] += r * a;
+                    sum[1] += g * a;
+                    sum[2] += b * a;
+                    sum[3] += a;
+                }
+            }
+            let opacity = sum[3];
+            if opacity == 0.0 {
+                return [f16::ZERO; 4];
+            }
+            [
+                f16::from_f32(sum[0] / opacity),
+                f16::from_f32(sum[1] / opacity),
+                f16::from_f32(sum[2] / opacity),
+                f16::from_f32(opacity / ((right - left) as f32 * (bottom - top) as f32)),
+            ]
+        })
+        .collect()
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn raw_overview(frame: &RawFrame) -> *mut RawFrame {
+    ffi_result(std::ptr::null_mut(), || {
+        let step = frame.width.max(frame.height).div_ceil(2048);
+        ensure!(step > 1, "The RAW already fits the overview.");
+        let width = frame.width.div_ceil(step);
+        let height = frame.height.div_ceil(step);
+        let rgba = reduce_pixels(frame.width, frame.height, width, height, |index| {
+            frame.rgba[index].map(f16::to_f32)
+        });
+        Ok(Box::into_raw(Box::new(RawFrame {
+            width,
+            height,
+            rgba,
+            color: frame.color,
+            lens: frame.lens.clone(),
+        })))
+    })
+}
+
 struct ThumbnailSource {
     key: String,
     options: RawOptions,
@@ -112,41 +174,7 @@ impl ThumbnailRenderer {
     ) -> Result<()> {
         ensure!(width > 0 && height > 0, "The thumbnail source is empty.");
         let (w, h) = fit_longest_edge(width, height, SOURCE_EDGE);
-        let coordinate = |value: u32, original: u32, reduced: u32| {
-            (u64::from(value) * u64::from(original) / u64::from(reduced)) as u32
-        };
-        let rgba: Vec<[f16; 4]> = self.decoding.install(|| {
-            (0..w * h)
-                .into_par_iter()
-                .map(|index| {
-                    let (x, y) = (index % w, index / w);
-                    let left = coordinate(x, width, w);
-                    let right = coordinate(x + 1, width, w);
-                    let top = coordinate(y, height, h);
-                    let bottom = coordinate(y + 1, height, h);
-                    let mut sum = [0.0; 4];
-                    for y in top..bottom {
-                        for x in left..right {
-                            let [r, g, b, a] = pixel(y as usize * width as usize + x as usize);
-                            sum[0] += r * a;
-                            sum[1] += g * a;
-                            sum[2] += b * a;
-                            sum[3] += a;
-                        }
-                    }
-                    let opacity = sum[3];
-                    if opacity == 0.0 {
-                        return [f16::ZERO; 4];
-                    }
-                    [
-                        f16::from_f32(sum[0] / opacity),
-                        f16::from_f32(sum[1] / opacity),
-                        f16::from_f32(sum[2] / opacity),
-                        f16::from_f32(opacity / ((right - left) as f32 * (bottom - top) as f32)),
-                    ]
-                })
-                .collect()
-        });
+        let rgba = self.decoding.install(|| reduce_pixels(width, height, w, h, &pixel));
         let mut picture = self.renderer.picture(
             &self.device,
             w,

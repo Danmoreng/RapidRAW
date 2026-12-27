@@ -342,8 +342,9 @@ private fun EditorCommandBar(
             Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
                 PanelTitle(state.selected?.name ?: if (state.pattern) "GPU test pattern" else "Preview",
                     overflow = TextOverflow.MiddleEllipsis)
-                state.pixels?.let { pixels ->
+                (state.pixels ?: state.overview)?.let { pixels ->
                     val status = when {
+                        state.overview != null -> "RAW preview · ${pixels.width} × ${pixels.height}"
                         state.showingBrushSource -> state.previewLabel
                         state.cameraLoading -> "Loading camera JPEG…"
                         state.comparison != Comparison.Off -> state.comparisonLabel

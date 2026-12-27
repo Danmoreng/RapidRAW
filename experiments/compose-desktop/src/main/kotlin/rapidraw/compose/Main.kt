@@ -47,6 +47,7 @@ import kotlin.math.atan2
 import kotlin.math.round
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -57,6 +58,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -502,7 +504,12 @@ internal class EditorState(
     private val photoModelAssets = PhotoModel.entries.associateWith(::PhotoModelAssets)
     private val raw = RawRequest()
     private val lensCaRequest = RawRequest()
-    private val previewFrames = PreviewFrameCache()
+    private val previewFrames = PreviewFrameCache(processing.rawCache)
+    val fullRawUsage get() = previewFrames.fullUsage
+    val smallRawUsage get() = previewFrames.overviewUsage
+    private val readAhead = RawReadAhead(io, previewFrames)
+    private var browseDirection = 1
+    private var requestDetail: CompletableDeferred<Unit>? = null
     private val catalog = Catalog()
     private val semanticSearch = SemanticSearch(catalog, processing)
     val semantic = SemanticBrowser(semanticSearch, io)
@@ -635,6 +642,8 @@ internal class EditorState(
     var gpuError by mutableStateOf<String?>(null)
     var pixels by mutableStateOf<PreviewImage?>(null)
         private set
+    var overview by mutableStateOf<DevelopedRaw?>(null)
+        private set
     private var cameraPixels by mutableStateOf<PreviewPixels?>(null)
     var pattern by mutableStateOf(testPattern)
         private set
@@ -766,8 +775,8 @@ internal class EditorState(
     val bm3dUsedCpuFallback: Boolean get() = activeBm3d()?.cpuFallback == true
     val canUseBm3d: Boolean get() = canAdjust && pixels?.supportsHealing() == true && session != null &&
         !libraryVisible && !settingsVisible && cullPhotos == null && !cropping && exportProgress == null
-    val canZoom: Boolean get() = gpuError == null && pixels != null && !cropping
-    val canCompare: Boolean get() = canZoom && session != null
+    val canZoom: Boolean get() = gpuError == null && (pixels != null || overview != null) && !cropping
+    val canCompare: Boolean get() = canZoom && pixels != null && session != null
     val hasCameraComparison: Boolean get() = pixels is DevelopedRaw && selected?.raster != null
     val canPickWhiteBalance: Boolean get() = canAdjust && pixels is DevelopedRaw && !cropping
     val canHeal: Boolean get() = canAdjust && pixels?.supportsHealing() == true && session != null &&
@@ -867,6 +876,7 @@ internal class EditorState(
     init {
         io.coroutineContext[Job]?.invokeOnCompletion {
             raw.close()
+            readAhead.close()
             lensCaRequest.close()
             semantic.close()
             catalog.close()
@@ -880,8 +890,12 @@ internal class EditorState(
         }
     }
 
-    private fun invalidateImage(): Long {
+    private fun invalidateImage(next: Path? = null): Long {
         val generation = ++imageGeneration
+        readAhead.select(next)
+        requestDetail = null
+        overview?.dispose()
+        overview = null
         ++lutRequest
         presetPreview = null
         exitHealing()
@@ -961,7 +975,7 @@ internal class EditorState(
         return false
     }
 
-    private fun clearImage() {
+    private fun clearImage(waitForOverview: Boolean = false) {
         val previous = pixels
         pixels = null
         previewStamp = null
@@ -975,7 +989,8 @@ internal class EditorState(
         viewTransform = PreviewTransform()
         session?.finish()
         session = null
-        refreshViewport()
+        if (waitForOverview) viewport.update(ViewportState(), publishFrame = false)
+        else refreshViewport()
         previous?.dispose()
     }
 
@@ -1378,6 +1393,7 @@ internal class EditorState(
     fun showLibrary(show: Boolean) {
         if (show == libraryVisible || cropping || cullPhotos != null || (!show && catalogImporting)) return
         if (show) {
+            readAhead.select(null)
             exitHealing()
             stopMasks()
             session?.finish()
@@ -1385,23 +1401,31 @@ internal class EditorState(
         libraryVisible = show
         updateViewportVisibility()
         if (!show && pixels == null && previewJob?.isActive != true) selected?.let(::loadSelection)
+        if (!show) (pixels as? DevelopedRaw)?.let(::preloadNeighbours)
         refreshViewport()
         focusPhoto()
     }
 
-    fun selectProcessingMode(mode: ProcessingMode) {
-        if (savingProcessingMode || processing.mode == mode || semantic.indexing || semantic.preparing) return
+    fun selectProcessingMode(mode: ProcessingMode = processing.mode, cache: RawCacheSize = processing.rawCache) {
+        val modeChanged = mode != processing.mode
+        if (savingProcessingMode || (!modeChanged && processing.rawCache == cache) ||
+            modeChanged && (semantic.indexing || semantic.preparing)) return
         savingProcessingMode = true
         io.launch {
-            val result = runCatching { processing.save(mode) }
+            val result = runCatching {
+                processing.save(mode, cache)
+                previewFrames.resize(cache)
+            }
             EventQueue.invokeLater {
                 if (closed) return@invokeLater
                 savingProcessingMode = false
                 result.onSuccess {
-                    processing.apply(mode)
-                    skippedBm3d = null
-                    semantic.processingChanged()
-                    refreshViewport()
+                    processing.apply(mode, cache)
+                    if (modeChanged) {
+                        skippedBm3d = null
+                        semantic.processingChanged()
+                        refreshViewport()
+                    }
                 }.onFailure { notice = it.message ?: "Could not save the processing preference." }
             }
         }
@@ -1419,9 +1443,13 @@ internal class EditorState(
     fun showSettings(show: Boolean) {
         if (show == settingsVisible || cropping || cullPhotos != null || photoFullscreen) return
         settingsVisible = show
+        if (show) readAhead.select(null)
         updateViewportVisibility()
         if (show) semantic.refresh()
-        if (!show) refreshViewport()
+        if (!show) {
+            refreshViewport()
+            (pixels as? DevelopedRaw)?.let(::preloadNeighbours)
+        }
         focusPhoto()
     }
 
@@ -1738,6 +1766,7 @@ internal class EditorState(
         val photo = photos.getOrNull(index) ?: return
         if (index == selectedIndex) return
         val previousPhoto = selected
+        browseDirection = if (index < selectedIndex) -1 else 1
         selectedIndex = index
         if (libraryVisible) {
             invalidateImage()
@@ -1761,7 +1790,6 @@ internal class EditorState(
     private suspend fun loadPhotoPreview(
         photo: Photo,
         generation: Long,
-        cacheRaw: Boolean = false,
         lensCa: Boolean = false,
     ): LoadedPhoto {
         if (photo.format != PhotoFormat.Raw) {
@@ -1770,8 +1798,7 @@ internal class EditorState(
         }
         return try {
             val stamp = ImageSourceStamp.read(photo.path)
-            val image = if (cacheRaw) previewFrames.develop(stamp, raw, generation, lensCa)
-                else raw.load(stamp, generation, lensCa)
+            val image = previewFrames.develop(stamp, raw, generation, lensCa)
             LoadedPhoto(image, stamp)
         } catch (failure: Exception) {
             currentCoroutineContext().ensureActive()
@@ -1781,10 +1808,27 @@ internal class EditorState(
         }
     }
 
+    private fun preloadNeighbours(current: DevelopedRaw?) {
+        if (libraryVisible || settingsVisible || cullPhotos != null || exportProgress != null || bm3dRunning) return
+        val neighbours = listOf(1, 2, -1, 3, 4).mapNotNull { offset ->
+            val photo = photos.getOrNull(selectedIndex + offset * browseDirection) ?: return@mapNotNull null
+            if (!photo.editable || photo.format != PhotoFormat.Raw || photo.path == selected?.path) return@mapNotNull null
+            val edit = sessions[photo.id]?.current?.edit ?: photo.storedEdit
+                ?: cameraDefaults.initialEdit(photo.format, metadataOf(photo)?.camera)
+            RawReadAhead.Target(photo.path, edit?.usesLensCa == true)
+        }
+        readAhead.schedule(neighbours.distinct(), current)
+    }
+
     private fun loadSelection(photo: Photo) {
-        val generation = invalidateImage()
-        message = if (photo.format == PhotoFormat.Raw) "Developing RAW…" else "Loading preview…"
-        clearImage()
+        val generation = invalidateImage(photo.path)
+        val waitForOverview = photo.editable && photo.format == PhotoFormat.Raw && previewFrames.hasOverview(photo.path)
+        message = when {
+            waitForOverview -> null
+            photo.format == PhotoFormat.Raw -> "Developing RAW…"
+            else -> "Loading preview…"
+        }
+        clearImage(waitForOverview)
         if (!photo.editable) {
             message = photo.recipeError ?: "This catalogue photo is unavailable."
             return
@@ -1792,6 +1836,9 @@ internal class EditorState(
         session = sessions[photo.id]
         val existingRecipe = session?.current
         val mode = processing.mode
+        val loading = readAhead.loading(photo.path)
+        val detail = CompletableDeferred<Unit>()
+        requestDetail = detail
         previewJob = io.launch {
             val recipe = if (existingRecipe == null) runCatching { loadPhotoRecipe(photo.id) } else null
             var developed: PreviewImage? = null
@@ -1802,12 +1849,40 @@ internal class EditorState(
                     if (recipe == null) checkNotNull(catalog.load(photo.id)) { "The catalogue location changed." }
                     else checkNotNull(recipe.getOrThrow().version) { "The catalogue location changed." }
                 }
-                val savedEdit = (existingRecipe ?: recipe?.getOrNull()?.recipe)?.edit
-                val loaded = loadPhotoPreview(photo, generation, cacheRaw = true, lensCa = savedEdit?.usesLensCa == true)
+                val initial = recipe?.getOrNull() ?: SavedRecipe(Recipe(), false)
+                val saved = existingRecipe ?: initial.recipe
+                val savedEdit = saved.edit
+                loading?.join()
+                ensureActive()
+                val quick = if (photo.format == PhotoFormat.Raw && !savedEdit.bm3d.enabled && saved.healing == HealingRecipe.Empty)
+                    previewFrames.overview(ImageSourceStamp.read(photo.path), savedEdit.usesLensCa) else null
+                if (quick != null) {
+                    EventQueue.invokeLater {
+                        if (closed || generation != imageGeneration) {
+                            quick.dispose()
+                            return@invokeLater
+                        }
+                        session = sessionFor(photo.id, initial)
+                        overview = quick
+                        message = null
+                        refreshViewport()
+                        preloadNeighbours(null)
+                    }
+                    withTimeoutOrNull(180) { detail.await() }
+                } else if (waitForOverview) {
+                    EventQueue.invokeLater {
+                        if (!closed && generation == imageGeneration) {
+                            message = "Developing RAW…"
+                            refreshViewport()
+                        }
+                    }
+                }
+                ensureActive()
+                val loaded = loadPhotoPreview(photo, generation, lensCa = savedEdit.usesLensCa)
                 developed = loaded.image
                 ensureActive()
-                val settings = savedEdit?.bm3d
-                val key = settings?.takeIf { it.enabled && loaded.image.supportsHealing() }
+                val settings = savedEdit.bm3d
+                val key = settings.takeIf { it.enabled && loaded.image.supportsHealing() }
                     ?.let { Bm3dCacheKey(loaded.stamp, it, mode, (loaded.image as? DevelopedRaw)?.lensCaRequested == true) }
                 val cachedBm3d = key?.takeIf { previewFrames.bm3d(it) == null }?.let(previewFrames::readBm3d)
                 restoredBm3d = cachedBm3d
@@ -1819,8 +1894,11 @@ internal class EditorState(
                         cachedBm3d?.release()
                         return@invokeLater
                     }
-                    session = sessionFor(photo.id, recipe?.getOrNull() ?: SavedRecipe(Recipe(), false))
+                    session = sessionFor(photo.id, initial)
                     if (recipe?.isFailure == true) notice = recipe.exceptionOrNull()?.message
+                    overview?.dispose()
+                    overview = null
+                    requestDetail = null
                     pixels = loaded.image
                     previewStamp = loaded.stamp
                     if (cachedBm3d != null) {
@@ -1829,6 +1907,7 @@ internal class EditorState(
                     }
                     message = loaded.warning
                     refreshViewport()
+                    if (quick == null && loaded.image is DevelopedRaw) preloadNeighbours(loaded.image)
                 }
                 developed = null
                 restoredBm3d = null
@@ -1836,7 +1915,13 @@ internal class EditorState(
                 throw cancelled
             } catch (failure: Exception) {
                 EventQueue.invokeLater {
-                    if (!closed && generation == imageGeneration) message = failure.message ?: "Could not read the image."
+                    if (!closed && generation == imageGeneration) {
+                        overview?.dispose()
+                        overview = null
+                        requestDetail = null
+                        message = failure.message ?: "Could not read the image."
+                        refreshViewport()
+                    }
                 }
             } finally {
                 developed?.dispose()
@@ -3132,6 +3217,7 @@ internal class EditorState(
     }
 
     fun changeView(transform: PreviewTransform) {
+        if (transform.zoom > 0f) requestDetail?.complete(Unit)
         if (photoFullscreen) {
             fullscreenTransform = transform
             refreshViewport()
@@ -3474,6 +3560,14 @@ internal class EditorState(
 
     fun refreshViewport() {
         val photo = selected
+        overview?.let { quick ->
+            viewport.update(ViewportState(
+                image = quick, photo = photo?.id, edit = edit, masks = localMasks,
+                transform = if (photoFullscreen) fullscreenTransform else viewTransform,
+                grid = compositionGrid, clipping = clipping, photoFullscreen = photoFullscreen,
+            ))
+            return
+        }
         val preset = presetPreview?.takeIf { it.first == photo?.id && canPreviewPreset && !photoFullscreen }?.second
         val recipe = preset?.applyTo(edit, raw = photo?.format == PhotoFormat.Raw) ?: edit
         if (brushDevelopment != null && brushDevelopment != (recipe.bm3d to recipe.usesLensCa)) {

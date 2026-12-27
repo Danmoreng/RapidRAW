@@ -70,6 +70,22 @@ internal fun SettingsScreen(
                     Detail(adapterName?.let { "Preview device: $it" } ?: "Preview device unavailable")
                 }
                 Island(Modifier.fillMaxWidth()) {
+                    PanelTitle("RAW preview cache")
+                    val budget = state.processing.rawCache
+                    val full = state.fullRawUsage
+                    val small = state.smallRawUsage
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        for (size in RawCacheSize.entries) {
+                            Action(size.label, { state.selectProcessingMode(cache = size) },
+                                selected = budget == size, enabled = !state.savingProcessingMode)
+                        }
+                    }
+                    Detail("RAM used by RAW previews · ${(full.bytes + small.bytes) / 1048576} / ${budget.mebibytes} MiB")
+                    Detail("Full resolution · ${full.count} frames · ${full.mebibytes} MiB")
+                    Detail("Quick previews · ${small.count} frames · ${small.mebibytes} MiB")
+                    Detail("Active processing, denoising and GPU memory use separate resources.")
+                }
+                Island(Modifier.fillMaxWidth()) {
                     PanelTitle("RAW development")
                     if (cameraDefaults) CameraDefaultsPanel(state, viewport) { cameraDefaults = false }
                     else Action("Camera defaults…", { cameraDefaults = true })

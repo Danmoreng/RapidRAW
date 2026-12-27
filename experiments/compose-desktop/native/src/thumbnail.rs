@@ -106,7 +106,10 @@ impl ThumbnailRenderer {
     }
 
     pub(crate) fn for_series(edge: u32) -> Result<Self> {
-        Ok(Self { source_edge: edge, ..Self::new(None)? })
+        Ok(Self {
+            source_edge: edge,
+            ..Self::new(None)?
+        })
     }
 
     pub(crate) fn for_semantic_index() -> Result<Self> {
@@ -180,7 +183,9 @@ impl ThumbnailRenderer {
     ) -> Result<()> {
         ensure!(width > 0 && height > 0, "The thumbnail source is empty.");
         let (w, h) = fit_longest_edge(width, height, self.source_edge);
-        let rgba = self.decoding.install(|| reduce_pixels(width, height, w, h, &pixel));
+        let rgba = self
+            .decoding
+            .install(|| reduce_pixels(width, height, w, h, &pixel));
         let mut picture = self.renderer.picture(
             &self.device,
             w,
@@ -245,7 +250,8 @@ impl ThumbnailRenderer {
         let result = (|| {
             self.load(path, "", frame, RawOptions::default())?;
             let mut rgba = vec![0; (self.source_edge * self.source_edge * 4) as usize];
-            let [width, height] = self.render_at_size(Edit::default(), self.source_edge, &mut rgba)?;
+            let [width, height] =
+                self.render_at_size(Edit::default(), self.source_edge, &mut rgba)?;
             let pixels = rgba[..(width * height * 4) as usize]
                 .chunks_exact(4)
                 .flat_map(|pixel| [pixel[0], pixel[1], pixel[2]])

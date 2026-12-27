@@ -156,7 +156,7 @@ internal class SeriesReview(
         }.jsonObject
         val reply = if (photo.format == PhotoFormat.Raw) {
             frames.preload(stamp, request, 1, lensCa = false)
-            val image = frames.overview(stamp, false) ?: frames.develop(stamp, request, 1, lensCa = false, ahead = true)
+            val image = frames.overview(stamp, false) ?: frames.develop(stamp, request, 1, lensCa = false, ahead = 1)
             try {
                 checkNotNull(image.withFrame(::run))
             } finally {

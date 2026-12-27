@@ -780,7 +780,7 @@ internal class NativeViewport(
         publish()
     }
 
-    fun update(viewport: ViewportState, publishFrame: Boolean = true) {
+    fun update(viewport: ViewportState) {
         val changedGroup = viewport.cull?.generation != state.cull?.generation ||
             viewport.cull?.useCrops != state.cull?.useCrops
         if (viewport.image !== state.image || viewport.comparison != state.comparison) histogram = null
@@ -808,7 +808,7 @@ internal class NativeViewport(
             preview.update(entry?.image, entry?.photo, entry?.recipe?.healing ?: HealingRecipe.Empty)
         }
         syncCursor()
-        if (publishFrame) publish() else pending.set(null)
+        publish()
     }
 
     fun close() {

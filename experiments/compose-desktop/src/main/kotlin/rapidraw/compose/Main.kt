@@ -996,7 +996,7 @@ internal class EditorState(
         return false
     }
 
-    private fun clearImage(waitForOverview: Boolean = false) {
+    private fun clearImage() {
         val previous = pixels
         pixels = null
         previewStamp = null
@@ -1010,8 +1010,7 @@ internal class EditorState(
         viewTransform = PreviewTransform()
         session?.finish()
         session = null
-        if (waitForOverview) viewport.update(ViewportState(), publishFrame = false)
-        else refreshViewport()
+        refreshViewport()
         previous?.dispose()
     }
 
@@ -1372,11 +1371,12 @@ internal class EditorState(
         return edit != initial || healing != HealingRecipe.Empty || masks.isNotEmpty()
     }
 
+    private fun initialPhotoEdit(photo: Photo): Edit? = if (photo.storedFromSidecar) photo.storedEdit
+        else cameraDefaults.initialEdit(photo.format, metadataOf(photo)?.camera ?: photo.capture.camera)
+
     fun thumbnailEditOf(photo: Photo): ThumbnailEdits? {
         val committed = sessions[photo.id]?.committed
-        val edit = committed?.edit ?: if (photo.storedFromSidecar) photo.storedEdit
-            else cameraDefaults.initialEdit(photo.format, metadataOf(photo)?.camera)
-        if (edit == null) return null
+        val edit = committed?.edit ?: initialPhotoEdit(photo) ?: return null
         val healing = committed?.healing ?: photo.storedHealing
         val masks = committed?.masks ?: photo.storedMasks
         val thumbnailEdit = if (edit.bm3d.enabled) edit.copy(bm3d = Bm3dSettings()) else edit
@@ -1903,8 +1903,7 @@ internal class EditorState(
         val neighbours = listOf(1, 2, -1, 3, 4).mapNotNull { offset ->
             val photo = photos.getOrNull(selectedIndex + offset * browseDirection) ?: return@mapNotNull null
             if (!photo.editable || photo.format != PhotoFormat.Raw || photo.path == selected?.path) return@mapNotNull null
-            val edit = sessions[photo.id]?.current?.edit ?: photo.storedEdit
-                ?: cameraDefaults.initialEdit(photo.format, metadataOf(photo)?.camera)
+            val edit = sessions[photo.id]?.current?.edit ?: initialPhotoEdit(photo)
             RawReadAhead.Target(photo.path, edit?.usesLensCa == true)
         }
         readAhead.schedule(neighbours.distinct(), current)
@@ -1912,13 +1911,8 @@ internal class EditorState(
 
     private fun loadSelection(photo: Photo) {
         val generation = invalidateImage(photo.path)
-        val waitForOverview = photo.editable && photo.format == PhotoFormat.Raw && previewFrames.hasOverview(photo.path)
-        message = when {
-            waitForOverview -> null
-            photo.format == PhotoFormat.Raw -> "Developing RAW…"
-            else -> "Loading preview…"
-        }
-        clearImage(waitForOverview)
+        message = if (photo.format == PhotoFormat.Raw) "Developing RAW…" else "Loading preview…"
+        clearImage()
         if (!photo.editable) {
             message = photo.recipeError ?: "This catalogue photo is unavailable."
             return
@@ -1942,10 +1936,14 @@ internal class EditorState(
                 val initial = recipe?.getOrNull() ?: SavedRecipe(Recipe(), false)
                 val saved = existingRecipe ?: initial.recipe
                 val savedEdit = saved.edit
-                loading?.join()
+                loading?.takeIf { it.first == savedEdit.usesLensCa }?.second?.join()
                 ensureActive()
-                val quick = if (photo.format == PhotoFormat.Raw && !savedEdit.bm3d.enabled && saved.healing == HealingRecipe.Empty)
-                    previewFrames.overview(ImageSourceStamp.read(photo.path), savedEdit.usesLensCa) else null
+                val quick = if (photo.format == PhotoFormat.Raw && !savedEdit.bm3d.enabled &&
+                    saved.healing == HealingRecipe.Empty && previewFrames.hasOverview(photo.path)) {
+                    runCatching { ImageSourceStamp.read(photo.path) }.getOrNull()?.let {
+                        previewFrames.overview(it, savedEdit.usesLensCa)
+                    }
+                } else null
                 if (quick != null) {
                     EventQueue.invokeLater {
                         if (closed || generation != imageGeneration) {
@@ -1959,13 +1957,6 @@ internal class EditorState(
                         preloadNeighbours(null)
                     }
                     withTimeoutOrNull(180) { detail.await() }
-                } else if (waitForOverview) {
-                    EventQueue.invokeLater {
-                        if (!closed && generation == imageGeneration) {
-                            message = "Developing RAW…"
-                            refreshViewport()
-                        }
-                    }
                 }
                 ensureActive()
                 val loaded = loadPhotoPreview(photo, generation, lensCa = savedEdit.usesLensCa)

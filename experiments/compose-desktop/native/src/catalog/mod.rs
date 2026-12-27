@@ -43,6 +43,16 @@ const V7: &str = include_str!("schema_v7.sql");
 const V8: &str = include_str!("schema_v8.sql");
 const V9: &str = include_str!("schema_v9.sql");
 
+fn create_private_directory(path: &Path, recursive: bool) -> std::io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.recursive(recursive).create(path)
+}
+
 pub(crate) struct Catalog {
     connection: Mutex<Connection>,
     installation: String,

@@ -1,5 +1,5 @@
 use std::{
-    fs::{self, DirBuilder, File},
+    fs::{self, File},
     io::{self, Read, Write},
     path::{Path, PathBuf},
     thread,
@@ -231,14 +231,7 @@ fn lut_filename(id: LutId) -> String {
 }
 
 fn reserve_destination(path: &Path) -> Result<()> {
-    let builder = &mut DirBuilder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    builder
-        .create(path)
+    super::create_private_directory(path, false)
         .with_context(|| format!("Could not create a new backup location at {:?}.", path))
 }
 

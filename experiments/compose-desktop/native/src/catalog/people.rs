@@ -32,6 +32,7 @@ pub(super) enum Action {
     Step {
         models: PathBuf,
         runtime: PathBuf,
+        variant: Option<i64>,
     },
     Pause {
         paused: bool,
@@ -131,8 +132,8 @@ fn load_references(conn: &Connection) -> Result<Vec<Reference>> {
         "SELECT f.person, f.vector FROM people.face f JOIN (
            SELECT id, confirmed, row_number() OVER (PARTITION BY person ORDER BY confirmed DESC,id) rank
            FROM people.face
-         ) chosen ON chosen.id=f.id
-         WHERE chosen.rank=1 OR (chosen.confirmed AND chosen.rank<=6)")?;
+         ) chosen ON chosen.id=f.id JOIN people.person p ON p.id=f.person
+         WHERE (p.name IS NULL AND chosen.rank=1) OR (chosen.confirmed AND chosen.rank<=6)")?;
     Ok(q.query_map([], |r| {
         Ok(Reference {
             person: r.get(0)?,
@@ -154,7 +155,7 @@ impl Index {
         if !enable && !path.try_exists()? {
             return Ok(false);
         }
-        fs::create_dir_all(directory)?;
+        super::create_private_directory(directory, true)?;
         let lock = File::options()
             .create(true)
             .truncate(false)
@@ -211,8 +212,8 @@ impl Index {
         Ok(())
     }
 
-    fn step(&mut self, catalog: &Catalog, models: &Path, runtime: &Path) -> Result<Value> {
-        let job = catalog.connection()?.query_row(
+    fn next_job(catalog: &Catalog, variant: Option<i64>) -> Result<Option<Job>> {
+        Ok(catalog.connection()?.query_row(
             "SELECT a.id,b.canonical_path,a.relative_path,a.fingerprint FROM people.scan s
              JOIN asset a ON a.id=s.asset AND a.fingerprint=s.fingerprint
              JOIN variant v ON v.asset_id=a.id AND v.copy_number=0 AND v.deleted_at IS NULL
@@ -220,15 +221,29 @@ impl Index {
              JOIN root_binding b ON b.root_id=a.root_id AND b.installation=?1 AND b.platform=?2
              LEFT JOIN asset_observation o ON o.asset_id=a.id AND o.installation=?1 AND o.platform=?2
              WHERE s.state='pending' AND COALESCE(o.available,a.available)=1
+               AND (?3 IS NULL OR s.asset=(SELECT asset_id FROM variant WHERE id=?3 AND deleted_at IS NULL))
                AND (SELECT paused FROM people.settings)=0 ORDER BY s.asset LIMIT 1",
-            params![catalog.installation, PLATFORM],
+            params![catalog.installation, PLATFORM, variant],
             |r| Ok(Job {
                 asset: r.get(0)?,
                 directory: PathBuf::from(r.get::<_, String>(1)?),
                 relative: r.get(2)?,
                 fingerprint: r.get(3)?,
             }),
-        ).optional()?;
+        ).optional()?)
+    }
+
+    fn step(
+        &mut self,
+        catalog: &Catalog,
+        models: &Path,
+        runtime: &Path,
+        variant: Option<i64>,
+    ) -> Result<Value> {
+        let mut job = Self::next_job(catalog, variant)?;
+        if variant.is_some() && job.is_none() {
+            job = Self::next_job(catalog, None)?;
+        }
         let Some(job) = job else {
             self.release();
             return Ok(json!(false));
@@ -409,13 +424,14 @@ fn members(conn: &Connection, predicate: &str, id: i64) -> Result<Value> {
 
 fn suggestions(conn: &Connection, person: i64) -> Result<Value> {
     let mut q = conn.prepare(
-        "SELECT vector FROM people.face WHERE person=?1 AND (confirmed=1 OR id=(
-           SELECT id FROM people.face WHERE person=?1 ORDER BY confirmed DESC,id LIMIT 1))
-         ORDER BY confirmed DESC,id LIMIT 6",
+        "SELECT vector FROM people.face WHERE person=?1 AND confirmed=1 ORDER BY id LIMIT 6",
     )?;
     let refs = q
         .query_map([person], |r| Ok(vector(&r.get::<_, Vec<u8>>(0)?)))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    if refs.is_empty() {
+        return Ok(json!([]));
+    }
     let mut q = conn.prepare(
         "SELECT f.id,f.person,a.filename,f.vector,v.id FROM people.person p
          CROSS JOIN people.face f ON f.person=p.id
@@ -617,8 +633,13 @@ impl Catalog {
             index.database.is_some(),
             "People is disabled for this catalogue."
         );
-        if let Action::Step { models, runtime } = action {
-            return index.step(self, &models, &runtime);
+        if let Action::Step {
+            models,
+            runtime,
+            variant,
+        } = action
+        {
+            return index.step(self, &models, &runtime, variant);
         }
         let mut conn = self.connection()?;
         match action {

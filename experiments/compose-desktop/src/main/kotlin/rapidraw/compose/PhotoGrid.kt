@@ -307,6 +307,9 @@ private fun GallerySelectionBar(state: EditorState, showExport: () -> Unit) {
             }
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            val context = LocalPhotoContext.current
+            EditorIconButton(EditorIcon.Trash, "Move to trash… (${EditorShortcuts.Trash.hint})",
+                { context.trash() }, enabled = state.trashTargets().isNotEmpty())
             Action("Open editor", {
                 if (crossFolder) selectedPhoto?.let(state::openCataloguePhoto) else state.showLibrary(false)
             }, enabled = selectedPhoto != null && (!crossFolder || selectedPhoto.available) && !state.catalogImporting)

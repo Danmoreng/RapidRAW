@@ -356,6 +356,7 @@ private fun openEditor(
     bind(EditorShortcuts.Pick, matchingPhotos) { changeFlag(PhotoFlag.Pick) }
     bind(EditorShortcuts.Reject, matchingPhotos) { changeFlag(PhotoFlag.Reject) }
     bind(EditorShortcuts.Unflag, matchingPhotos) { changeFlag(PhotoFlag.None) }
+    bind(EditorShortcuts.Trash, ready) { photoContext.trash() }
     EditorShortcuts.ColorLabels.forEachIndexed { index, shortcut ->
         bind(shortcut, matchingPhotos) {
             state.labelPhotos(state.shortcutPhotos().map(Photo::id), PhotoColorLabel.entries[index])
@@ -461,7 +462,7 @@ private fun openEditor(
         override fun windowActivated(event: WindowEvent) = viewport.redraw()
 
         override fun windowClosing(event: WindowEvent) {
-            if (closing || flushing || dialogs.active) return
+            if (closing || flushing || dialogs.active || state.movingToTrash) return
             flushing = true
             state.flushEdits {
                 flushing = false
@@ -763,6 +764,8 @@ internal class EditorState(
         private set
     var changingCopies by mutableStateOf(false)
         private set
+    var movingToTrash by mutableStateOf(false)
+        private set
     var copiedEdits by mutableStateOf<EditSelection?>(null)
         private set
     private var editCopyGeneration = 0L
@@ -833,6 +836,18 @@ internal class EditorState(
     }
 
     fun shortcutPhotos(): List<Photo> = if (libraryVisible) exportTargets() else listOfNotNull(activeShortcutPhoto())
+
+    fun trashTargets(clicked: Photo? = null): List<Photo> {
+        if (!canChangePhotoEdits || movingToTrash || exportProgress != null || photoFullscreen || settingsVisible ||
+            healingBrush || maskTool != null || pickingWhiteBalance || afterFlush != null) return emptyList()
+        val visible = if (libraryVisible && !usesCatalogueResults && !semantic.visible && marked.isNotEmpty())
+            photos.filter { it.id in marked } else shortcutPhotos()
+        val targets = if (clicked != null && visible.none { it.id == clicked.id }) listOf(clicked) else visible
+        if (targets.any { !it.editable }) return emptyList()
+        val originals = targets.filter { it.id.copy == 0 }
+        val paths = originals.mapTo(hashSetOf(), Photo::path)
+        return if (targets.any { it.path !in paths }) emptyList() else originals
+    }
 
     fun openActiveGalleryPhoto() {
         val photo = activeShortcutPhoto() ?: return
@@ -2846,6 +2861,114 @@ internal class EditorState(
         }
     }
 
+    data class TrashFile(val photo: Photo, val stamp: ImageSourceStamp, val companionOf: Path? = null)
+
+    suspend fun prepareTrash(targets: List<Photo>): List<TrashFile> {
+        val shown = previewStamp ?: overview?.sourceStamp
+        val chosen = targets.mapTo(hashSetOf(), Photo::path)
+        val known = folderPhotos.associateBy(Photo::id)
+        return withContext(Dispatchers.IO) {
+            val folders = mutableMapOf<Path, Map<PhotoId, Photo>>()
+            buildList {
+                for (photo in targets) {
+                    ensureActive()
+                    val path = photo.path
+                    check(photo.id.copy == 0 && photo.editable && Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {
+                        "This original is unavailable. Reopen the folder."
+                    }
+                    val stamp = ImageSourceStamp.read(path)
+                    check(shown?.source != path || shown == stamp) { "The displayed file changed. Reopen the folder first." }
+                    add(TrashFile(photo, stamp))
+                    if (photo.format != PhotoFormat.Raw) continue
+                    val jpeg = photo.raster ?: (known[photo.id] ?: folders.getOrPut(path.parent) {
+                        scanPhotos(path.parent).associateBy(Photo::id)
+                    }[photo.id])?.raster ?: continue
+                    if (!chosen.add(jpeg) || !Files.isRegularFile(jpeg, LinkOption.NOFOLLOW_LINKS)) continue
+                    val id = PhotoId(jpeg)
+                    val companion = known[id] ?: run {
+                        val saved = catalog.load(id) ?: loadSavedRecipe(id)
+                        Photo(id, PhotoFormat.Jpeg, jpeg, catalogVersion = saved.version).withSavedRecipe(saved)
+                    }
+                    add(TrashFile(companion, ImageSourceStamp.read(jpeg), path))
+                }
+            }
+        }
+    }
+
+    fun moveToTrash(plan: List<TrashFile>, includeJpegs: Boolean, done: () -> Unit) {
+        if (movingToTrash || plan.isEmpty() || !canChangePhotoEdits || exportProgress != null || afterFlush != null) return
+        val targets = plan.filter { includeJpegs || it.companionOf == null }
+        if (targets.any { it.photo.id.copy != 0 || it.photo.path != it.stamp.source }) return
+        movingToTrash = true
+        readAhead.select(null)
+        flushEdits {
+            if (sessions.any { (id, session) -> session.current != session.saved && targets.any { it.photo.path == id.source } }) {
+                movingToTrash = false
+                notice = "Save the changes to these photos before moving them to the trash."
+                done()
+                return@flushEdits
+            }
+            changingCopies = true
+            val versions = targets.associate { file ->
+                file.photo.id to (sessions[file.photo.id]?.catalogVersion ?: file.photo.catalogVersion)
+            }
+            io.launch(sidecarIo) {
+                val moved = mutableSetOf<Path>()
+                val result = runCatching {
+                    for (file in targets) {
+                        ensureActive()
+                        check(PreviewFrameCache.stillCurrent(file.stamp)) {
+                            "${file.photo.name} changed or is no longer available."
+                        }
+                        catalog.trash(file.photo.path, versions[file.photo.id])
+                        moved.add(file.photo.path)
+                    }
+                }
+                EventQueue.invokeLater {
+                    if (closed) return@invokeLater
+                    changingCopies = false
+                    movingToTrash = false
+                    if (moved.isNotEmpty()) forgetTrashed(moved, plan)
+                    val count = if (moved.size == 1) "1 file" else "${moved.size} files"
+                    notice = result.fold(
+                        { "Moved $count to the trash." },
+                        { "Moved $count of ${targets.size}. ${it.message ?: "Could not move the photo to the trash."}" },
+                    )
+                    done()
+                    if (afterFlush != null) savePendingEdits()
+                    else if (pendingSaves.isNotEmpty()) autoSaveTimer.restart()
+                }
+            }
+        }
+    }
+
+    private fun forgetTrashed(moved: Set<Path>, plan: List<TrashFile>) {
+        val lostCamera = selected?.let { it.path !in moved && it.raster in moved } == true
+        if (lostCamera) {
+            cameraJob?.cancel()
+            cameraPixels = null
+            if (comparison.camera) comparison = Comparison.Off
+        }
+        sessions.keys.filter { it.source in moved }.forEach(sessions::remove)
+        pendingSaves.removeAll { it.source in moved }
+        marked = marked.filterNotTo(linkedSetOf()) { it.source in moved }
+        if (selectionAnchor?.source in moved) selectionAnchor = null
+        if (revealedPhoto?.source in moved) revealedPhoto = null
+        val kept = folderPhotos.filterNot { it.path in moved }.map {
+            if (it.raster in moved) it.copy(raster = null) else it
+        }
+        val companions = plan.filter { it.companionOf in moved && it.photo.path !in moved && it.photo.path.parent == folder }
+        folderPhotos = (kept + companions.map(TrashFile::photo)).distinctBy(Photo::id)
+        photoMetadata = photoMetadata - moved
+        folderCaptureChoices = CaptureChoices.from(folderPhotos.map(::captureFor))
+        updateFilteredPhotos()
+        if (lostCamera) refreshViewport()
+        catalogue.invalidate()
+        catalogue.refreshAlbums()
+        if (semantic.visible) semantic.refresh()
+        focusPhoto()
+    }
+
     fun removeVirtualCopy(id: PhotoId) {
         folderPhotos.firstOrNull { it.id == id }?.let(::removeVirtualCopy)
     }
@@ -3247,7 +3370,7 @@ internal class EditorState(
             val result = runCatching { loadPreview(jpeg, viewport.textureLimit) }
             ensureActive()
             EventQueue.invokeLater {
-                if (closed || generation != imageGeneration) return@invokeLater
+                if (closed || generation != imageGeneration || selected?.raster != jpeg) return@invokeLater
                 result.onSuccess {
                     cameraPixels = it
                 }.onFailure {

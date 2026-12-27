@@ -4,7 +4,7 @@ use std::ptr;
 use anyhow::{Result, ensure};
 use windows::Win32::Foundation::{ERROR_CANCELLED, HWND};
 use windows::Win32::System::Com::{
-    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoCreateInstance,
+    CLSCTX_ALL, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoCreateInstance,
     CoInitializeEx, CoTaskMemFree, CoUninitialize,
 };
 use windows::Win32::UI::Shell::{
@@ -12,6 +12,10 @@ use windows::Win32::UI::Shell::{
     FOS_OVERWRITEPROMPT, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, FileOpenDialog, FileSaveDialog,
     IFileDialog, IFileOpenDialog, IFileSaveDialog, IShellItem, SHCreateItemFromParsingName,
     SIGDN_FILESYSPATH,
+};
+use windows::Win32::UI::Shell::{
+    FOF_NO_CONNECTED_ELEMENTS, FOF_NO_UI, FOF_NORECURSION, FOF_WANTNUKEWARNING, FOFX_EARLYFAILURE,
+    FOFX_RECYCLEONDELETE, FileOperation, IFileOperation, SHQUERYRBINFO, SHQueryRecycleBinW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_YESNO, MessageBoxW,
@@ -37,6 +41,39 @@ impl Drop for Apartment {
 
 fn wide(value: &str) -> Vec<u16> {
     value.encode_utf16().chain([0]).collect()
+}
+
+pub(super) fn recycle(path: &std::path::Path) -> Result<()> {
+    let _com = Apartment::open()?;
+    let name = path.to_string_lossy();
+    ensure!(
+        name.as_bytes().get(1..3) == Some(b":\\"),
+        "Only local drives with a Recycle Bin are supported."
+    );
+    let mut info = SHQUERYRBINFO {
+        cbSize: size_of::<SHQUERYRBINFO>() as u32,
+        ..Default::default()
+    };
+    unsafe {
+        SHQueryRecycleBinW(PCWSTR(wide(&name[..3]).as_ptr()), &mut info)?;
+        let item: IShellItem = SHCreateItemFromParsingName(PCWSTR(wide(&name).as_ptr()), None)?;
+        let operation: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
+        operation.SetOperationFlags(
+            FOFX_RECYCLEONDELETE
+                | FOFX_EARLYFAILURE
+                | FOF_NO_UI
+                | FOF_NORECURSION
+                | FOF_NO_CONNECTED_ELEMENTS
+                | FOF_WANTNUKEWARNING,
+        )?;
+        operation.DeleteItem(&item, None)?;
+        operation.PerformOperations()?;
+        ensure!(
+            !operation.GetAnyOperationsAborted()?.as_bool(),
+            "The move to the Recycle Bin was cancelled."
+        );
+    }
+    Ok(())
 }
 
 fn choose_path(

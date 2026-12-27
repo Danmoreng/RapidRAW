@@ -72,6 +72,7 @@ internal object EditorShortcuts {
     val Pick = EditorShortcut("Toggle pick flag", ShortcutGroup.Photo, "shift P")
     val Reject = EditorShortcut("Toggle reject flag", ShortcutGroup.Photo, "X")
     val Unflag = EditorShortcut("Clear photo flag", ShortcutGroup.Photo, "U")
+    val Trash = EditorShortcut("Move selected photos to trash", ShortcutGroup.Photo, "DELETE")
     val ColorLabels = PhotoColorLabel.entries.mapIndexed { index, color ->
         EditorShortcut(if (color == PhotoColorLabel.None) "Clear color label" else "Mark ${color.label.lowercase()}",
             ShortcutGroup.Photo, "shift $index")
@@ -105,7 +106,7 @@ internal object EditorShortcuts {
     val Filmstrip = EditorShortcut("Toggle filmstrip", ShortcutGroup.Panels, "ctrl J", "released F6")
 
     val all = listOf(OpenFolder, OpenPhoto, ToggleGallery, SelectAll, FindPhotos, CopyPath, Settings, PreviousPhoto,
-        NextPhoto) + Rating + listOf(Pick, Reject, Unflag) + ColorLabels + listOf(Save, Undo, Redo, Copy, Paste,
+        NextPhoto) + Rating + listOf(Pick, Reject, Unflag, Trash) + ColorLabels + listOf(Save, Undo, Redo, Copy, Paste,
         RotateLeft, RotateRight, Fit, Zoom100, ZoomIn, ZoomOut, CycleZoom, Fullscreen, Before, Sources, Info, Exif,
         Export, Crop, Masks, Presets, LibraryDock, AdjustmentsDock, Filmstrip)
 }

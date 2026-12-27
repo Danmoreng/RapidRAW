@@ -107,6 +107,7 @@ impl Catalog {
                     v.saved_recipe, v.recipe_json, v.render_error, e.capture_date, e.camera, e.lens,
                     e.aperture, e.exposure_time, e.iso, e.focal_length
              FROM asset a JOIN variant v ON v.asset_id = a.id
+             JOIN variant original ON original.asset_id = a.id AND original.copy_number = 0 AND original.deleted_at IS NULL
              LEFT JOIN asset_exif e ON e.asset_id = a.id
              LEFT JOIN asset_observation o
                ON o.asset_id = a.id AND o.installation = ?9 AND o.platform = ?10
@@ -401,9 +402,19 @@ impl Catalog {
             store_photo(&tx, &location.root, photo)?;
             report.added += 1;
         }
+        tx.execute(
+            "UPDATE variant SET deleted_at = NULL, revision = revision + 1
+             WHERE copy_number = 0 AND deleted_at IS NOT NULL AND asset_id IN (
+               SELECT a.id FROM asset a LEFT JOIN asset_observation o
+                 ON o.asset_id = a.id AND o.installation = ?3 AND o.platform = ?4
+               WHERE a.root_id = ?1 AND a.parent_path = ?2 AND COALESCE(o.available, a.available) = 1
+             )",
+            params![location.root, location.relative, self.installation, PLATFORM],
+        )?;
         report.unavailable = tx.query_row(
             "SELECT count(*) FROM asset a LEFT JOIN asset_observation o
                ON o.asset_id = a.id AND o.installation = ?3 AND o.platform = ?4
+             JOIN variant original ON original.asset_id = a.id AND original.copy_number = 0 AND original.deleted_at IS NULL
              WHERE a.root_id = ?1 AND a.parent_path = ?2 AND COALESCE(o.available, a.available) = 0",
             params![location.root, location.relative, self.installation, PLATFORM],
             |row| row.get(0),

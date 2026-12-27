@@ -125,6 +125,7 @@ impl Catalog {
             "WITH local AS (
                SELECT a.relative_path, COALESCE(o.available, a.available) AS available, j.state, j.error
                FROM asset a JOIN library_root r ON r.id = a.root_id AND r.phase = 'ready'
+               JOIN variant original ON original.asset_id = a.id AND original.copy_number = 0 AND original.deleted_at IS NULL
                JOIN root_binding b ON b.root_id = r.id AND b.installation = ?1 AND b.platform = ?2
                LEFT JOIN asset_observation o ON o.asset_id = a.id AND o.installation = ?1 AND o.platform = ?2
                LEFT JOIN embedding_job j ON j.asset_id = a.id AND j.profile_id = ?3 AND j.fingerprint = a.fingerprint
@@ -333,6 +334,7 @@ impl Catalog {
                SELECT a.id AS asset, v.id AS variant, v.copy_number, b.path, a.relative_path, j.vector,
                  row_number() OVER (PARTITION BY a.id ORDER BY v.copy_number, v.id) AS choice
                FROM variant v JOIN asset a ON a.id = v.asset_id
+               JOIN variant original ON original.asset_id = a.id AND original.copy_number = 0 AND original.deleted_at IS NULL
                JOIN library_root r ON r.id = a.root_id AND r.phase = 'ready'
                JOIN root_binding b ON b.root_id = r.id AND b.installation = ?1 AND b.platform = ?2
                JOIN embedding_job j ON j.asset_id = a.id AND j.profile_id = ?3

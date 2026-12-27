@@ -93,6 +93,7 @@ impl Catalog {
                     e.aperture, e.exposure_time, e.iso, e.focal_length,
                     v.revision, v.saved_recipe, v.recipe_json, v.render_error
              FROM variant v JOIN asset a ON a.id = v.asset_id
+             JOIN variant original ON original.asset_id = a.id AND original.copy_number = 0 AND original.deleted_at IS NULL
              JOIN library_root r ON r.id = a.root_id AND r.phase = 'ready'
              JOIN root_binding b ON b.root_id = a.root_id AND b.installation = ?1 AND b.platform = ?2
              LEFT JOIN asset_observation o ON o.asset_id = a.id AND o.installation = ?1 AND o.platform = ?2

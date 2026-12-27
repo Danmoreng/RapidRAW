@@ -15,8 +15,10 @@ impl Catalog {
     pub(super) fn albums(&self) -> Result<Vec<Album>> {
         let conn = self.connection()?;
         let mut query = conn.prepare(
-            "SELECT a.id, a.name, count(m.variant_id) FROM album a
+            "SELECT a.id, a.name, count(original.id) FROM album a
              LEFT JOIN album_member m ON m.album_id = a.id
+             LEFT JOIN variant v ON v.id = m.variant_id AND v.deleted_at IS NULL
+             LEFT JOIN variant original ON original.asset_id = v.asset_id AND original.copy_number = 0 AND original.deleted_at IS NULL
              GROUP BY a.id ORDER BY a.canonical_name, a.id",
         )?;
         let rows = query.query_map([], |row| {

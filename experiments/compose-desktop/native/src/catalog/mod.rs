@@ -139,6 +139,10 @@ enum Request {
         copy: u32,
         expected: Option<recipes::RecipeVersion>,
     },
+    TrashPhoto {
+        path: String,
+        expected: Option<recipes::RecipeVersion>,
+    },
     ListFolder {
         path: String,
         offset: u32,
@@ -310,6 +314,10 @@ impl Catalog {
                 copy,
                 expected,
             } => serde_json::to_value(self.remove_copy(Path::new(&path), copy, expected)?)?,
+            Request::TrashPhoto { path, expected } => {
+                self.trash_photo(Path::new(&path), expected)?;
+                Value::Null
+            }
             Request::ListFolder {
                 path,
                 offset,

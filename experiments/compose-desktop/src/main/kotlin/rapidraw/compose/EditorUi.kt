@@ -216,6 +216,8 @@ internal fun EditorScreen(
                         state.photoFullscreen && key == Key.Escape -> toggleFullscreen()
                         state.settingsVisible && key == Key.Escape -> state.showSettings(false)
                         state.settingsVisible -> return@onPreviewKeyEvent false
+                        EditorShortcuts.Trash.matches(it) && !state.photoFullscreen && !state.cropping &&
+                            !state.healingBrush && state.maskTool == null && state.cullPhotos == null -> photoContext.trash()
                         workspace.browsePresets && key == Key.Escape -> workspace.closePresets()
                         workspace.layout.libraryPage == LibraryPage.Export && key == Key.Escape -> exportUi.close()
                         state.cullPhotos != null && key == Key.Escape -> state.endCulling()
@@ -760,11 +762,19 @@ private fun PreviewContextMenu(state: EditorState, viewport: NativeViewport, sho
                 showExport()
             }
         }
+        if (state.trashTargets().isNotEmpty()) {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            EditorDropdownItem("Move to trash…", false, shortcut = EditorShortcuts.Trash) {
+                viewport.dismissContextMenu()
+                context.trash()
+            }
+        }
     }
 }
 
 @Composable
 private fun FilmstripRating(state: EditorState, photo: Photo, advanceAfterRating: Boolean) {
+    val context = LocalPhotoContext.current
     Row(
         horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -792,6 +802,10 @@ private fun FilmstripRating(state: EditorState, photo: Photo, advanceAfterRating
                 enabled = state.canApplyEdits && !state.cropping,
                 selected = active,
             )
+        }
+        if (photo.id.copy == 0) {
+            EditorIconButton(EditorIcon.Trash, "Move to trash… (${EditorShortcuts.Trash.hint})",
+                { context.trash(photo) }, enabled = state.trashTargets(photo).isNotEmpty())
         }
     }
 }

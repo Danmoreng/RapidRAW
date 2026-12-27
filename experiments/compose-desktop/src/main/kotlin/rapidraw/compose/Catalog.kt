@@ -234,6 +234,13 @@ internal class Catalog(private val directory: Path? = null) : AutoCloseable {
         expected?.let { put("expected", it.wire()) }
     }.jsonPrimitive.boolean
 
+    fun trash(path: Path, expected: CatalogVersion?) {
+        request("trash_photo") {
+            put("path", path.toString())
+            expected?.let { put("expected", it.wire()) }
+        }
+    }
+
     fun captureChoices(): CaptureChoices = request("exif_choices").jsonObject.run {
         fun numbers(key: String) = getValue(key).jsonArray.map { it.jsonPrimitive.double }
         CaptureChoices(strings("dates").asReversed(), strings("cameras"), strings("lenses"),

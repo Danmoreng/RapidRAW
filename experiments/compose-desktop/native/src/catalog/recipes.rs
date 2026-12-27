@@ -365,6 +365,32 @@ impl Catalog {
         Ok(true)
     }
 
+    pub(super) fn trash_photo(&self, path: &Path, expected: Option<RecipeVersion>) -> Result<()> {
+        ensure!(inventory::photo_kind(path).is_some(), "Unsupported photo type.");
+        let Some(location) = self.writable_location(path, expected)? else {
+            return crate::platform::trash_photo(path);
+        };
+        let mut conn = self.connection()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        require_binding(&tx, &location, &self.installation)?;
+        let asset = asset_at(&tx, &location, &self.installation)?;
+        let original = variant(&tx, asset, 0)?;
+        original.require_version(expected)?;
+        tx.execute(
+            "UPDATE variant SET deleted_at = unixepoch(), revision = revision + 1 WHERE id = ?1",
+            [original.version.variant],
+        )?;
+        tx.execute(
+            "INSERT INTO asset_observation(asset_id, installation, platform, available, modified_ns)
+             SELECT id, ?2, ?3, 0, modified_ns FROM asset WHERE id = ?1
+             ON CONFLICT(asset_id, installation, platform) DO UPDATE SET available = 0",
+            params![asset, self.installation, PLATFORM],
+        )?;
+        crate::platform::trash_photo(path)?;
+        tx.commit().context("Moved to trash, but the catalogue needs a refresh.")?;
+        Ok(())
+    }
+
     fn writable_location(
         &self,
         path: &Path,

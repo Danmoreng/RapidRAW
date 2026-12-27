@@ -7,6 +7,7 @@ import androidx.compose.foundation.LocalContextMenuRepresentation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -14,6 +15,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -27,14 +29,14 @@ import java.awt.Container
 internal val LocalPhotoContext = staticCompositionLocalOf<PhotoContextUi> { error("No photo context in this window.") }
 
 internal class PhotoContextUi(private val state: EditorState, private val export: ExportUi, private val revealSidebar: () -> Unit) {
-    internal enum class Action { Organization, Tags, Albums, CopyEdits, PasteEdits, TransferOptions, Batch, RemoveCopy, CameraDefaults }
+    internal enum class Action { Organization, Tags, Albums, CopyEdits, PasteEdits, TransferOptions, Batch, RemoveCopy, Trash, CameraDefaults }
     internal data class Request(val action: Action, val photos: List<Photo>, val source: Photo? = null)
 
     var request by mutableStateOf<Request?>(null)
         private set
     val enabled get() = !state.cropping && !state.catalogImporting
-    val sidebarRequest get() = request?.takeUnless { it.action == Action.RemoveCopy }
-    val confirmingRemoval get() = request?.action == Action.RemoveCopy
+    val sidebarRequest get() = request?.takeUnless { confirmingRemoval }
+    val confirmingRemoval get() = request?.action == Action.RemoveCopy || request?.action == Action.Trash
 
     fun dismiss() {
         request = null
@@ -52,9 +54,16 @@ internal class PhotoContextUi(private val state: EditorState, private val export
         open(Action.Tags, photos)
     }
 
+    fun trash(clicked: Photo? = null) {
+        if (confirmingRemoval) return
+        val targets = state.trashTargets(clicked)
+        if (targets.isNotEmpty()) open(Action.Trash, targets)
+        else state.showNotice("Select available original photos to move them to the trash.")
+    }
+
     private fun open(action: Action, photos: List<Photo>, source: Photo? = null) {
         request = Request(action, photos, source)
-        if (action != Action.RemoveCopy) revealSidebar()
+        if (!confirmingRemoval) revealSidebar()
     }
 
     fun editItems(photo: Photo, targets: List<Photo>): List<ContextMenuItem> {
@@ -112,6 +121,7 @@ internal class PhotoContextUi(private val state: EditorState, private val export
                 dismiss()
                 export.open(photos)
             })
+            if (state.trashTargets(photo).isNotEmpty()) add(ContextMenuItem("Move to trash…") { trash(photo) })
         }
     }
 }
@@ -226,7 +236,7 @@ internal fun PhotoContextPanel(
                     }
                     Action("Cancel", context::dismiss)
                 }
-                PhotoContextUi.Action.RemoveCopy -> Unit
+                PhotoContextUi.Action.RemoveCopy, PhotoContextUi.Action.Trash -> Unit
             }
         }
     }
@@ -235,7 +245,12 @@ internal fun PhotoContextPanel(
 @Composable
 internal fun PhotoContextConfirmation(state: EditorState, context: PhotoContextUi) {
     if (!context.confirmingRemoval) return
-    val photo = context.request?.photos?.single() ?: return
+    val request = context.request ?: return
+    if (request.action == PhotoContextUi.Action.Trash) {
+        key(request) { TrashConfirmation(state, request.photos, context::dismiss) }
+        return
+    }
+    val photo = request.photos.single()
     AlertDialog(onDismissRequest = context::dismiss,
         title = { PanelTitle("Remove virtual copy?") },
         text = { Text("This removes the saved edits for ${photo.name}.") },
@@ -245,6 +260,50 @@ internal fun PhotoContextConfirmation(state: EditorState, context: PhotoContextU
                 state.removeVirtualCopy(photo)
                 context.dismiss()
             }, enabled = state.canRemoveCopyOf(photo))
+        },
+        containerColor = MaterialTheme.colorScheme.surface,
+    )
+}
+
+@Composable
+private fun TrashConfirmation(state: EditorState, photos: List<Photo>, close: () -> Unit) {
+    var plan by remember { mutableStateOf<List<EditorState.TrashFile>?>(null) }
+    var problem by remember { mutableStateOf<String?>(null) }
+    var includeJpegs by remember { mutableStateOf(false) }
+    LaunchedEffect(photos) {
+        runCatching { state.prepareTrash(photos) }
+            .onSuccess { plan = it }
+            .onFailure { problem = it.message ?: "Could not check the selected files." }
+    }
+    val busy = state.movingToTrash
+    val companions = plan.orEmpty().count { it.companionOf != null }
+    val count = photos.size + if (includeJpegs) companions else 0
+    AlertDialog(
+        onDismissRequest = { if (!busy) close() },
+        title = { PanelTitle(if (count == 1) "Move original to trash?" else "Move $count files to trash?") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("These files will leave their folders. Their virtual copies will also disappear. Saved edits are kept.")
+                if (companions > 0) CompactCheckOption(
+                    if (companions == 1) "Also move the matching camera JPEG" else "Also move $companions matching camera JPEGs",
+                    includeJpegs, { includeJpegs = it }, enabled = !busy,
+                )
+                Column(Modifier.heightIn(max = 200.dp).verticalScroll(rememberScrollState())) {
+                    for (file in plan.orEmpty()) {
+                        if (includeJpegs || file.companionOf == null) {
+                            Text(file.photo.path.toString(), style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+                problem?.let { Detail(it, error = true) }
+                if (plan == null && problem == null) Detail("Checking files…")
+            }
+        },
+        dismissButton = { Action("Cancel", close, enabled = !busy) },
+        confirmButton = {
+            Action(if (busy) "Moving…" else "Move to trash", {
+                plan?.let { state.moveToTrash(it, includeJpegs, close) }
+            }, enabled = !busy && plan != null && state.canChangePhotoEdits && state.exportProgress == null)
         },
         containerColor = MaterialTheme.colorScheme.surface,
     )
